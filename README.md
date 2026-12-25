@@ -10,16 +10,18 @@ Built on [UniXNU](https://github.com/UniXNU/UniXNU), [UniXNU-sm8550-common](http
 | --- | --- | --- |
 | Boot & storage | Working | 16 KiB CPU / 4 KiB GPU hybrid paging, persistent 14 GiB APFS Data, Memory Freezer + swap, RAM-only boot with `boot_a` untouched |
 | Display & input | Working | DPU 9.0 direct scanout at 120 Hz, UBWC 4.0, native touch + HID buttons, OLED backlight |
-| Audio & haptics | Working | Speaker, microphone and headset routing; CS35L41 amplifiers; PMIC haptics |
-| Connectivity | Working | WCN7850 Wi-Fi + Bluetooth, USB/DVT; SDX70 baseband/QMI stack initializes (cellular calls/SMS not available in iOS) |
+| Audio & haptics | Partial | Speaker playback, WCD9385 microphone recording, CS35L41 amplifiers and PMIC haptics work; CS/LTE ringtone and call setup work, in-call voice (microphone + earpiece/speaker) fix is under hardware test |
+| Connectivity | Partial | WCN7850 Wi-Fi + Bluetooth, USB/DVT; SDX70 baseband/QMI: LTE data and incoming CS calls work (ring + answer), in-call audio under test; 5G does not switch yet in auto mode |
 | Graphics | Optimizing | Adreno 740 NativeMetal, AIR shader cache, GPU DCVS; framebuffer-fetch passes now stay in GMEM (`fb_sysmem=0`), compositor CPU/pass-count tuning continues |
 | Media | Working | QcomIris hardware video decode; YouTube playback works in Safari |
 | Apple services | Working | App Store, Settings, Photos, Music, Safari; Apple ID sign-in reaches 2FA (SMS code needs a trusted phone) |
-| Camera | In progress | Sensors and H16ISP streams probe with V57AP logical IDs; preview/NVM validation still open |
+| Camera | In progress | Sensors and H16ISP streams probe with V57AP logical IDs; live preview is still black |
 
 ### Known limitations
 
-- Camera preview is not ready yet (sensor streams initialize; preview/NVM validation remains).
+- In-call voice (microphone and earpiece/speaker) is not verified yet: ringing, call answer/control and LTE data work; a 4-channel HPMic uplink DSP fix is under test.
+- 5G stays on LTE in auto mode and does not switch to 5G yet.
+- Camera preview is not ready yet (sensor streams initialize; live preview remains black).
 - Some Safari/WebKit video pages can trigger a display-swap freeze (`verify_swap`); a separate display/WebKit fix is pending.
 - iOS-side thermal telemetry is incomplete; compositor/GPU power tuning is ongoing.
 
@@ -64,8 +66,11 @@ fastboot boot boot-8gb.img
 | `os-profiles/` | iOS 27.0.1 `24A446` V57AP profile |
 | `porting.toml` | Detailed per-subsystem verification record |
 
-## Credits
+## Credits and references
 
 - [UniXNU](https://github.com/UniXNU/UniXNU) and [UniXNU-sm8550-common](https://github.com/UniXNU/UniXNU-sm8550-common)
 - [uefi-fuxi](https://github.com/UniXNU/uefi-fuxi)
+- [NativeIOA2Audio](https://github.com/UniXNU/NativeIOA2Audio) and [QcomCs35l41Audio](https://github.com/UniXNU/QcomCs35l41Audio)
 - [excuted-ex/FuxiCamera](https://github.com/excuted-ex/FuxiCamera)
+- [excuted-ex/QcomSdx70Baseband](https://github.com/excuted-ex/QcomSdx70Baseband)
+- [HackiOS / hakios-xnu-kernel](https://github.com/oosexgang/hakios-xnu-kernel) — related Darwin-on-Android reference project and community registry at [hakios-developers.com](https://hakios-developers.com/)
