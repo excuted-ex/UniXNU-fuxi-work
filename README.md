@@ -65,6 +65,7 @@ fastboot boot boot-8gb.img
 | `scripts/` | Build, packaging, firmware and validation scripts |
 | `os-profiles/` | iOS 27.0.1 `24A446` V57AP profile |
 | `porting.toml` | Detailed per-subsystem verification record |
+| `PATCHES.md` | Temporary workarounds, compatibility shims, and their native replacement/removal criteria |
 
 ## Credits and references
 

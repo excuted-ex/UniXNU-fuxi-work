@@ -1,0 +1,87 @@
+# Temporary patches & compatibility ledger
+
+Living record of temporary workarounds, compatibility shims, and Apple-binary
+fixups carried by the `fuxi` iOS 27 port. The goal is a native port: every
+workaround here must have a native replacement and a concrete removal test so
+shims do not silently accumulate into permanent architecture.
+
+**Policy**
+
+- New temporary workaround = new entry in this file in the same commit.
+- Every entry names the exact location, why the real fix cannot land yet, and
+  the exit criterion used to remove it.
+- If a fix would require stacking another shim on top of an existing shim, stop
+  and rework the underlying model instead.
+- A workaround is retired only after hardware verification; move it to
+  `Retired` with the removing commit.
+
+**Status values:** `Active` (in the image), `Open` (known issue, no workaround
+yet), `Retired`.
+
+## Active workarounds and compatibility shims
+
+| ID | Area | Location | Current workaround | Why temporary | Native replacement / exit criterion |
+| --- | --- | --- | --- | --- | --- |
+| P-001 | Baseband QMI Voice | `drivers/QcomSdx70Baseband/commcenter/coachz_baseband.cpp`, `commcenter/MarbleVoiceBindings.inc` (commits `418218e`, `c234575`) | Extra CommCenter host Voice clients per subscription get a local `Bind Subscription` success and their QMI requests/responses are transaction-remapped through the single modem-bound primary client. Aliased `Dial Call`/`Answer Call` requests feed `mvSent`/`mvResponse` so the native call lease and VCPM audio grant still run. | Stock iOS CommCenter opens more host Voice clients per subscription than the SDX70 QMI Voice service accepts (one host binding per subscription alongside internal MTCalls); neither CommCenter nor modem firmware can be changed. | Replace the alias with a proper QMI Voice proxy in the bridge that keeps independent per-host client state over the modem's single bound client, or match CommCenter's client allocation to the modem service without per-message transaction/port rewriting. Exit after both MO and MT call control + audio pass hardware tests with no alias statistics used. |
+| P-002 | Camera / CoreImage | `board.toml` `[payload.runtime.launchd_job_environment."com.apple.cameracaptured"]`: `CI_SKIP_PREWARMING_SDOF_RENDERING=1` | Skips boot-time CoreImage SDOF/portrait prewarming in `cameracaptured`. | Boot prewarm compiles thousands of kernels on CPU (measured sustained ~100% of one core in `cameracaptured`); skipping it did not eliminate the CPU hog or fix the black preview. | Fix the camera/ISP/CoreImage render path (including `warpFrameWithBlendingWeight`/LTM AIR shader failures) so prewarm completes cheaply and preview works. Exit when `cameracaptured` idle CPU/thermal is normal without this env override. |
+| P-003 | GPU / NativeMetal | `board.toml` launchd env for `backboardd`, `SpringBoard`, `PosterBoard`, `iconservices.iconservicesagent`: `NATIVE_METAL_PREFER_GMEM_1X=1` | Forces 1x compositor render passes to stay in on-chip GMEM. | Without it ~96% of passes were demoted to system memory, raising LPDDR5X traffic, GPU spikes, and battery temperature. | Make NativeMetal's pass placement heuristic choose GMEM for 1x passes automatically when bandwidth/cost wins. Exit when env overrides can be removed without SYSMEM regression in `fuxi-snap-gpu`/thermal telemetry. |
+| P-004 | GPU / display sync | `board.toml` same launchd env: `NM_DISABLE_PRE_VSC_FB_GUARD=1` (`NativeMetal` `cpp/pm4-a740/src/emitter.cpp`) | Disables the pre-VSC framebuffer guard in NativeMetal emission. | Guard currently causes/stalls display timing on fuxi; disabled while GPU-DPU sync is being stabilized. | Fix GPU-DPU fence/scanout timing so the pre-VSC guard can remain enabled, then remove the env override. |
+| P-005 | CoreAnimation / compositor | `board.toml` `[payload.runtime.launchd_job_environment."com.apple.backboardd"]`: `CA_DISABLE_DETACHED=1` | Disables CoreAnimation detached rendering in `backboardd`. | Host-verified backboardd workaround to stabilize compositing; not yet validated as a permanent configuration. | Verify detached rendering against NativeMetal/GMEM/display sync; fix root cause in driver or display handoff, then remove env override. |
+| P-006 | Display / DPU9 latch | `drivers/GopFramebuffer/NativeLegacyDisplay.cpp` (`ec3e090`, branch `fix/fuxi-latch-fc-fallback`) | Trusts `pollLatched()` until the TEAR frame counter is observed advancing; falls back again if the counter freezes. | Some fuxi UEFI images leave `INTF_1 TEAR_CHECK` enabled without a ticking `rd_ptr_frame_count`, causing a 20 FPS latch timeout even though `CTL_FLUSH` latches. | Fix/own the TEAR counter configuration in DPU9/UEFI setup so the hardware counter advances; then remove the latch fallback and keep the strict counter guard. |
+| P-007 | Sensors / sysfs seed | `drivers/QcomQshSensors/SensorsRpc.c` (commits `12b0308`, `88f29fd`) | Seeds SM8550 `/sys/devices/soc0` defaults and persist registry directories when absent from `sensors-pack.bin`. | `sensor_process` (`sns_registry_sensor`) crashed and dropped PMIC_RTR_ADSP_APPS when `/sys/devices/soc0/hw_platform` was absent. | Publish real SoC/platform attributes through the proper kernel/sysfs or SSC pack path, or confirm pack carries them; exit once sensors and proximity work without synthetic seeding. |
+| P-008 | Apple shared-cache binary fixups | `board.toml` `[payload] text_fixups` (see table below) | Static dyld shared cache byte patches for V57AP `24A446`. | Binary patches are OS-build-specific and bypass Apple API/driver contracts; some may be replaceable by drivers, profiles, or runtime configuration. | Review each fixup below; replace with driver/device-tree/profile behavior where feasible, otherwise keep only with a per-build rebase test. |
+
+### P-008 shared-cache `text_fixups` detail
+
+| Fixup | Framework / symbol | Purpose | Native exit path |
+| --- | --- | --- | --- |
+| P-008a | QuartzCore `-[CASecureIndicatorLayer _copyRenderLayer:layerFlags:commitFlags:]` | Avoid secure-indicator render-layer failure on fuxi. | Reproduce via native GPU/secure-layer path or profile; remove if layer renders natively. |
+| P-008b | UIKitCore dictation (`isDictationLanguageEnabled`, `UIDictationController init`, `postNotificationName:userInfo:`) | 3 patches taming dictation paths on this port. | Re-evaluate with native keyboards/dictation services; replace with profile/plist configuration if possible. |
+| P-008c | VirtualAudio (7 patches) | Bypass built-in speaker protection paths and fix `IsVirtualized()` handling for AID8023/V57AP audio. | Provide proper virtual/real audio device properties in NativeIOA2Audio/CoreAudio; validate speaker/mic with unpatched VirtualAudio, then remove. |
+| P-008d | `dasd` `-[_APRSMLFreezerRecommendation loadModel]` | Branch to clean epilogue when `freezer_app_ranking_model.mlmodelc` is absent (prevents nil NSURL crash). | Ship/provide the model in the image or disable the feature via configuration; remove branch patch. |
+| P-008e | WeatherUI `-[MetalDeviceInfo supportXR10ForDevice:]` and `supportXR10` | Force `false` because Adreno 740 has no XR10 hardware. | Report the capability from NativeMetal/driver or profile so WeatherUI chooses sRGB naturally; remove binary patch. |
+
+## Open issues (no workaround recorded yet)
+
+If a temporary workaround is added for any of these, give it a `P-xxx` entry
+above in the same change.
+
+- **Camera preview is black:** sensors and H16ISP streams probe; live preview
+  stays black. Logs also show `warpFrameWithBlendingWeight`/LTM AIR compile
+  errors and `ShaderPreloader Deferred shader copy failed`. Target: real sensor
+  frames through the native ISP/Metal path, no overlays/static fallbacks.
+- **cameracaptured CPU hog:** `cameracaptured` still consumes one core at
+  ~100% even with `CI_SKIP_PREWARMING_SDOF_RENDERING=1`. Target: fix prewarm
+  graph/render cost, then remove P-002.
+- **WebKit/Safari display-swap freeze:** some video pages trigger a display-swap
+  freeze (`verify_swap`); separate display/WebKit fix pending.
+- **5G:** auto mode stays on LTE and does not switch to 5G yet.
+- **Thermal/GPU power telemetry:** iOS-side thermal telemetry incomplete;
+  compositor/GPU power tuning ongoing.
+- **In-call voice hardware validation:** earpiece/speaker/mic/proximity
+  end-to-end tests pending on the build carrying the P-001 follow-up.
+
+## Permanent port infrastructure (not planned for removal)
+
+These are our native platform implementation, not temporary patches. Keep them
+out of the shim count; upstreaming individual fixes is optional.
+
+- XNU platform patch series under `patches/` (SM8550 memory, scheduler, idle,
+  auth store, appsync, display/GPU support, etc.).
+- Pure-kernel drivers and their tests: `NativeIOA2Audio`, `QcomCs35l41Audio`,
+  `FuxiCamera`, `FuxiVirtualUvc`, `QcomPmicFlash`, `QcomQshSensors`,
+  `QcomSdx70Baseband`, `QcomDsiDcsDisplay`, `QcomIris`, `Adreno740`/`NativeMetal`,
+  `ShengUfs`, `FuxiFtsTouch`, `QcomPmicHaptics`, `Ath12kWifi`, `QcaBluetooth`,
+  `QcomDwc3`, `ShengHidInput`, `GopFramebuffer`.
+- `AppleAuthStore` compatibility stack (`apple_auth_compat=true`,
+  `ios-auth-compat=1`, `ios-store-compat=1`) for non-Apple-SEP hardware. It is
+  an architectural compatibility component, not a quick shim; revisit only if
+  a cleaner native auth path becomes feasible.
+- Board definitions in `board.toml` / `dts/fuxi.dts` (memory map, 16 KiB/4 KiB
+  paging, partition layout, peripherals, boot arguments).
+
+## Retired
+
+| ID | Area | What it was | Retired by / reason |
+| --- | --- | --- | --- |
+| P-000 | Baseband Voice bind guard | `da6afd7` rejected excess host `Bind Subscription` requests locally with `QMI_ERR_CLIENT_IDS_EXHAUSTED`. It kept the modem from crashing but left CommCenter's MO Dial client unbound, so outgoing calls failed with `QMI_ERR_NO_SUBSCRIPTION (0x5f)`. | Replaced by P-001 (`418218e`, `c234575`): alias the extra host clients to the bound primary and drive the native call lease for MO/MT. |
