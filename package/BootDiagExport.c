@@ -17,6 +17,8 @@ extern volatile int32_t native_dpu9_ubwc_mode __attribute__((weak_import));
 extern bool native_dpu_ubwc_ready(void) __attribute__((weak_import));
 extern bool fuxi_board_clock_monotonic_active(void) __attribute__((weak_import));
 extern int fuxi_board_clock_monotonic_usecs(uint64_t sample[2]) __attribute__((weak_import));
+extern int boot_reset_bootloader(char *text, unsigned cap) __attribute__((weak_import));
+extern int boot_reset_mark_bootloader(char *text, unsigned cap) __attribute__((weak_import));
 
 static int unixnu_require_root(const struct sysctl_req *req) {
     if (!req->newptr) return 0;
@@ -173,3 +175,33 @@ SYSCTL_PROC(_kern, OID_AUTO, monotoniclock_offset_usecs,
             CTLTYPE_QUAD | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_KERN | CTLFLAG_LOCKED,
             NULL, 0, fuxi_sysctl_monotoniclock_offset_usecs, "Q",
             d_monotoniclock_offset_usecs);
+
+// Root-only bootloader reset control backed by BootReset.c (SM8550 PMK8550 SDAM48=0x02 + PSCI SYSTEM_RESET).
+// Write 1 to mark SDAM48 and immediately reset into fastboot; write 2 to mark SDAM48 only.
+static int unixnu_reboot_bootloader SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    int value = 0;
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    char msg[128];
+    msg[0] = '\0';
+    if (value == 2) {
+        if (!&boot_reset_mark_bootloader) return ENOTSUP;
+        const int rc = boot_reset_mark_bootloader(msg, sizeof(msg));
+        printf("[fuxi-reset] sysctl mark: %s (rc=%d)\n", msg, rc);
+        return rc ? EIO : 0;
+    }
+    if (value != 1) return EINVAL;
+    if (!&boot_reset_bootloader) return ENOTSUP;
+    const int rc = boot_reset_bootloader(msg, sizeof(msg));
+    printf("[fuxi-reset] sysctl bootloader: %s (rc=%d)\n", msg, rc);
+    return rc ? EIO : 0;
+}
+
+static const char d_reboot_bootloader[] BDE_DC =
+    "Reboot into fastboot via PMK8550 SDAM48 (1=mark+reset, 2=mark only)";
+SYSCTL_PROC(_hw, OID_AUTO, unixnu_reboot_bootloader,
+            CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_reboot_bootloader, "I", d_reboot_bootloader);

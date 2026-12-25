@@ -286,6 +286,84 @@ typedef struct sheng_gpu_ifpc_keepalive {
     uint32_t lock_and_ref;
 } sheng_gpu_ifpc_keepalive_t;
 
+/* Refcounted IFPC GMU_OOB_GPU_SET state (must be serialized under the caller's sleepable
+ * mutex/IOLock for oob_refcount / oob_hw_held / load_paused_oob transitions).
+ * active is updated with release/acquire atomics so fast paths can read it locklessly.
+ * oob_hw_held records whether the current 0->1 transition actually asserted GMU_OOB_GPU_SET,
+ * guaranteeing exact 1:1 clear even if active drops to 0 while holders remain active. */
+typedef struct sheng_gpu_ifpc_state {
+    uint32_t active;
+    uint32_t oob_refcount;
+    uint8_t oob_hw_held;
+    uint8_t load_paused_oob;
+} sheng_gpu_ifpc_state_t;
+
+/* Caller MUST hold its IFPC mutex/lock across acquire_locked() and release_locked()
+ * (never held across the caller's critical section itself, allowing arbitrary nesting
+ * across load-pause, preemption, SMMU/VM, threaded IRQ, and fenced MMIO).
+ * On 0->1 failure, set_oob MUST leave OOB cleared (or clear_oob is called if provided)
+ * and this helper returns -2 without incrementing oob_refcount. */
+static inline int sheng_gpu_ifpc_oob_acquire_locked(
+    sheng_gpu_ifpc_state_t *st,
+    int (*set_oob)(void *cookie),
+    void (*clear_oob)(void *cookie),
+    void *cookie,
+    int *did_take_ref)
+{
+    if (did_take_ref) *did_take_ref = 0;
+    if (!st || !set_oob) return -1;
+    if (__atomic_load_n(&st->active, __ATOMIC_ACQUIRE) == 0u && st->oob_refcount == 0u) {
+        return 0;
+    }
+    if (st->oob_refcount == UINT32_MAX) return -1;
+    if (st->oob_hw_held == 0u) {
+        if (set_oob(cookie) != 0) {
+            if (clear_oob) clear_oob(cookie);
+            return -2;
+        }
+        st->oob_hw_held = 1u;
+    }
+    st->oob_refcount += 1u;
+    if (did_take_ref) *did_take_ref = 1;
+    return 0;
+}
+
+/* Paired acquire variant for boolean acquire()/void release() callbacks that cannot carry
+ * a per-call did_take_ref token: always increments oob_refcount on success (even when
+ * active == 0, without touching HW OOB while inactive), preventing refcount stealing if
+ * active transitions 0->1 while a holder is inside its critical section. */
+static inline int sheng_gpu_ifpc_oob_acquire_paired_locked(
+    sheng_gpu_ifpc_state_t *st,
+    int (*set_oob)(void *cookie),
+    void (*clear_oob)(void *cookie),
+    void *cookie)
+{
+    if (!st || !set_oob) return -1;
+    if (st->oob_refcount == UINT32_MAX) return -1;
+    if (__atomic_load_n(&st->active, __ATOMIC_ACQUIRE) != 0u && st->oob_hw_held == 0u) {
+        if (set_oob(cookie) != 0) {
+            if (clear_oob) clear_oob(cookie);
+            return -2;
+        }
+        st->oob_hw_held = 1u;
+    }
+    st->oob_refcount += 1u;
+    return 0;
+}
+
+static inline void sheng_gpu_ifpc_oob_release_locked(
+    sheng_gpu_ifpc_state_t *st,
+    void (*clear_oob)(void *cookie),
+    void *cookie)
+{
+    if (!st || st->oob_refcount == 0u) return;
+    st->oob_refcount -= 1u;
+    if (st->oob_refcount == 0u && st->oob_hw_held != 0u) {
+        st->oob_hw_held = 0u;
+        if (clear_oob) clear_oob(cookie);
+    }
+}
+
 #define SHENG_GPU_IFPC_KA_LOCK_BIT 0x80000000u
 #define SHENG_GPU_IFPC_KA_REF_MASK 0x7fffffffu
 

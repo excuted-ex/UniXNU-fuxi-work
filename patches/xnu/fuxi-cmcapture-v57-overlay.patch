@@ -1,0 +1,38 @@
+Mount the build-time-derived V57AP CMCapture capability overlay directory
+(/private/var/ngpu/cmcapture-v57) as a read-only bindfs union over
+/System/Library/PrivateFrameworks/CMCapture.framework/V57 when cam >= 1.
+
+Untouched V57 calibration/IQ tuning files (BackWide-IQTuning.plist,
+BackWide-ModuleConfig.plist, etc.) remain visible from the sealed OS root
+below the union while BringupDefaultOverrides.plist and the SM8550 hardware-
+accurate capability plists overlay cleanly on top.
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9131,6 +9131,26 @@
+ 				printf("[apple-auth-store] bin mount stage=%d status=%d\n", auth_bin_stage, auth_bin_status);
+ 			}
+ 		}
++		uint32_t cam_enabled = 0;
++		PE_parse_boot_argn("cam", &cam_enabled, sizeof(cam_enabled));
++		if (cam_enabled >= 1) {
++			static const char cam_v57_source[] = "/private/var/ngpu/cmcapture-v57";
++			static const char cam_v57_point[] = "/System/Library/PrivateFrameworks/CMCapture.framework/V57";
++			static volatile int cam_v57_stage, cam_v57_status;
++			vp = NULLVP;
++			if (vnode_lookup(cam_v57_source, 0, &vp, vfs_context_current()) == 0) {
++				bool is_dir = (vnode_vtype(vp) == VDIR);
++				vnode_put(vp);
++				if (is_dir) {
++					native_gpu_addon_mount(p, scratch, 0x600, cam_v57_source, sizeof(cam_v57_source),
++					    cam_v57_point, sizeof(cam_v57_point),
++					    "/System/Library/PrivateFrameworks/CMCapture.framework/V57/BackWide-IQTuning.plist",
++					    "/System/Library/PrivateFrameworks/CMCapture.framework/V57/BringupDefaultOverrides.plist",
++					    &cam_v57_stage, &cam_v57_status);
++					printf("[fuxi-camera-config] cmcapture-v57=%d/%d\n", cam_v57_stage, cam_v57_status);
++				}
++			}
++		}
+ 	}
+ #endif
+ }

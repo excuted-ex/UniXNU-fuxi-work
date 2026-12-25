@@ -78,7 +78,11 @@ constexpr uint32_t kBufferBytes = 64u * 1024u;
 constexpr uint32_t kInFlight = 6u;
 constexpr uint32_t kKeepMs = 5000u;
 constexpr uint32_t kCapBytes = kPeriodFrames * 2u;
-constexpr uint32_t kCapOffset = 32u * 1024u;
+// Capture slots live in 0x6000..0x7dff, disjoint from the voice OOB scratch
+// window at 0x8000..0xffff.  At 0x8000 an in-flight capture read completion
+// could overwrite the ACDB graph payload APM is fetching (TX graph open
+// returned status=1 right after capture was quiesced).
+constexpr uint32_t kCapOffset = 24u * 1024u;
 constexpr uint32_t kCapSlots = 8u;
 const uint32_t kMicUp[2] = {AR_SG_MIC, AR_SG_CAPTURE};
 const uint32_t kMicDown[2] = {AR_SG_CAPTURE, AR_SG_MIC};
@@ -183,6 +187,12 @@ struct Audio {
     volatile uint32_t serving;
     uint32_t mode;
     bool running, statusRead, micReady, capturing, micGraphsOpen;
+    int selftestRc, selftestIdleRc, selftestSnapSt1;
+    uint32_t selftestSnapRx, selftestSnapTx;
+    int selftestRc2, selftestIdleRc2, selftestSnapSt1b;
+    uint32_t selftestSnapRx2, selftestSnapTx2;
+    uint64_t selftestReportAt;
+    bool selftestReportPending;
     bool wantOutput, dmaLatched, fadeInPending, fadeOutPending;
     uint32_t activeRoute;
     uint32_t outActiveEpoch;
@@ -1409,6 +1419,14 @@ bool publishPureKernelAudio() {
 
 void serve() {
     for (;;) {
+        if (gAudio.selftestReportPending && nowMs() >= gAudio.selftestReportAt) {
+            gAudio.selftestReportPending = false;
+            IOLog("[fuxi-voice] selftest report hs_rc=%d hs_idle=%d hs_rx=%#x hs_tx=%#x hs_st=%d spk_rc=%d spk_idle=%d spk_rx=%#x spk_tx=%#x spk_st=%d\n",
+                  gAudio.selftestRc, gAudio.selftestIdleRc, gAudio.selftestSnapRx,
+                  gAudio.selftestSnapTx, gAudio.selftestSnapSt1,
+                  gAudio.selftestRc2, gAudio.selftestIdleRc2, gAudio.selftestSnapRx2,
+                  gAudio.selftestSnapTx2, gAudio.selftestSnapSt1b);
+        }
         const uint32_t seenWake = __atomic_load_n(&gAudio.wakeSeq, __ATOMIC_ACQUIRE);
         if (__atomic_load_n(&gAudio.sleepRequested, __ATOMIC_ACQUIRE)) {
             if (gAudio.running) stopOutput();
@@ -1525,6 +1543,10 @@ void audioThread(void *, wait_result_t) {
         IOLog("[fuxi-voice] selftest pcm run=%d cap=%d\n", gAudio.running ? 1 : 0, gAudio.capturing ? 1 : 0);
         const int st1 = qcom_fuxi_audio_voice_set_phase(&gAudio.rt, VOICE_PHASE_DUPLEX, 0u,
                                                         QCOM_VOICE_ROUTE_HANDSET);
+        gAudio.selftestRc = st1;
+        gAudio.selftestSnapRx = (gAudio.rt.voice_rx_open ? 1u : 0u) | (gAudio.rt.voice_rx_started ? 2u : 0u);
+        gAudio.selftestSnapTx = (gAudio.rt.voice_tx_open ? 1u : 0u) | (gAudio.rt.voice_tx_started ? 2u : 0u);
+        gAudio.selftestSnapSt1 = (int)native_audio_stats[1];
         IOSleep(150);
         IOLog("[fuxi-voice] selftest duplex rc=%d phase=%u rx_open=%d rx_start=%d tx_open=%d tx_start=%d run=%d cap=%d st1=%d\n",
               st1, (unsigned)gAudio.rt.voice_phase, gAudio.rt.voice_rx_open ? 1 : 0,
@@ -1533,14 +1555,38 @@ void audioThread(void *, wait_result_t) {
               (int)native_audio_stats[1]);
         const int st2 = qcom_fuxi_audio_voice_set_phase(&gAudio.rt, VOICE_PHASE_IDLE, 0u,
                                                         QCOM_VOICE_ROUTE_HANDSET);
+        gAudio.selftestIdleRc = st2;
         IOSleep(100);
         IOLog("[fuxi-voice] selftest idle rc=%d phase=%u rx_open=%d tx_open=%d run=%d cap=%d st1=%d\n",
               st2, (unsigned)gAudio.rt.voice_phase, gAudio.rt.voice_rx_open ? 1 : 0,
               gAudio.rt.voice_tx_open ? 1 : 0, gAudio.running ? 1 : 0, gAudio.capturing ? 1 : 0,
               (int)native_audio_stats[1]);
+        /* Second pass: speakerphone route exercises the other RX/TX ACDB pair
+         * and the close/reopen cycle of the normal MIC/CAPTURE graphs. */
+        startOutput(NATIVE_IOA2_ROUTE_SPEAKER);
+        startInput();
+        const int st3 = qcom_fuxi_audio_voice_set_phase(&gAudio.rt, VOICE_PHASE_DUPLEX, 0u,
+                                                        QCOM_VOICE_ROUTE_SPEAKERPHONE);
+        gAudio.selftestRc2 = st3;
+        gAudio.selftestSnapRx2 = (gAudio.rt.voice_rx_open ? 1u : 0u) | (gAudio.rt.voice_rx_started ? 2u : 0u);
+        gAudio.selftestSnapTx2 = (gAudio.rt.voice_tx_open ? 1u : 0u) | (gAudio.rt.voice_tx_started ? 2u : 0u);
+        gAudio.selftestSnapSt1b = (int)native_audio_stats[1];
+        IOSleep(150);
+        IOLog("[fuxi-voice] selftest spk rc=%d phase=%u rx_open=%d rx_start=%d tx_open=%d tx_start=%d run=%d cap=%d st1=%d\n",
+              st3, (unsigned)gAudio.rt.voice_phase, gAudio.rt.voice_rx_open ? 1 : 0,
+              gAudio.rt.voice_rx_started ? 1 : 0, gAudio.rt.voice_tx_open ? 1 : 0,
+              gAudio.rt.voice_tx_started ? 1 : 0, gAudio.running ? 1 : 0, gAudio.capturing ? 1 : 0,
+              (int)native_audio_stats[1]);
+        const int st4 = qcom_fuxi_audio_voice_set_phase(&gAudio.rt, VOICE_PHASE_IDLE, 0u,
+                                                        QCOM_VOICE_ROUTE_HANDSET);
+        gAudio.selftestIdleRc2 = st4;
+        gAudio.selftestReportAt = nowMs() + 400u;
+        gAudio.selftestReportPending = true;
+        IOSleep(100);
         if (gAudio.running) stopOutput();
         if (gAudio.capturing) stopInput();
-        IOLog("[fuxi-voice] selftest done run=%d cap=%d\n", gAudio.running ? 1 : 0, gAudio.capturing ? 1 : 0);
+        IOLog("[fuxi-voice] selftest done run=%d cap=%d rc=%d/%d rc2=%d/%d\n",
+              gAudio.running ? 1 : 0, gAudio.capturing ? 1 : 0, st1, st2, st3, st4);
     }
     if (!publishPureKernelAudio()) { fail(58); return; }
     __atomic_store_n(&gAudio.serving, 1u, __ATOMIC_RELEASE);

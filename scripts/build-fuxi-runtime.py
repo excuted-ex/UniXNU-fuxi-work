@@ -28,6 +28,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import zlib
 
@@ -82,10 +83,23 @@ def os_mount(image, work):
             return
     mount = work / 'os-mount'
     mount.mkdir(parents=True, exist_ok=True)
-    attached = plistlib.loads(subprocess.check_output([
-        'hdiutil', 'attach', '-readonly', '-nobrowse', '-noverify', '-noautofsck',
-        '-mountpoint', str(mount), '-plist', str(image),
-    ]))
+    last_exc = None
+    attached = None
+    for attempt in range(1, 6):
+        try:
+            attached = plistlib.loads(subprocess.check_output([
+                'hdiutil', 'attach', '-readonly', '-nobrowse', '-noverify', '-noautofsck',
+                '-mountpoint', str(mount), '-plist', str(image),
+            ], stderr=subprocess.STDOUT))
+            break
+        except subprocess.CalledProcessError as exc:
+            last_exc = exc
+            out_txt = exc.output.decode('utf-8', 'replace') if isinstance(exc.output, bytes) else str(exc.output)
+            if attempt == 5 or ('busy' not in out_txt.lower() and 'temporarily unavailable' not in out_txt.lower()):
+                raise SystemExit(f'hdiutil attach failed (attempt {attempt}): {out_txt}') from exc
+            time.sleep(attempt)
+    if attached is None:
+        raise last_exc
     entities = attached.get('system-entities', [])
     device = next((e['dev-entry'] for e in entities if re.fullmatch(r'/dev/disk\d+', e.get('dev-entry', ''))),
                   entities[0]['dev-entry'])
@@ -545,6 +559,7 @@ def _runtime_fingerprint(request: dict, device: Path, tree: Path, pagesize: int,
         device / 'scripts/build-appsync.py',
         device / 'scripts/stage-video-firmware.py',
         device / 'scripts/stage-camera-firmware.py',
+        device / 'scripts/stage-cmcapture-v57.py',
         device / 'package/fuxi-logdump.m',
         device / 'package/fuxi-sh.m',
         device / 'drivers/AppleAuthStore',
@@ -657,10 +672,17 @@ def main():
     with tempfile.TemporaryDirectory(prefix='fuxi-runtime-', dir=out) as td:
         work = Path(td)
         summary = {'target': request['target'], 'build': request['build'], 'page_size': pagesize, 'gpu_backend': 'native'}
+        with os_mount(request['os_image'], work) as shared_mount:
+            return _build_with_mount(request, out, work, summary, pagesize, device, seed, data_gib, skip_setup,
+                                     addon, want_addon, trust, shared_mount, use_cache, cache_file, fingerprint)
 
+
+def _build_with_mount(request, out, work, summary, pagesize, device, seed, data_gib, skip_setup,
+                      addon, want_addon, trust, shared_mount, use_cache, cache_file, fingerprint):
         # 1. Data seed (195 GiB persistent APFS, --skip-setup) + NativeMetal bundle.
         if not seed.is_file() or (addon is None and want_addon):
-            with os_mount(request['os_image'], work) as mount:
+            mount = shared_mount
+            if True:
                 if not seed.is_file():
                     if not request['init_data']:
                         raise SystemExit('refuse to generate Data without --init-data')
@@ -684,9 +706,8 @@ def main():
         bluetooth_report = None
         if request.get('bluetooth_tool') and addon is not None:
             bluetooth = work / 'bluetooth'
-            bt_mount_work = work / 'bluetooth-os'
-            bt_mount_work.mkdir()
-            with os_mount(request['os_image'], bt_mount_work) as mount:
+            mount = shared_mount
+            if True:
                 component = request.get('bluetooth_component') or str(device / 'drivers/QcaBluetooth')
                 run(sys.executable, resolve_device_tool(device, request['bluetooth_tool']),
                     bluetooth, request['bluetooth_target'],
@@ -772,9 +793,8 @@ def main():
                     for plist_file in sorted(ddir.glob('*.plist')):
                         shutil.copy2(plist_file, merged_daemons / plist_file.name)
 
-            cache_work = work / 'launchd-cache'
-            cache_work.mkdir()
-            with os_mount(request['os_image'], cache_work) as mount:
+            mount = shared_mount
+            if True:
                 cache_report = merge_launchd_cache(
                     mount / 'System/Library/xpc/launchd.plist',
                     merged_daemons,
@@ -830,9 +850,8 @@ def main():
         appsync_report = None
         if request.get('appsync') and addon is not None:
             appsync = work / 'appsync'
-            as_mount_work = work / 'appsync-os'
-            as_mount_work.mkdir()
-            with os_mount(request['os_image'], as_mount_work) as mount:
+            mount = shared_mount
+            if True:
                 run(sys.executable, device / 'scripts/build-appsync.py',
                     '--unixnu', ROOT,
                     '--os-root', mount,
@@ -847,6 +866,22 @@ def main():
             candidate.replace(addon)
             (out / 'appsync-service.json').write_bytes((appsync / 'report.json').read_bytes())
             summary['appsync'] = appsync_report
+
+        # 7b. V57AP CMCapture hardware-capability overlay (derived at build time from read-only IPSW OS mount).
+        if addon is not None:
+            cmcam = work / 'cmcapture-v57'
+            mount = shared_mount
+            if True:
+                run(sys.executable, device / 'scripts/stage-cmcapture-v57.py',
+                    '--os-root', mount,
+                    '--output', cmcam)
+            cmcam_report = json.loads((cmcam / 'report.json').read_text())
+            candidate = work / 'cmcapture-v57-addon.bin'
+            script('addon-add-dir.py', addon, candidate, 'cmcapture-v57', cmcam / 'V57')
+            addon = out / 'gpuaddon.bin'
+            candidate.replace(addon)
+            (out / 'cmcapture-v57.json').write_bytes((cmcam / 'report.json').read_bytes())
+            summary['cmcapture_v57'] = cmcam_report
 
         # 8. Owner trust cache (Apple IPSW trust caches + all NGPUADD2 executable & launchd-cache CDHashes).
         hashes = addon_hashes(

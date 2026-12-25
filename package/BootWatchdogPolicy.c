@@ -69,7 +69,7 @@ char PE_builtin_boot_args[] =
     "timebase-user=1 cs-lazy=1 boot-payload-release=1 "
     "thermal=1 thermal-ms=100 cpufreq-boost=1 gpu-pool=0 "
     "gpu-dcvs-boost-ms=100 gpu-dcvs-hid-boost=1 "
-    "gop-timed-present=1 vsync-fixed=0 kernel_stack_pages=2 acm_fastsim=1 "
+    "vsync-fixed=1 kernel_stack_pages=2 acm_fastsim=1 "
     "wifi-aspm=1 native-ufs-ah8=15 armcpu-psci-idle=2 armcpu-edge=1 "
     "exec-env=iconservicesagent:CI_ENABLE_MPS=0 ci-mps=0 "
     "gpu-owned-coherent=1 disable-watchdogd=1 offline-legacy-cpu-present=1 sheng-video=1 "
@@ -77,7 +77,7 @@ char PE_builtin_boot_args[] =
     "ios-auth-compat=1 ios-store-compat=1 unixnu-fp-pager=1 thid_should_crash=0 "
     "disable-jobs=com.apple.ReportMemoryException"
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
-    " platform-sleep=1 thermal-level=1 board-clock=7"
+    " gop-timed-present=1 platform-sleep=1 thermal-level=1 board-clock=7"
 #endif
     ;
 

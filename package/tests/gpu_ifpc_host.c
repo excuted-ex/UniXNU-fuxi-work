@@ -36,7 +36,42 @@ struct mock_gpu {
     unsigned gx_read_seq;
     unsigned gx_write_land_seq;
     unsigned oob_release_seq;
+    unsigned hw_oob_sets;
+    unsigned hw_oob_clears;
+    int hw_oob_on;
+    int hw_oob_fail;
 };
+
+static int mock_hw_set_oob(void *cookie) {
+    struct mock_gpu *m = (struct mock_gpu *)cookie;
+    m->hw_oob_sets++;
+    if (m->hw_oob_fail) return -2;
+    m->hw_oob_on = 1;
+    m->gx_status = 0u;
+    m->fence_ctrl = 0u;
+    return 0;
+}
+
+static void mock_hw_clear_oob(void *cookie) {
+    struct mock_gpu *m = (struct mock_gpu *)cookie;
+    m->hw_oob_clears++;
+    m->hw_oob_on = 0;
+}
+
+static sheng_gpu_ifpc_state_t *g_ref_state = NULL;
+static struct mock_gpu *g_ref_mock = NULL;
+
+static int ref_oob_acquire(void *cookie, int *did_set_oob) {
+    (void)cookie;
+    return sheng_gpu_ifpc_oob_acquire_locked(
+        g_ref_state, mock_hw_set_oob, mock_hw_clear_oob, g_ref_mock, did_set_oob);
+}
+
+static void ref_oob_release(void *cookie, int did_set_oob) {
+    (void)cookie;
+    if (!did_set_oob) return;
+    sheng_gpu_ifpc_oob_release_locked(g_ref_state, mock_hw_clear_oob, g_ref_mock);
+}
 
 static int mock_read_gmu(void *cookie, uint32_t reg, uint32_t *out) {
     struct mock_gpu *m = (struct mock_gpu *)cookie;
@@ -471,6 +506,107 @@ int main(void) {
         assert(m.keepalive == 0u && m.keepalive_offs == 1u && sheng_gpu_ifpc_keepalive_refcount(&ka) == 0u);
     }
 
-    printf("PASS: gpu_ifpc_host (sticky-0x23b13, OOB wake+clear, fail-closed, restart gate, 500us poll, fenced_write_safe, nested KA)\n");
+    /* 9. Refcounted GMU_OOB_GPU_SET state machine:
+     *    - nesting 0->1->2->1->0 asserts OOB once on 0->1 and clears once on 1->0
+     *    - ifpcPauseForLoad() + nested fenced_mmio() + ifpcResumeFromLoad() never clears OOB early
+     *    - 0->1 failure calls clear_oob, leaves refcount=0, and fails closed with ZERO GX reads
+     *    - active dropping 1->0 while held still clears OOB cleanly on final release */
+    {
+        struct mock_gpu m = {
+            .gx_status = 0x3u,
+            .ahb_status = 0u,
+            .fence_ctrl = 0x1u,
+            .gpu_reg_val = 0xaabbccddu,
+        };
+        sheng_gpu_ifpc_state_t st = {.active = 1u};
+        sheng_gpu_ifpc_keepalive_t ka = {0};
+        g_ref_state = &st;
+        g_ref_mock = &m;
+        const struct sheng_gpu_ifpc_guard_ops ref_ops = {
+            .base = &base_ops,
+            .write_gmu = mock_write_gmu,
+            .irq_disable = NULL,
+            .irq_restore = NULL,
+            .oob_acquire = ref_oob_acquire,
+            .oob_release = ref_oob_release,
+        };
+
+        /* Pause acquires ref 0->1 */
+        int pause_ref = 0;
+        assert(sheng_gpu_ifpc_oob_acquire_locked(&st, mock_hw_set_oob, mock_hw_clear_oob, &m, &pause_ref) == 0);
+        assert(pause_ref == 1 && st.oob_refcount == 1u && st.oob_hw_held == 1u);
+        assert(m.hw_oob_sets == 1u && m.hw_oob_clears == 0u && m.hw_oob_on == 1);
+        st.load_paused_oob = 1u;
+
+        /* Nested fenced_read takes 1->2->1 without dropping HW OOB */
+        uint32_t out = 0u;
+        assert(sheng_gpu_ifpc_fenced_read(&ref_ops, &m, &ka, 0x08a0u, &out) == 0);
+        assert(out == 0xaabbccddu && m.gpu_reads == 1u);
+        assert(st.oob_refcount == 1u && st.oob_hw_held == 1u);
+        assert(m.hw_oob_sets == 1u && m.hw_oob_clears == 0u && m.hw_oob_on == 1);
+
+        /* Resume drops 1->0 and clears HW OOB */
+        st.load_paused_oob = 0u;
+        sheng_gpu_ifpc_oob_release_locked(&st, mock_hw_clear_oob, &m);
+        assert(st.oob_refcount == 0u && st.oob_hw_held == 0u);
+        assert(m.hw_oob_sets == 1u && m.hw_oob_clears == 1u && m.hw_oob_on == 0);
+
+        /* Fail-closed when 0->1 OOB fails: clear_oob invoked, refcount=0, zero GX reads */
+        m.hw_oob_fail = 1;
+        m.gpu_reads = 0u;
+        m.hw_oob_sets = 0u;
+        m.hw_oob_clears = 0u;
+        out = 0xdeadbeefu;
+        assert(sheng_gpu_ifpc_fenced_read(&ref_ops, &m, &ka, 0x08a0u, &out) < 0);
+        assert(out == 0u && m.gpu_reads == 0u);
+        assert(m.hw_oob_sets == 1u && m.hw_oob_clears == 1u && m.hw_oob_on == 0);
+        assert(st.oob_refcount == 0u && st.oob_hw_held == 0u);
+
+        /* Dropping active 1->0 while a ref is held still clears HW OOB on final release */
+        m.hw_oob_fail = 0;
+        m.hw_oob_sets = 0u;
+        m.hw_oob_clears = 0u;
+        int r1 = 0, r2 = 0;
+        assert(sheng_gpu_ifpc_oob_acquire_locked(&st, mock_hw_set_oob, mock_hw_clear_oob, &m, &r1) == 0);
+        assert(sheng_gpu_ifpc_oob_acquire_locked(&st, mock_hw_set_oob, mock_hw_clear_oob, &m, &r2) == 0);
+        assert(r1 == 1 && r2 == 1 && st.oob_refcount == 2u && m.hw_oob_sets == 1u);
+        st.active = 0u;
+        sheng_gpu_ifpc_oob_release_locked(&st, mock_hw_clear_oob, &m);
+        assert(st.oob_refcount == 1u && m.hw_oob_clears == 0u && m.hw_oob_on == 1);
+        sheng_gpu_ifpc_oob_release_locked(&st, mock_hw_clear_oob, &m);
+        assert(st.oob_refcount == 0u && st.oob_hw_held == 0u && m.hw_oob_clears == 1u && m.hw_oob_on == 0);
+
+        /* Releasing at 0 is a safe no-op */
+        sheng_gpu_ifpc_oob_release_locked(&st, mock_hw_clear_oob, &m);
+        assert(st.oob_refcount == 0u && m.hw_oob_clears == 1u);
+
+        /* Inactive state with 0 refs is a no-op returning did_take_ref=0 */
+        int r0 = 1;
+        assert(sheng_gpu_ifpc_oob_acquire_locked(&st, mock_hw_set_oob, mock_hw_clear_oob, &m, &r0) == 0);
+        assert(r0 == 0 && st.oob_refcount == 0u && m.hw_oob_sets == 1u);
+
+        /* Paired acquire while inactive increments refcount without HW OOB, and if active
+         * flips 0->1 while held, a second acquirer asserts HW OOB and neither steals the other's ref */
+        m.hw_oob_sets = 0u;
+        m.hw_oob_clears = 0u;
+        m.hw_oob_on = 0;
+        st.active = 0u;
+        st.oob_refcount = 0u;
+        st.oob_hw_held = 0u;
+        assert(sheng_gpu_ifpc_oob_acquire_paired_locked(&st, mock_hw_set_oob, mock_hw_clear_oob, &m) == 0);
+        assert(st.oob_refcount == 1u && st.oob_hw_held == 0u && m.hw_oob_sets == 0u);
+        st.active = 1u;
+        assert(sheng_gpu_ifpc_oob_acquire_paired_locked(&st, mock_hw_set_oob, mock_hw_clear_oob, &m) == 0);
+        assert(st.oob_refcount == 2u && st.oob_hw_held == 1u && m.hw_oob_sets == 1u && m.hw_oob_on == 1);
+        sheng_gpu_ifpc_oob_release_locked(&st, mock_hw_clear_oob, &m);
+        assert(st.oob_refcount == 1u && st.oob_hw_held == 1u && m.hw_oob_clears == 0u && m.hw_oob_on == 1);
+        sheng_gpu_ifpc_oob_release_locked(&st, mock_hw_clear_oob, &m);
+        assert(st.oob_refcount == 0u && st.oob_hw_held == 0u && m.hw_oob_clears == 1u && m.hw_oob_on == 0);
+
+        g_ref_state = NULL;
+        g_ref_mock = NULL;
+    }
+
+    printf("PASS: gpu_ifpc_host (sticky-0x23b13, OOB wake+clear, fail-closed, restart gate, 500us poll, fenced_write_safe, nested KA, refcounted OOB)\n");
     return 0;
 }

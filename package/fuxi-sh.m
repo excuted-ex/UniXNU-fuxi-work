@@ -6,6 +6,9 @@
 
 #import <Foundation/Foundation.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <dispatch/dispatch.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <dlfcn.h>
@@ -174,7 +177,11 @@ static int cmdHelp(int argc, char **argv) {
         "  dmesg [-n N]                Dump kern.msgbuf (last N lines if -n)\n"
         "  logstream [-d] [-t S] [flt] Live os_activity_stream (-d INFO/DEBUG, -t timeout)\n"
         "  ps                          List processes (PID, PPID, THR, RSS, CPU, NAME)\n"
-        "  sysctl <key...>             Read sysctl value(s) via sysctlbyname\n"
+        "  sysctl [-w] <key[=val]...> Read or write int sysctl value(s) via sysctlbyname\n"
+        "  openapp [--no-unlock] <bid> Launch iOS app (wakes/unlocks via FBS by default)\n"
+        "  screenshot [path|-]         Capture LCD via CARenderServerRenderDisplay (PPM P6)\n"
+        "  reboot-fastboot             Mark SDAM48=0x02 and reset into fastboot\n"
+        "  sleep <seconds>             Sleep for N seconds\n"
         "  ioreg [-t] [-p] [filter]    Walk IOService (-t IODeviceTree, -p props)\n"
         "  kill [-SIG] <pid...>        Send signal (default SIGTERM) to PIDs\n"
         "  killall [-SIG] <name>       Send signal to processes matching name\n"
@@ -589,12 +596,55 @@ static int cmdPs(int argc, char **argv) {
 // ---------------------------------------------------------------------------
 static int cmdSysctl(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "usage: sysctl <key...>\n");
+        fprintf(stderr, "usage: sysctl [-w] <key[=val]...>\n");
         return 1;
     }
+    bool writeMode = false;
+    int start = 1;
+    if (strcmp(argv[1], "-w") == 0) {
+        writeMode = true;
+        start = 2;
+        if (start >= argc) {
+            fprintf(stderr, "usage: sysctl -w <key=int...>\n");
+            return 1;
+        }
+    }
     int rc = 0;
-    for (int i = 1; i < argc; ++i) {
-        const char *key = argv[i];
+    for (int i = start; i < argc; ++i) {
+        const char *arg = argv[i];
+        const char *eq = strchr(arg, '=');
+        if (writeMode || eq) {
+            if (!eq || eq == arg || !eq[1]) {
+                fprintf(stderr, "sysctl: invalid write syntax '%s' (expected key=int)\n", arg);
+                rc = 1;
+                continue;
+            }
+            char keyBuf[256];
+            size_t klen = (size_t)(eq - arg);
+            if (klen >= sizeof(keyBuf)) {
+                fprintf(stderr, "sysctl: key too long\n");
+                rc = 1;
+                continue;
+            }
+            memcpy(keyBuf, arg, klen);
+            keyBuf[klen] = '\0';
+            char *endp = NULL;
+            long val = strtol(eq + 1, &endp, 0);
+            if (!endp || *endp != '\0') {
+                fprintf(stderr, "sysctl: invalid integer '%s'\n", eq + 1);
+                rc = 1;
+                continue;
+            }
+            int32_t iv = (int32_t)val;
+            if (sysctlbyname(keyBuf, NULL, NULL, &iv, sizeof(iv)) != 0) {
+                fprintf(stderr, "sysctl: write %s=%d failed: %s\n", keyBuf, iv, strerror(errno));
+                rc = 1;
+                continue;
+            }
+            printf("%s: -> %d\n", keyBuf, iv);
+            continue;
+        }
+        const char *key = arg;
         size_t sz = 0;
         if (sysctlbyname(key, NULL, &sz, NULL, 0) != 0) {
             fprintf(stderr, "sysctl: %s: %s\n", key, strerror(errno));
@@ -1443,6 +1493,284 @@ static int cmdDf(int argc, char **argv) {
     return 0;
 }
 
+static int cmdRebootFastboot(int argc, char **argv) {
+    int32_t mode = 1;
+    if (argc >= 2 && strcmp(argv[1], "--mark-only") == 0) mode = 2;
+    printf("reboot-fastboot: hw.unixnu_reboot_bootloader=%d\n", mode);
+    fflush(stdout);
+    if (sysctlbyname("hw.unixnu_reboot_bootloader", NULL, NULL, &mode, sizeof(mode)) != 0) {
+        fprintf(stderr, "reboot-fastboot: sysctl failed: %s\n", strerror(errno));
+        return 1;
+    }
+    return 0;
+}
+
+static int cmdSleep(int argc, char **argv) {
+    if (argc < 2) {
+        fprintf(stderr, "usage: sleep <seconds>\n");
+        return 1;
+    }
+    char *endp = NULL;
+    double secs = strtod(argv[1], &endp);
+    if (!endp || *endp != '\0' || secs < 0.0 || secs > 3600.0) {
+        fprintf(stderr, "sleep: invalid duration '%s'\n", argv[1]);
+        return 1;
+    }
+    struct timespec ts;
+    ts.tv_sec = (time_t)secs;
+    ts.tv_nsec = (long)((secs - (double)ts.tv_sec) * 1e9);
+    while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {}
+    return 0;
+}
+
+static int cmdOpenApp(int argc, char **argv) {
+    int argi = 1;
+    bool unlock = true;
+    if (argi < argc && strcmp(argv[argi], "--no-unlock") == 0) {
+        unlock = false;
+        argi++;
+    }
+    if (argi >= argc || !argv[argi][0]) {
+        fprintf(stderr, "usage: openapp [--no-unlock] <bundleID>\n");
+        return 1;
+    }
+    @autoreleasepool {
+        const char *bidC = argv[argi];
+        NSString *bundleID = [NSString stringWithUTF8String:bidC];
+        if (!bundleID) return 1;
+
+        // 1. Primary path: FrontBoardServices FBSOpenApplicationService (native iOS SpringBoard path).
+        void *fbs = dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices", RTLD_LAZY);
+        Class svcCls = fbs ? objc_getClass("FBSOpenApplicationService") : Nil;
+        Class optCls = fbs ? objc_getClass("FBSOpenApplicationOptions") : Nil;
+        if (svcCls && optCls) {
+            SEL defSel = sel_registerName("serviceWithDefaultShellEndpoint");
+            SEL optSel = sel_registerName("optionsWithDictionary:");
+            SEL openSel = sel_registerName("openApplication:withOptions:completion:");
+            if ([svcCls respondsToSelector:defSel] && [optCls respondsToSelector:optSel]) {
+                id svc = ((id (*)(id, SEL))objc_msgSend)((id)svcCls, defSel);
+                NSMutableDictionary *optDict = [NSMutableDictionary dictionary];
+                if (unlock) {
+                    NSString *unlockKey = @"__UnlockDevice";
+                    void *sym = dlsym(fbs, "FBSOpenApplicationOptionKeyUnlockDevice");
+                    if (sym) {
+                        NSString * __unsafe_unretained *kp = (NSString * __unsafe_unretained *)sym;
+                        if (*kp && [*kp isKindOfClass:[NSString class]]) unlockKey = *kp;
+                    }
+                    optDict[unlockKey] = @YES;
+                }
+                id opts = ((id (*)(id, SEL, id))objc_msgSend)((id)optCls, optSel, optDict);
+                if (svc && [svc respondsToSelector:openSel]) {
+                    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+                    __block BOOL launched = NO;
+                    __block NSString *errDesc = nil;
+                    __block NSString *errDom = nil;
+                    __block NSInteger errCode = 0;
+                    void (^completion)(id, NSError *) = ^(id process, NSError *err) {
+                        if (err) {
+                            errDesc = [err localizedDescription];
+                            errDom = [err domain];
+                            errCode = [err code];
+                        } else if (process) {
+                            launched = YES;
+                        } else {
+                            launched = YES;
+                        }
+                        dispatch_semaphore_signal(sem);
+                    };
+                    ((void (*)(id, SEL, id, id, id))objc_msgSend)(svc, openSel, bundleID, opts, completion);
+                    long waitRc = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC));
+                    if (waitRc == 0 && launched) {
+                        printf("openapp: launched %s (FBS%s)\n", bidC, unlock ? "+unlock" : "");
+                        return 0;
+                    }
+                    fprintf(stderr, "openapp: FBS %s: %s (dom=%s code=%ld)\n", bidC,
+                            waitRc != 0 ? "timeout" : (errDesc ? errDesc.UTF8String : "failed"),
+                            errDom ? errDom.UTF8String : "-", (long)errCode);
+                }
+            }
+        }
+
+        // 2. Fallback: CoreServices/MobileCoreServices LSApplicationWorkspace.
+        void *cs = dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY);
+        if (!cs) cs = dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY);
+        (void)cs;
+        Class wsCls = objc_getClass("LSApplicationWorkspace");
+        if (wsCls) {
+            SEL defSel = sel_registerName("defaultWorkspace");
+            SEL openSel = sel_registerName("openApplicationWithBundleID:");
+            if ([wsCls respondsToSelector:defSel]) {
+                id ws = ((id (*)(id, SEL))objc_msgSend)((id)wsCls, defSel);
+                if (ws && [ws respondsToSelector:openSel]) {
+                    BOOL ok = ((BOOL (*)(id, SEL, id))objc_msgSend)(ws, openSel, bundleID);
+                    if (ok) {
+                        printf("openapp: launched %s (LS)\n", bidC);
+                        return 0;
+                    }
+                    fprintf(stderr, "openapp: LS openApplicationWithBundleID(%s) returned NO\n", bidC);
+                    return 1;
+                }
+            }
+        }
+        fprintf(stderr, "openapp: neither FBSOpenApplicationService nor LSApplicationWorkspace available\n");
+        return 1;
+    }
+}
+
+static NSString *resolveIOSurfKey(void *iosLib, const char *symName, NSString *fallback) {
+    CFStringRef *p = (CFStringRef *)dlsym(iosLib, symName);
+    return (p && *p) ? (__bridge NSString *)(*p) : fallback;
+}
+
+static int cmdScreenshot(int argc, char **argv) {
+    const char *outPath = (argc >= 2 && argv[1][0]) ? argv[1] : "/tmp/screen.ppm";
+    bool toStdout = (strcmp(outPath, "-") == 0);
+    @autoreleasepool {
+        void *iosLib = dlopen("/System/Library/Frameworks/IOSurface.framework/IOSurface", RTLD_LAZY);
+        void *qcLib = dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", RTLD_LAZY);
+        if (!iosLib || !qcLib) {
+            fprintf(stderr, "screenshot: dlopen failed (ios=%p qc=%p)\n", iosLib, qcLib);
+            return 1;
+        }
+        typedef CFTypeRef (*IOSurfCreateFn)(CFDictionaryRef);
+        typedef kern_return_t (*IOSurfLockFn)(CFTypeRef, uint32_t, uint32_t *);
+        typedef kern_return_t (*IOSurfUnlockFn)(CFTypeRef, uint32_t, uint32_t *);
+        typedef void *(*IOSurfGetBaseFn)(CFTypeRef);
+        typedef size_t (*IOSurfGetBprFn)(CFTypeRef);
+        typedef void (*CARenderDispFn)(kern_return_t, CFStringRef, CFTypeRef, int, int);
+
+        IOSurfCreateFn surfCreate = (IOSurfCreateFn)dlsym(iosLib, "IOSurfaceCreate");
+        IOSurfLockFn surfLock = (IOSurfLockFn)dlsym(iosLib, "IOSurfaceLock");
+        IOSurfUnlockFn surfUnlock = (IOSurfUnlockFn)dlsym(iosLib, "IOSurfaceUnlock");
+        IOSurfGetBaseFn surfBase = (IOSurfGetBaseFn)dlsym(iosLib, "IOSurfaceGetBaseAddress");
+        IOSurfGetBprFn surfBpr = (IOSurfGetBprFn)dlsym(iosLib, "IOSurfaceGetBytesPerRow");
+        CARenderDispFn renderDisp = (CARenderDispFn)dlsym(qcLib, "CARenderServerRenderDisplay");
+
+        if (!surfCreate || !surfLock || !surfUnlock || !surfBase || !surfBpr || !renderDisp) {
+            fprintf(stderr, "screenshot: missing symbols (create=%p render=%p)\n", surfCreate, renderDisp);
+            return 1;
+        }
+
+        // Default to Xiaomi 13 (fuxi) native LCD resolution; override from CADisplay if available.
+        int width = 1080;
+        int height = 2400;
+        Class cadCls = objc_getClass("CADisplay");
+        SEL mainSel = sel_registerName("mainDisplay");
+        SEL modeSel = sel_registerName("currentMode");
+        SEL wSel = sel_registerName("width");
+        SEL hSel = sel_registerName("height");
+        if (cadCls && [cadCls respondsToSelector:mainSel]) {
+            id disp = ((id (*)(id, SEL))objc_msgSend)((id)cadCls, mainSel);
+            if (disp && [disp respondsToSelector:modeSel]) {
+                id mode = ((id (*)(id, SEL))objc_msgSend)(disp, modeSel);
+                if (mode && [mode respondsToSelector:wSel] && [mode respondsToSelector:hSel]) {
+                    unsigned long mw = ((unsigned long (*)(id, SEL))objc_msgSend)(mode, wSel);
+                    unsigned long mh = ((unsigned long (*)(id, SEL))objc_msgSend)(mode, hSel);
+                    if (mw >= 64 && mw <= 8192 && mh >= 64 && mh <= 8192) {
+                        width = (int)mw;
+                        height = (int)mh;
+                    }
+                }
+            }
+        }
+
+        NSString *kW   = resolveIOSurfKey(iosLib, "kIOSurfaceWidth", @"IOSurfaceWidth");
+        NSString *kH   = resolveIOSurfKey(iosLib, "kIOSurfaceHeight", @"IOSurfaceHeight");
+        NSString *kBPE = resolveIOSurfKey(iosLib, "kIOSurfaceBytesPerElement", @"IOSurfaceBytesPerElement");
+        NSString *kBPR = resolveIOSurfKey(iosLib, "kIOSurfaceBytesPerRow", @"IOSurfaceBytesPerRow");
+        NSString *kAS  = resolveIOSurfKey(iosLib, "kIOSurfaceAllocSize", @"IOSurfaceAllocSize");
+        NSString *kPF  = resolveIOSurfKey(iosLib, "kIOSurfacePixelFormat", @"IOSurfacePixelFormat");
+        NSString *kG   = resolveIOSurfKey(iosLib, "kIOSurfaceIsGlobal", @"IOSurfaceIsGlobal");
+
+        size_t bpr = (((size_t)width * 4u) + 63u) & ~63u;
+        size_t allocSz = bpr * (size_t)height;
+        NSArray<NSDictionary *> *attempts = @[
+            @{ kW: @(width), kH: @(height), kBPE: @4, kBPR: @(bpr), kAS: @(allocSz), kPF: @((uint32_t)'BGRA'), kG: @YES },
+            @{ kW: @(width), kH: @(height), kBPE: @4, kBPR: @(bpr), kPF: @((uint32_t)'BGRA'), kG: @YES },
+            @{ kW: @(width), kH: @(height), kBPE: @4, kBPR: @(bpr), kAS: @(allocSz), kPF: @((uint32_t)'BGRA') },
+            @{ kW: @(width), kH: @(height), kBPE: @4, kPF: @((uint32_t)'BGRA') },
+            @{ kW: @(width), kH: @(height), kBPE: @4, kBPR: @(bpr), kPF: @((uint32_t)0) },
+        ];
+        CFTypeRef surf = NULL;
+        size_t attemptIdx = 0;
+        for (size_t i = 0; i < attempts.count; ++i) {
+            surf = surfCreate((__bridge CFDictionaryRef)attempts[i]);
+            if (surf) {
+                attemptIdx = i;
+                break;
+            }
+        }
+        if (!surf) {
+            fprintf(stderr, "screenshot: IOSurfaceCreate(%dx%d bpr=%zu alloc=%zu) failed (sym kW=%d kG=%d)\n",
+                    width, height, bpr, allocSz,
+                    dlsym(iosLib, "kIOSurfaceWidth") != NULL,
+                    dlsym(iosLib, "kIOSurfaceIsGlobal") != NULL);
+            return 1;
+        }
+        (void)attemptIdx;
+
+        renderDisp(0, CFSTR("LCD"), surf, 0, 0);
+
+        uint32_t seed = 0;
+        if (surfLock(surf, 1 /* kIOSurfaceLockReadOnly */, &seed) != 0) {
+            CFRelease(surf);
+            fprintf(stderr, "screenshot: IOSurfaceLock failed\n");
+            return 1;
+        }
+        const uint8_t *base = (const uint8_t *)surfBase(surf);
+        size_t actualBpr = surfBpr(surf);
+        if (!base || actualBpr < (size_t)width * 4u) {
+            surfUnlock(surf, 1, &seed);
+            CFRelease(surf);
+            fprintf(stderr, "screenshot: invalid surface base=%p bpr=%zu\n", base, actualBpr);
+            return 1;
+        }
+
+        FILE *fp = toStdout ? stdout : fopen(outPath, "wb");
+        if (!fp) {
+            int err = errno;
+            surfUnlock(surf, 1, &seed);
+            CFRelease(surf);
+            fprintf(stderr, "screenshot: fopen(%s): %s\n", outPath, strerror(err));
+            return 1;
+        }
+
+        fprintf(fp, "P6\n%d %d\n255\n", width, height);
+        size_t rowBytes = (size_t)width * 3u;
+        uint8_t *row = (uint8_t *)malloc(rowBytes);
+        int rc = 0;
+        if (!row) {
+            rc = 1;
+        } else {
+            for (int y = 0; y < height; y++) {
+                const uint8_t *src = base + (size_t)y * actualBpr;
+                for (int x = 0; x < width; x++) {
+                    row[x * 3 + 0] = src[x * 4 + 2]; // R
+                    row[x * 3 + 1] = src[x * 4 + 1]; // G
+                    row[x * 3 + 2] = src[x * 4 + 0]; // B
+                }
+                if (fwrite(row, 1, rowBytes, fp) != rowBytes) {
+                    rc = 1;
+                    break;
+                }
+            }
+            free(row);
+        }
+        if (fflush(fp) != 0) rc = 1;
+        if (!toStdout) fclose(fp);
+        surfUnlock(surf, 1, &seed);
+        CFRelease(surf);
+        if (rc != 0) {
+            fprintf(stderr, "screenshot: write failed\n");
+            return 1;
+        }
+        if (!toStdout) {
+            printf("screenshot: saved %dx%d PPM to %s\n", width, height, outPath);
+        }
+        return 0;
+    }
+}
+
 static int cmdExit(int argc, char **argv) {
     gShouldExit = 1;
     gExitCode = (argc >= 2) ? parseIntArg(argv[1], gLastStatus) : gLastStatus;
@@ -1461,6 +1789,10 @@ static const builtin_entry kBuiltins[] = {
     {"logstream", cmdLogstream},
     {"ps",        cmdPs},
     {"sysctl",    cmdSysctl},
+    {"openapp",   cmdOpenApp},
+    {"screenshot", cmdScreenshot},
+    {"reboot-fastboot", cmdRebootFastboot},
+    {"sleep",     cmdSleep},
     {"ioreg",     cmdIoreg},
     {"kill",      cmdKill},
     {"killall",   cmdKillall},

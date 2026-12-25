@@ -87,8 +87,8 @@ def check_configs():
                      'audio=12', 'haptics=1', 'cam=1', 'sensors=1', 'modem=1', 'aks=1', 'aks-data-identity=2'):
         if required not in kernel_args:
             raise CheckFailure(f'board.toml kernel_args missing required switch: {required}')
-    if 'vsync-fixed=1' in kernel_args:
-        raise CheckFailure('board.toml kernel_args must not force vsync-fixed=1 (blocks CoreAnimation VRR step-down)')
+    if 'vsync-fixed=0' in kernel_args:
+        raise CheckFailure('board.toml kernel_args must not force vsync-fixed=0 (must use locked vsync-fixed=1)')
 
     fixup_re = re.compile(r'^[A-Za-z0-9._-]+,[0-9a-fA-F]+,[0-9a-fA-F]{8},[0-9a-fA-F]{8}$')
     for fx in board['payload'].get('text_fixups', []):
@@ -153,6 +153,8 @@ def check_configs():
             raise CheckFailure(f'{dup} duplicates upstream UniXNU {upstream} (UniXNU#435)')
     if 'fuxi-jetpack-cache-sandbox.patch' not in series_text.splitlines():
         raise CheckFailure('patches/xnu/series must include fuxi-jetpack-cache-sandbox.patch for AppStore/Music JetPackCache read access')
+    if 'fuxi-cmcapture-v57-overlay.patch' not in series_text.splitlines():
+        raise CheckFailure('patches/xnu/series must include fuxi-cmcapture-v57-overlay.patch for V57 CMCapture hardware-capability overlay')
     fw_tools = rt.get('firmware_tools', [])
     if 'scripts/stage-camera-firmware.py' not in fw_tools:
         raise CheckFailure('board.toml [payload.runtime].firmware_tools must include scripts/stage-camera-firmware.py')
@@ -169,8 +171,10 @@ def check_configs():
     data_seed = (DEVICE / 'scripts/prepare-fuxi-data-seed.py').read_text()
     if "'vm'" not in data_seed:
         raise CheckFailure('scripts/prepare-fuxi-data-seed.py must seed /private/var/vm directory')
+    if 'vsync-fixed=0' in joined_policy:
+        raise CheckFailure('BootWatchdogPolicy.c must not set vsync-fixed=0 (must default to vsync-fixed=1)')
     for required_builtin in ('acm_fastsim=1', 'exec-env=iconservicesagent:CI_ENABLE_MPS=0', 'ci-mps=0', 'no-lc=1',
-                             'gpu-owned-coherent=1', 'log=1', 'vsync-fixed=0', 'wifi-aspm=1',
+                             'gpu-owned-coherent=1', 'log=1', 'vsync-fixed=1', 'wifi-aspm=1',
                              'native-ufs-ah8=15', 'armcpu-psci-idle=2', 'armcpu-edge=1',
                              'gpu-dcvs-boost-ms=100', 'gpu-dcvs-hid-boost=1', 'lite=0'):
         if required_builtin not in joined_policy:
@@ -247,6 +251,7 @@ def check_scripts():
     for path in py_scripts:
         py_compile.compile(str(path), doraise=True)
     run_cmd(['bash', '-n', DEVICE / 'scripts/package.sh'])
+    run_cmd([sys.executable, DEVICE / 'scripts/stage-cmcapture-v57.py', '--self-test'], cwd=DEVICE)
     if (DEVICE / 'drivers/QcomDwc3/QcomDwc3.cpp').is_file():
         with tempfile.TemporaryDirectory(prefix='fuxi-usb-stage-') as td:
             run_cmd([sys.executable, DEVICE / 'scripts/build-fuxi-usb-27.py', '--stage-only', td], cwd=DEVICE)

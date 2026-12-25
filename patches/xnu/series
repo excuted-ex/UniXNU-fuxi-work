@@ -27,3 +27,4 @@ fuxi-vmm-present-proc-filter.patch
 fuxi-virtual-timebase-24m.patch
 fuxi-window-memory-excluded-ranges.patch
 fuxi-jetpack-cache-sandbox.patch
+fuxi-cmcapture-v57-overlay.patch
