@@ -63,6 +63,11 @@ constexpr uint32_t kIntentSize = 512, kIntentCount = 20, kRing = 64, kMessage = 
 constexpr uint32_t kPort = 0x2001;
 constexpr uint32_t kRate = NATIVE_IOA2_RATE;
 constexpr uint32_t kChannels = 2u;
+// AID8023 VPVX uplink_built_in_mic_hardware.dspg splits the built-in HPMic into 4
+// channel paths (ChannelSplitterBox MicSplit); the hardware stream must be 4ch or
+// every CS call fails with "MicSplit input has 1 channels but output has 4 channels".
+// WCD9385 AMIC1 is mono, so each captured sample is duplicated across all 4 channels.
+constexpr uint32_t kMicChannels = 4u;
 constexpr uint32_t kPeriodFrames = 480u;                  // 10 ms @ 48 kHz
 constexpr uint32_t kPeriodBytes = kPeriodFrames * kChannels * 2u;
 constexpr uint32_t kReadLagFrames = 1440u;                // 30 ms steady read lag behind CoreAudio write frontier
@@ -752,7 +757,7 @@ void resetInputSync() {
     const uint64_t now = mach_absolute_time();
     gAudio.inAnchorHost = anchor ? anchor : now;
     if (gAudio.ioa2 && gAudio.ioa2->mic_ring) {
-        memset(gAudio.ioa2->mic_ring, 0, NATIVE_IOA2_RING_FRAMES * sizeof(int16_t));
+        memset(gAudio.ioa2->mic_ring, 0, size_t(NATIVE_IOA2_RING_FRAMES) * kMicChannels * sizeof(int16_t));
         __atomic_thread_fence(__ATOMIC_RELEASE);
     }
     gAudio.capPos = framesSinceAnchor(gAudio.inAnchorHost, now);
@@ -830,10 +835,11 @@ void captured(const ArAnswer &a, uint64_t rxHost) {
         const uint64_t elapsed = framesSinceAnchor(gAudio.inAnchorHost, rxHost);
         int didResync = 0;
         const uint64_t t = fuxi_cap_resync(gAudio.ioa2->mic_ring, NATIVE_IOA2_RING_FRAMES,
-                                           gAudio.capPos, elapsed, take, FUXI_CAP_DRIFT_MAX_FRAMES, &didResync);
+                                           kMicChannels, gAudio.capPos, elapsed, take,
+                                           FUXI_CAP_DRIFT_MAX_FRAMES, &didResync);
         (void)didResync;
-        for (uint32_t i = 0; i < take; ++i)
-            gAudio.ioa2->mic_ring[(t + i) % NATIVE_IOA2_RING_FRAMES] = samples[i];
+        fuxi_cap_write_mono_frames(gAudio.ioa2->mic_ring, NATIVE_IOA2_RING_FRAMES,
+                                   kMicChannels, t, samples, take);
         __atomic_thread_fence(__ATOMIC_RELEASE);
         gAudio.capPos = t + take;
         native_ioa2_on_input_dma(gAudio.capPos, rxHost);
@@ -1200,7 +1206,7 @@ bool publishPureKernelAudio() {
                         (gAudio.micReady ? NATIVE_IOA2_EP_MIC : 0u);
     cfg.speaker_channels = kChannels;
     cfg.receiver_channels = 1u;
-    cfg.mic_channels = 1u;
+    cfg.mic_channels = kMicChannels;
     cfg.manufacturer = "Apple";
     cfg.service_counters = native_audio_service;
     cfg.on_endpoint_active = onEndpointActive;

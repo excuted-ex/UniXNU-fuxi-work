@@ -11,6 +11,7 @@
 #ifndef FUXI_AUDIO_CAPTURE_H
 #define FUXI_AUDIO_CAPTURE_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include "ShengAudioReach.h"
 
@@ -141,31 +142,53 @@ static inline int fuxi_cap_complete(FuxiCapStream *s, const ArAnswer *a, uint32_
     return a->status ? -1 : 1;
 }
 
-/* Zero `count` mono int16 frames in `ring` starting at timeline frame `start`. */
-static inline void fuxi_cap_ring_zero(int16_t *ring, uint32_t ring_frames,
+/* Zero `count` interleaved frames of `channels` samples in `ring` starting at frame `start`. */
+static inline void fuxi_cap_ring_zero(int16_t *ring, uint32_t ring_frames, uint32_t channels,
                                       uint64_t start, uint64_t count)
 {
-    if (!ring || !ring_frames || !count) return;
+    if (!ring || !ring_frames || !channels || !count) return;
     if (count >= ring_frames) {
-        for (uint32_t i = 0u; i < ring_frames; ++i) ring[i] = 0;
+        const size_t samples = (size_t)ring_frames * channels;
+        for (size_t i = 0u; i < samples; ++i) ring[i] = 0;
         return;
     }
     uint32_t idx = (uint32_t)(start % ring_frames);
     for (uint64_t n = 0u; n < count; ++n) {
-        ring[idx] = 0;
+        int16_t *frame = ring + (size_t)idx * channels;
+        for (uint32_t c = 0u; c < channels; ++c) frame[c] = 0;
         if (++idx == ring_frames) idx = 0u;
     }
 }
 
-/* Bounded drift resync for capture write cursor against host-anchored `elapsed`.
+/* Write `take` mono samples as interleaved `channels` frames starting at `start`,
+ * duplicating each mono sample across every channel. */
+static inline void fuxi_cap_write_mono_frames(int16_t *ring, uint32_t ring_frames,
+                                              uint32_t channels, uint64_t start,
+                                              const int16_t *mono, uint32_t take)
+{
+    if (!ring || !ring_frames || !channels || !mono || !take) return;
+    uint32_t idx = (uint32_t)(start % ring_frames);
+    for (uint32_t i = 0u; i < take; ++i) {
+        int16_t *frame = ring + (size_t)idx * channels;
+        const int16_t sample = mono[i];
+        for (uint32_t c = 0u; c < channels; ++c) frame[c] = sample;
+        if (++idx == ring_frames) idx = 0u;
+    }
+}
+
+/* Bounded drift resync for interleaved capture write cursor against host-anchored `elapsed`.
  * Leaves `cap_pos` untouched when |elapsed - cap_pos| <= max_drift.
  * When exceeded, snaps `cap_pos` to `elapsed - take` (clamped at 0) and zeros
  * the skipped gap (or stale ahead range) in `ring` so CoreAudio never reads stale audio. */
-static inline uint64_t fuxi_cap_resync(int16_t *ring, uint32_t ring_frames,
+static inline uint64_t fuxi_cap_resync(int16_t *ring, uint32_t ring_frames, uint32_t channels,
                                        uint64_t cap_pos, uint64_t elapsed,
                                        uint32_t take, uint32_t max_drift,
                                        int *did_resync)
 {
+    if (!ring || !ring_frames || !channels) {
+        if (did_resync) *did_resync = 0;
+        return cap_pos;
+    }
     const uint64_t drift = (elapsed >= cap_pos) ? (elapsed - cap_pos) : (cap_pos - elapsed);
     if (drift <= max_drift) {
         if (did_resync) *did_resync = 0;
@@ -173,9 +196,9 @@ static inline uint64_t fuxi_cap_resync(int16_t *ring, uint32_t ring_frames,
     }
     const uint64_t target = (elapsed > take) ? (elapsed - take) : 0u;
     if (target > cap_pos) {
-        fuxi_cap_ring_zero(ring, ring_frames, cap_pos, target - cap_pos);
+        fuxi_cap_ring_zero(ring, ring_frames, channels, cap_pos, target - cap_pos);
     } else if (cap_pos > target) {
-        fuxi_cap_ring_zero(ring, ring_frames, target, cap_pos - target);
+        fuxi_cap_ring_zero(ring, ring_frames, channels, target, cap_pos - target);
     }
     if (did_resync) *did_resync = 1;
     return target;

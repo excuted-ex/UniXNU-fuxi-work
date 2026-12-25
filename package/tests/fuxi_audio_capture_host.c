@@ -149,12 +149,12 @@ static void test_drift_resync_and_zeroing(void)
 
     /* Within threshold (== 1920): no resync, ring untouched. */
     int resync = 1;
-    uint64_t pos = fuxi_cap_resync(ring, RING_FRAMES, 1000u, 2920u, 480u, FUXI_CAP_DRIFT_MAX_FRAMES, &resync);
+    uint64_t pos = fuxi_cap_resync(ring, RING_FRAMES, 1u, 1000u, 2920u, 480u, FUXI_CAP_DRIFT_MAX_FRAMES, &resync);
     assert(resync == 0 && pos == 1000u);
     assert(ring[1000] == 1234);
 
     /* Behind by > 40 ms: snap forward to elapsed - take and zero skipped gap [1000, 4520). */
-    pos = fuxi_cap_resync(ring, RING_FRAMES, 1000u, 5000u, 480u, FUXI_CAP_DRIFT_MAX_FRAMES, &resync);
+    pos = fuxi_cap_resync(ring, RING_FRAMES, 1u, 1000u, 5000u, 480u, FUXI_CAP_DRIFT_MAX_FRAMES, &resync);
     assert(resync == 1 && pos == 4520u);
     assert(ring[999] == 1234);
     for (uint32_t i = 1000u; i < 4520u; ++i) assert(ring[i] == 0);
@@ -162,7 +162,7 @@ static void test_drift_resync_and_zeroing(void)
 
     /* Wrap-around gap zeroing: [8000, 8400) wraps across RING_FRAMES=8192. */
     for (uint32_t i = 0u; i < RING_FRAMES; ++i) ring[i] = -777;
-    pos = fuxi_cap_resync(ring, RING_FRAMES, 8000u, 10480u, 480u, FUXI_CAP_DRIFT_MAX_FRAMES, &resync);
+    pos = fuxi_cap_resync(ring, RING_FRAMES, 1u, 8000u, 10480u, 480u, FUXI_CAP_DRIFT_MAX_FRAMES, &resync);
     assert(resync == 1 && pos == 10000u);
     assert(ring[7999] == -777);
     for (uint32_t i = 8000u; i < RING_FRAMES; ++i) assert(ring[i] == 0);
@@ -171,7 +171,7 @@ static void test_drift_resync_and_zeroing(void)
 
     /* Ahead by > 40 ms: snap backward to elapsed - take and zero [520, 5000). */
     for (uint32_t i = 0u; i < RING_FRAMES; ++i) ring[i] = 555;
-    pos = fuxi_cap_resync(ring, RING_FRAMES, 5000u, 1000u, 480u, FUXI_CAP_DRIFT_MAX_FRAMES, &resync);
+    pos = fuxi_cap_resync(ring, RING_FRAMES, 1u, 5000u, 1000u, 480u, FUXI_CAP_DRIFT_MAX_FRAMES, &resync);
     assert(resync == 1 && pos == 520u);
     assert(ring[519] == 555);
     for (uint32_t i = 520u; i < 5000u; ++i) assert(ring[i] == 0);
@@ -179,16 +179,75 @@ static void test_drift_resync_and_zeroing(void)
 
     /* Huge stall > ring size zeros full ring safely. */
     for (uint32_t i = 0u; i < RING_FRAMES; ++i) ring[i] = 999;
-    pos = fuxi_cap_resync(ring, RING_FRAMES, 0u, 30000u, 480u, FUXI_CAP_DRIFT_MAX_FRAMES, &resync);
+    pos = fuxi_cap_resync(ring, RING_FRAMES, 1u, 0u, 30000u, 480u, FUXI_CAP_DRIFT_MAX_FRAMES, &resync);
     assert(resync == 1 && pos == 29520u);
     for (uint32_t i = 0u; i < RING_FRAMES; ++i) assert(ring[i] == 0);
 
     /* Elapsed < take clamps target to 0 cleanly without underflow. */
     for (uint32_t i = 0u; i < RING_FRAMES; ++i) ring[i] = 321;
-    pos = fuxi_cap_resync(ring, RING_FRAMES, 5000u, 100u, 480u, FUXI_CAP_DRIFT_MAX_FRAMES, &resync);
+    pos = fuxi_cap_resync(ring, RING_FRAMES, 1u, 5000u, 100u, 480u, FUXI_CAP_DRIFT_MAX_FRAMES, &resync);
     assert(resync == 1 && pos == 0u);
     for (uint32_t i = 0u; i < 5000u; ++i) assert(ring[i] == 0);
     assert(ring[5000] == 321);
+}
+
+static void test_multichannel_mic_ring(void)
+{
+    enum { CH = 4, FRAMES = RING_FRAMES };
+    static int16_t ring[FRAMES * CH];
+
+    /* Invalid channel count is a no-op. */
+    for (uint32_t i = 0u; i < FRAMES * CH; ++i) ring[i] = 77;
+    int resync = 1;
+    uint64_t pos = fuxi_cap_resync(ring, FRAMES, 0u, 1000u, 5000u, 480u,
+                                   FUXI_CAP_DRIFT_MAX_FRAMES, &resync);
+    assert(resync == 0 && pos == 1000u && ring[0] == 77);
+
+    /* Mono capture duplicated across all 4 interleaved channels, wrapping ring end. */
+    const int16_t mono[4] = {1, -2, 3, -4};
+    fuxi_cap_write_mono_frames(ring, FRAMES, CH, 8190u, mono, 4u);
+    for (uint32_t f = 8190u; f < 8194u; ++f) {
+        const uint32_t wrapped = f % FRAMES;
+        for (uint32_t c = 0u; c < CH; ++c) {
+            assert(ring[(size_t)wrapped * CH + c] == mono[f - 8190u]);
+        }
+    }
+    assert(ring[(size_t)8189u * CH] == 77);
+    assert(ring[(size_t)(8194u % FRAMES) * CH] == 77);
+
+    /* Resync zeroes every interleaved channel of skipped frames only. */
+    for (uint32_t i = 0u; i < FRAMES * CH; ++i) ring[i] = 123;
+    pos = fuxi_cap_resync(ring, FRAMES, CH, 1000u, 5000u, 480u,
+                          FUXI_CAP_DRIFT_MAX_FRAMES, &resync);
+    assert(resync == 1 && pos == 4520u);
+    assert(ring[(size_t)999u * CH] == 123);
+    assert(ring[(size_t)4520u * CH] == 123);
+    for (uint32_t f = 1000u; f < 4520u; ++f) {
+        for (uint32_t c = 0u; c < CH; ++c) {
+            assert(ring[(size_t)f * CH + c] == 0);
+        }
+    }
+
+    /* Wrap-around gap zeroing across the interleaved ring boundary. */
+    for (uint32_t i = 0u; i < FRAMES * CH; ++i) ring[i] = -5;
+    pos = fuxi_cap_resync(ring, FRAMES, CH, 8000u, 10480u, 480u,
+                          FUXI_CAP_DRIFT_MAX_FRAMES, &resync);
+    assert(resync == 1 && pos == 10000u);
+    assert(ring[(size_t)7999u * CH + 3u] == -5);
+    assert(ring[(size_t)(10000u % FRAMES) * CH] == -5);
+    for (uint32_t f = 8000u; f < FRAMES; ++f) {
+        for (uint32_t c = 0u; c < CH; ++c) assert(ring[(size_t)f * CH + c] == 0);
+    }
+    for (uint32_t f = 0u; f < 10000u % FRAMES; ++f) {
+        for (uint32_t c = 0u; c < CH; ++c) assert(ring[(size_t)f * CH + c] == 0);
+    }
+
+    /* Huge drift zeros the full interleaved ring safely. */
+    for (uint32_t i = 0u; i < FRAMES * CH; ++i) ring[i] = 999;
+    pos = fuxi_cap_resync(ring, FRAMES, CH, 0u, 30000u, 480u,
+                          FUXI_CAP_DRIFT_MAX_FRAMES, &resync);
+    assert(resync == 1 && pos == 29520u);
+    for (uint32_t i = 0u; i < FRAMES * CH; ++i) assert(ring[i] == 0);
 }
 
 static void test_peak_i16(void)
@@ -265,6 +324,7 @@ int main(void)
     test_constants();
     test_token_and_slot_validation();
     test_drift_resync_and_zeroing();
+    test_multichannel_mic_ring();
     test_peak_i16();
     test_ar_parse_read_done_timestamp_not_offset();
     printf("fuxi_audio_capture_host: PASS\n");
