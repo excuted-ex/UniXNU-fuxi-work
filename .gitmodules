@@ -21,7 +21,7 @@
 	url = https://github.com/UniXNU/NativeIOA2Audio.git
 [submodule "drivers/QcomCs35l41Audio"]
 	path = drivers/QcomCs35l41Audio
-	url = https://github.com/UniXNU/QcomCs35l41Audio.git
+	url = https://github.com/excuted-ex/QcomCs35l41Audio.git
 [submodule "drivers/QcomDsiDcsDisplay"]
 	path = drivers/QcomDsiDcsDisplay
 	url = https://github.com/UniXNU/QcomDsiDcsDisplay.git

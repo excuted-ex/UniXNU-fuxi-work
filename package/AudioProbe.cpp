@@ -36,6 +36,7 @@ extern "C" {
 #include "FuxiAudioCapture.h"
 }
 #include "AppsSmmuLock.h"
+#include "FuxiVoiceGraphData.h"
 
 extern "C" bool sm8550_gcc_update32(volatile uint32_t *, uint32_t, uint32_t) __attribute__((weak_import));
 extern "C" kern_return_t kernel_thread_start_priority(thread_continue_t continuation, void *parameter, integer_t priority, thread_t *new_thread);
@@ -97,6 +98,11 @@ constexpr uint64_t kLowBuffer = 0xd0000000ULL;
 constexpr uint64_t kLpassTlmm = 0x06e80000ULL, kLpassSlew = 0x07250000ULL + 0xa000,
                    kTxMacro = 0x06ae0000ULL, kVaMacro = 0x06d44000ULL, kSwrTx = 0x06d30000ULL;
 constexpr unsigned kWcdResetPin = 108;
+/* A 24 KiB window after the capture ring holds the complete ACDB voice graph
+ * OPEN/CLOSE/cal payloads for APM out-of-band GRAPH_OPEN / SET_CFG / CLOSE. */
+constexpr uint32_t kVoiceOobBase = 0xa000u;
+constexpr uint32_t kVoiceOobBytes = 0x6000u;
+static_assert(sizeof(kVoiceGraphBlobData) <= kVoiceOobBytes, "voice graph payload set exceeds OOB window");
 
 struct Region { OSSharedPtr<IOMemoryMap> keep; uintptr_t va = 0; };
 bool mapRegion(uint64_t phys, uint64_t length, Region &region, IOOptionBits cache = kIOMapInhibitCache) {
@@ -353,7 +359,69 @@ int cs35GpioSet(void *, uint32_t gpio, bool high) {
 void cs35DelayMs(void *, uint32_t ms) { IOSleep(ms); }
 
 int rtGprSend(void *, const uint8_t *pkt, uint32_t len) {
-    return sendPkt(pkt, len) ? 0 : -1;
+    const bool ok = sendPkt(pkt, len);
+    if (ok && len >= 24u) {
+        uint32_t op = 0;
+        for (unsigned i = 0; i < 4; ++i) op |= (uint32_t)pkt[20u + i] << (8u * i);
+        if (op != AR_OP_WRITE && op != AR_OP_READ) {
+            uint32_t token = 0;
+            for (unsigned i = 0; i < 4; ++i) token |= (uint32_t)pkt[16u + i] << (8u * i);
+            if (op == AR_OP_SET_CFG && len >= 48u)
+                IOLog("[fuxi-voice] gpr tx tok=%u op=%#x iid=%u pid=%#x len=%u\n", token, op,
+                      (unsigned)(pkt[40] | pkt[41] << 8 | pkt[42] << 16 | pkt[43] << 24),
+                      (unsigned)(pkt[44] | pkt[45] << 8 | pkt[46] << 16 | pkt[47] << 24), len);
+            else
+                IOLog("[fuxi-voice] gpr tx tok=%u op=%#x len=%u\n", token, op, len);
+        }
+    }
+    return ok ? 0 : -1;
+}
+
+int sendVoiceGraphOob(uint32_t opcode, uint32_t token, uint32_t graph, uint32_t kind) {
+    if (!gAudioPtr || !gAudio.channel || !sheng_adsp_send || !gAudio.bufferVa ||
+        graph >= FUXI_VOICE_GRAPH_COUNT || kind >= FUXI_VOICE_GRAPH_PAYLOAD_KINDS) return -1;
+    const FuxiVoiceGraphBlob &blob =
+        kVoiceGraphBlobs[graph * FUXI_VOICE_GRAPH_PAYLOAD_KINDS + kind];
+    if (blob.offset + blob.size > sizeof(kVoiceGraphBlobData) || !blob.size) return -1;
+    const uint64_t addr = gAudio.dspAddr + kVoiceOobBase + blob.offset;
+    uint8_t pkt[40];
+    auto w32 = [&pkt](unsigned off, uint32_t v) {
+        pkt[off + 0u] = (uint8_t)v; pkt[off + 1u] = (uint8_t)(v >> 8);
+        pkt[off + 2u] = (uint8_t)(v >> 16); pkt[off + 3u] = (uint8_t)(v >> 24);
+    };
+    w32(0u, (0u & 0xfu) | ((24u / 4u) << 4) | (sizeof(pkt) << 8));
+    w32(4u, 2u | (3u << 8));  /* dst ADSP, src APPS */
+    w32(8u, kPort);
+    w32(12u, 1u);             /* dst APM port */
+    w32(16u, token);
+    w32(20u, opcode);
+    w32(24u, (uint32_t)addr);
+    w32(28u, (uint32_t)(addr >> 32));
+    w32(32u, gAudio.handle);
+    w32(36u, blob.size);
+    const int rc = sheng_adsp_send(gAudio.channel, pkt, sizeof(pkt)) == 0 ? 0 : -1;
+    const char *what = kind == FUXI_VOICE_GRAPH_PAYLOAD_OPEN ? "open" :
+                       kind == FUXI_VOICE_GRAPH_PAYLOAD_CAL ? "cal" : "close";
+    IOLog("[fuxi-voice] graph %s sel=%u tok=%u len=%u addr=%#llx rc=%d\n",
+          what, graph, token, blob.size, (unsigned long long)addr, rc);
+    return rc;
+}
+int rtVoiceGraphOpen(void *, uint32_t token, uint32_t graph) {
+    return sendVoiceGraphOob(QCOM_AR_OP_GRAPH_OPEN, token, graph, FUXI_VOICE_GRAPH_PAYLOAD_OPEN);
+}
+int rtVoiceGraphCal(void *, uint32_t token, uint32_t graph) {
+    return sendVoiceGraphOob(QCOM_AR_OP_SET_CFG, token, graph, FUXI_VOICE_GRAPH_PAYLOAD_CAL);
+}
+int rtVoiceGraphClose(void *, uint32_t token, uint32_t graph) {
+    return sendVoiceGraphOob(QCOM_AR_OP_GRAPH_CLOSE, token, graph, FUXI_VOICE_GRAPH_PAYLOAD_CLOSE);
+}
+
+void loadVoiceGraphBlobs() {
+    if (!gAudio.bufferVa) return;
+    volatile uint8_t *dst = gAudio.bufferVa + kVoiceOobBase;
+    copyToDevice(dst, kVoiceGraphBlobData, sizeof(kVoiceGraphBlobData));
+    cacheClean(const_cast<const uint8_t *>(gAudio.bufferVa + kVoiceOobBase),
+               sizeof(kVoiceGraphBlobData));
 }
 
 void rtWakeLoop(void *) {
@@ -867,8 +935,17 @@ void handle(const ArAnswer &a, uint64_t rxHost) {
         }
     } else if (a.opcode == AR_OP_READ_DONE) {
         captured(a, rxHost);
-    } else if (a.opcode == GPR_OP_BASIC_RESULT && a.status) {
-        native_audio_stats[1] = (int32_t)a.status;
+    } else if (a.opcode == GPR_OP_BASIC_RESULT) {
+        if (a.status) native_audio_stats[1] = (int32_t)a.status;
+        if (a.status || a.result_opcode == QCOM_AR_OP_GRAPH_OPEN ||
+            a.result_opcode == QCOM_AR_OP_GRAPH_PREPARE ||
+            a.result_opcode == QCOM_AR_OP_GRAPH_START ||
+            a.result_opcode == QCOM_AR_OP_GRAPH_STOP ||
+            a.result_opcode == QCOM_AR_OP_GRAPH_CLOSE ||
+            a.result_opcode == QCOM_AR_OP_SET_CFG) {
+            IOLog("[fuxi-voice] gpr rsp tok=%u op=%#x status=%u\n",
+                  a.token, a.result_opcode, a.status);
+        }
     }
 }
 
@@ -1246,7 +1323,19 @@ void serve() {
             const bool rcv = __atomic_load_n(&gAudio.ioa2->receiver_running, __ATOMIC_ACQUIRE) != 0;
             const bool mic = __atomic_load_n(&gAudio.ioa2->mic_running, __ATOMIC_ACQUIRE) != 0;
             QcomFuxiAudioPlan plan;
-            (void)qcom_fuxi_audio_step(&gAudio.rt, spk, rcv, mic, &plan);
+            const int stepRc = qcom_fuxi_audio_step(&gAudio.rt, spk, rcv, mic, &plan);
+            if (stepRc != 0)
+                IOLog("[fuxi-voice] step rc=%d phase=%u route=%u\n", stepRc,
+                      (unsigned)plan.voice_phase, (unsigned)plan.voice_route);
+            static int lastPhase = -1;
+            static uint32_t lastRoute = 0xffffffffu;
+            if ((int)plan.voice_phase != lastPhase || (uint32_t)plan.voice_route != lastRoute) {
+                IOLog("[fuxi-voice] phase %d -> %d route %u vcpm=%d mic=%d\n",
+                      lastPhase, (int)plan.voice_phase, (unsigned)plan.voice_route,
+                      plan.voice_vcpm_active ? 1 : 0, plan.want_mic_hw ? 1 : 0);
+                lastPhase = (int)plan.voice_phase;
+                lastRoute = (uint32_t)plan.voice_route;
+            }
             gAudio.wantOutput = plan.want_pcm_output;
             if (plan.want_pcm_output) {
                 const uint32_t wantRoute = (plan.pcm_output_route == QCOM_CS35L41_ROUTE_EARPIECE_HANDSET)
@@ -1300,6 +1389,7 @@ void audioThread(void *, wait_result_t) {
     const uint64_t start = nowMs();
     stage(10);
     if (!setupBuffer()) { fail(10); return; }
+    loadVoiceGraphBlobs();
     if (!setupSmmu()) { fail(11); return; }
     stage(20);
     if (!setupPins()) { fail(20); return; }
@@ -1309,7 +1399,8 @@ void audioThread(void *, wait_result_t) {
     stage(40);
     if (!setupAmps()) { fail(40); return; }
     const QcomFuxiAudioTransportOps rtOps = {
-        rtGprSend, wcdMicSetPath, rtWakeLoop, rtPcmQuiesce, nullptr, nullptr
+        rtGprSend, wcdMicSetPath, rtWakeLoop, rtPcmQuiesce,
+        rtVoiceGraphOpen, rtVoiceGraphCal, rtVoiceGraphClose, nullptr, nullptr
     };
     (void)qcom_fuxi_audio_rt_init(&gAudio.rt, &gAudio.amps, &rtOps, nullptr, kPort);
     (void)qcom_fuxi_audio_rt_set_external_pcm_graphs(&gAudio.rt, true);
@@ -1337,18 +1428,22 @@ void audioThread(void *, wait_result_t) {
 // ---- QcomSdx70Baseband Voice Call Callbacks -> QcomFuxiAudioRt VCPM (thread-safe queue) ----
 void voiceOnLocalRingback(void *, uint64_t, unsigned sub, bool active) {
     if (!gAudioPtr) return;
+    IOLog("[fuxi-voice] cb local_ringback sub=%u active=%d\n", sub, active ? 1 : 0);
     (void)qcom_fuxi_audio_post_voice_local_ringback(&gAudio.rt, sub, active);
 }
-void voiceOnEarlyMedia(void *, uint64_t, unsigned sub, uint32_t, bool active) {
+void voiceOnEarlyMedia(void *, uint64_t, unsigned sub, uint32_t vsid, bool active) {
     if (!gAudioPtr) return;
+    IOLog("[fuxi-voice] cb early_media sub=%u vsid=%#x active=%d\n", sub, vsid, active ? 1 : 0);
     (void)qcom_fuxi_audio_post_voice_early_media(&gAudio.rt, sub, active);
 }
-void voiceOnCallGrant(void *, uint64_t, unsigned sub, uint32_t) {
+void voiceOnCallGrant(void *, uint64_t, unsigned sub, uint32_t vsid) {
     if (!gAudioPtr) return;
+    IOLog("[fuxi-voice] cb call_grant sub=%u vsid=%#x\n", sub, vsid);
     (void)qcom_fuxi_audio_post_voice_call_grant(&gAudio.rt, sub);
 }
 void voiceOnCallEnd(void *) {
     if (!gAudioPtr) return;
+    IOLog("[fuxi-voice] cb call_end\n");
     (void)qcom_fuxi_audio_post_voice_call_end(&gAudio.rt);
 }
 const struct qcom_sdx70_voice_callbacks kVoiceCallbacks = {
