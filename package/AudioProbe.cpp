@@ -466,7 +466,16 @@ int sendVoiceGraphOob(uint32_t opcode, uint32_t token, uint32_t graph, uint32_t 
     }
     IOLog("[fuxi-voice] graph %s sel=%u kind=%u tok=%u status=%d\n",
           what, graph, kind, token, status);
-    return status == 0 ? 0 : -1;
+    if (status == 0) return 0;
+    /* Match GSL: EUNSUPPORTED(3)/ENOTEXIST(19) from calibration/registration/close
+     * are benign; only GRAPH_OPEN must succeed strictly. */
+    if ((opcode == QCOM_AR_OP_SET_CFG || opcode == QCOM_AR_OP_REGISTER_CFG ||
+         opcode == QCOM_AR_OP_GRAPH_CLOSE) && (status == 3 || status == 19)) {
+        IOLog("[fuxi-voice] graph %s sel=%u kind=%u tok=%u benign status=%d\n",
+              what, graph, kind, token, status);
+        return 0;
+    }
+    return -1;
 }
 int rtVoiceGraphOpen(void *, uint32_t token, uint32_t graph) {
     return sendVoiceGraphOob(QCOM_AR_OP_GRAPH_OPEN, token, graph, FUXI_VOICE_GRAPH_PAYLOAD_OPEN);
@@ -1466,6 +1475,30 @@ void audioThread(void *, wait_result_t) {
     if (!openGraphs()) return;
     stage(56);
     if (gAudio.mode & 4) micBringUp();
+    {
+        /* One-shot boot self-test of the complete cellular voice graph bring-up
+         * while normal PCM output/capture is active (same preconditions as a call). */
+        IOLog("[fuxi-voice] selftest begin mic=%d\n", gAudio.micReady ? 1 : 0);
+        startOutput(NATIVE_IOA2_ROUTE_RECEIVER);
+        startInput();
+        IOLog("[fuxi-voice] selftest pcm run=%d cap=%d\n", gAudio.running ? 1 : 0, gAudio.capturing ? 1 : 0);
+        const int st1 = qcom_fuxi_audio_voice_set_phase(&gAudio.rt, VOICE_PHASE_DUPLEX, 0u,
+                                                        QCOM_VOICE_ROUTE_HANDSET);
+        IOLog("[fuxi-voice] selftest duplex rc=%d phase=%u rx_open=%d rx_start=%d tx_open=%d tx_start=%d run=%d cap=%d st1=%d\n",
+              st1, (unsigned)gAudio.rt.voice_phase, gAudio.rt.voice_rx_open ? 1 : 0,
+              gAudio.rt.voice_rx_started ? 1 : 0, gAudio.rt.voice_tx_open ? 1 : 0,
+              gAudio.rt.voice_tx_started ? 1 : 0, gAudio.running ? 1 : 0, gAudio.capturing ? 1 : 0,
+              (int)native_audio_stats[1]);
+        const int st2 = qcom_fuxi_audio_voice_set_phase(&gAudio.rt, VOICE_PHASE_IDLE, 0u,
+                                                        QCOM_VOICE_ROUTE_HANDSET);
+        IOLog("[fuxi-voice] selftest idle rc=%d phase=%u rx_open=%d tx_open=%d run=%d cap=%d st1=%d\n",
+              st2, (unsigned)gAudio.rt.voice_phase, gAudio.rt.voice_rx_open ? 1 : 0,
+              gAudio.rt.voice_tx_open ? 1 : 0, gAudio.running ? 1 : 0, gAudio.capturing ? 1 : 0,
+              (int)native_audio_stats[1]);
+        if (gAudio.running) stopOutput();
+        if (gAudio.capturing) stopInput();
+        IOLog("[fuxi-voice] selftest done run=%d cap=%d\n", gAudio.running ? 1 : 0, gAudio.capturing ? 1 : 0);
+    }
     if (!publishPureKernelAudio()) { fail(58); return; }
     __atomic_store_n(&gAudio.serving, 1u, __ATOMIC_RELEASE);
     native_audio_stats[15] = (int32_t)(nowMs() - start);
