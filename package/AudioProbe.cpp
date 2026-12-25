@@ -62,6 +62,7 @@ extern int native_ram_block_gpu_addon(const uint8_t **, uint64_t *) __attribute_
 namespace {
 constexpr uint32_t kIntentSize = 512, kIntentCount = 20, kRing = 64, kMessage = 256;
 constexpr uint32_t kPort = 0x2001;
+constexpr uint32_t kVoicePort = 0x2011;
 constexpr uint32_t kRate = NATIVE_IOA2_RATE;
 constexpr uint32_t kChannels = 2u;
 // AID8023 VPVX uplink_built_in_mic_hardware.dspg splits the built-in HPMic into 4
@@ -181,7 +182,7 @@ struct Audio {
     volatile uint32_t sleepRequested, sleepSeq, sleepAcked;
     volatile uint32_t serving;
     uint32_t mode;
-    bool running, statusRead, micReady, capturing;
+    bool running, statusRead, micReady, capturing, micGraphsOpen;
     bool wantOutput, dmaLatched, fadeInPending, fadeOutPending;
     uint32_t activeRoute;
     uint32_t outActiveEpoch;
@@ -442,7 +443,7 @@ int sendVoiceGraphOob(uint32_t opcode, uint32_t token, uint32_t graph, uint32_t 
     };
     w32(0u, (0u & 0xfu) | ((24u / 4u) << 4) | (sizeof(pkt) << 8));
     w32(4u, 2u | (3u << 8));  /* dst ADSP, src APPS */
-    w32(8u, kPort);
+    w32(8u, gAudio.rt.gpr_src_port ? gAudio.rt.gpr_src_port : kVoicePort);
     w32(12u, 1u);             /* dst APM port */
     w32(16u, token);
     w32(20u, opcode);
@@ -497,6 +498,8 @@ void rtWakeLoop(void *) {
 }
 
 void stopInput();
+void closeMicGraphs();
+bool ensureMicGraphs();
 bool graphs(uint32_t opcode);
 bool micBringUp();
 
@@ -508,7 +511,10 @@ int rtPcmQuiesce(void *, bool stopPlay, bool stopCap) {
         if (gAudio.ioa2) __atomic_store_n(&gAudio.ioa2->active_route, NATIVE_IOA2_ROUTE_NONE, __ATOMIC_RELEASE);
         native_audio_stats[14] = native_audio_stats[14] + (1 << 16);
     }
-    if (stopCap && gAudio.capturing) stopInput();
+    if (stopCap) {
+        if (gAudio.capturing) stopInput();
+        else closeMicGraphs();
+    }
     return 0;
 }
 
@@ -914,8 +920,46 @@ bool askCapture(uint64_t n) {
     return true;
 }
 
+bool ensureMicGraphs() {
+    if (gAudio.micGraphsOpen) return true;
+    uint8_t b[GPR_MAX_PACKET];
+    const ArFormat f = {kRate, 16, 1};
+    if (!command(ar_open_mic_device(b, sizeof b, kPort, ++gAudio.token), b, AR_OP_GRAPH_OPEN)) {
+        IOLog("[fuxi-voice] open normal mic graph failed\n");
+        return false;
+    }
+    if (!command(ar_config_mic_device(b, sizeof b, kPort, ++gAudio.token, &f, 1), b, AR_OP_SET_CFG)) {
+        IOLog("[fuxi-voice] config normal mic graph failed\n");
+        return false;
+    }
+    if (!command(ar_open_capture_stream(b, sizeof b, kPort, ++gAudio.token), b, AR_OP_GRAPH_OPEN)) {
+        IOLog("[fuxi-voice] open normal capture graph failed\n");
+        return false;
+    }
+    if (!command(ar_config_capture_stream(b, sizeof b, kPort, ++gAudio.token, &f), b, AR_OP_SET_CFG)) {
+        IOLog("[fuxi-voice] config normal capture graph failed\n");
+        return false;
+    }
+    gAudio.micGraphsOpen = true;
+    IOLog("[fuxi-voice] normal mic/capture graphs opened\n");
+    return true;
+}
+
+void closeMicGraphs() {
+    if (!gAudio.micGraphsOpen) return;
+    uint8_t b[GPR_MAX_PACKET];
+    bool ok = true;
+    for (uint32_t sg : kMicDown) {
+        if (!command(ar_graph_command(b, sizeof b, kPort, ++gAudio.token, AR_OP_GRAPH_CLOSE, sg), b, AR_OP_GRAPH_CLOSE))
+            ok = false;
+    }
+    gAudio.micGraphsOpen = false;
+    IOLog("[fuxi-voice] normal mic/capture graphs closed ok=%d\n", ok ? 1 : 0);
+}
+
 void startInput() {
     if (gAudio.capturing || !gAudio.micReady) return;
+    if (!ensureMicGraphs()) return;
     fuxi_cap_retire(&gAudio.capStream);
     gAudio.capInFlight = 0;
     uint8_t b[GPR_MAX_PACKET];
@@ -934,14 +978,16 @@ void startInput() {
 }
 
 void stopInput() {
-    if (!gAudio.capturing) return;
-    gAudio.capturing = false;
-    fuxi_cap_retire(&gAudio.capStream);
-    gAudio.capInFlight = 0;
-    if (!gAudio.rt.mic_hw_enabled) __atomic_store_n(&sheng_audio_mic_active, 0u, __ATOMIC_RELEASE);
-    uint8_t b[GPR_MAX_PACKET];
-    for (uint32_t sg : kMicDown) command(ar_graph_command(b, sizeof b, kPort, nextToken(), AR_OP_GRAPH_STOP, sg), b, AR_OP_GRAPH_STOP);
-    native_audio_stats[14] = native_audio_stats[14] + (1 << 24);
+    if (gAudio.capturing) {
+        gAudio.capturing = false;
+        fuxi_cap_retire(&gAudio.capStream);
+        gAudio.capInFlight = 0;
+        if (!gAudio.rt.mic_hw_enabled) __atomic_store_n(&sheng_audio_mic_active, 0u, __ATOMIC_RELEASE);
+        uint8_t b[GPR_MAX_PACKET];
+        for (uint32_t sg : kMicDown) command(ar_graph_command(b, sizeof b, kPort, nextToken(), AR_OP_GRAPH_STOP, sg), b, AR_OP_GRAPH_STOP);
+        native_audio_stats[14] = native_audio_stats[14] + (1 << 24);
+    }
+    closeMicGraphs();
 }
 
 void captured(const ArAnswer &a, uint64_t rxHost) {
@@ -1148,12 +1194,7 @@ bool micStream(uint8_t dev, uintptr_t tx, uintptr_t m) {
     wr32(tx, 0x400, (rd32(tx, 0x400) & ~0x3fu) | 4 | 0x10);
     wr32(tx, 0x400, rd32(tx, 0x400) | 0x20);
     capStage(5);
-    uint8_t b[GPR_MAX_PACKET];
-    const ArFormat f = {kRate, 16, 1};
-    if (!command(ar_open_mic_device(b, sizeof b, kPort, ++gAudio.token), b, AR_OP_GRAPH_OPEN)) { capStage(-6); return false; }
-    if (!command(ar_config_mic_device(b, sizeof b, kPort, ++gAudio.token, &f, 1), b, AR_OP_SET_CFG)) { capStage(-7); return false; }
-    if (!command(ar_open_capture_stream(b, sizeof b, kPort, ++gAudio.token), b, AR_OP_GRAPH_OPEN)) { capStage(-8); return false; }
-    if (!command(ar_config_capture_stream(b, sizeof b, kPort, ++gAudio.token, &f), b, AR_OP_SET_CFG)) { capStage(-9); return false; }
+    if (!ensureMicGraphs()) { capStage(-6); return false; }
     capStage(6);
     IOSleep(300);
     wr32(tx, 0x400, rd32(tx, 0x400) & ~0x10u);
@@ -1461,7 +1502,7 @@ void audioThread(void *, wait_result_t) {
         rtVoiceGraphOpen, rtVoiceGraphCal, rtVoiceGraphClose, rtVoiceGraphPersist,
         nullptr, nullptr
     };
-    (void)qcom_fuxi_audio_rt_init(&gAudio.rt, &gAudio.amps, &rtOps, nullptr, kPort);
+    (void)qcom_fuxi_audio_rt_init(&gAudio.rt, &gAudio.amps, &rtOps, nullptr, kVoicePort);
     (void)qcom_fuxi_audio_rt_set_external_pcm_graphs(&gAudio.rt, true);
     stage(50);
     static const ShengAdspClient client = {dspState, dspReceive};
@@ -1484,6 +1525,7 @@ void audioThread(void *, wait_result_t) {
         IOLog("[fuxi-voice] selftest pcm run=%d cap=%d\n", gAudio.running ? 1 : 0, gAudio.capturing ? 1 : 0);
         const int st1 = qcom_fuxi_audio_voice_set_phase(&gAudio.rt, VOICE_PHASE_DUPLEX, 0u,
                                                         QCOM_VOICE_ROUTE_HANDSET);
+        IOSleep(150);
         IOLog("[fuxi-voice] selftest duplex rc=%d phase=%u rx_open=%d rx_start=%d tx_open=%d tx_start=%d run=%d cap=%d st1=%d\n",
               st1, (unsigned)gAudio.rt.voice_phase, gAudio.rt.voice_rx_open ? 1 : 0,
               gAudio.rt.voice_rx_started ? 1 : 0, gAudio.rt.voice_tx_open ? 1 : 0,
@@ -1491,6 +1533,7 @@ void audioThread(void *, wait_result_t) {
               (int)native_audio_stats[1]);
         const int st2 = qcom_fuxi_audio_voice_set_phase(&gAudio.rt, VOICE_PHASE_IDLE, 0u,
                                                         QCOM_VOICE_ROUTE_HANDSET);
+        IOSleep(100);
         IOLog("[fuxi-voice] selftest idle rc=%d phase=%u rx_open=%d tx_open=%d run=%d cap=%d st1=%d\n",
               st2, (unsigned)gAudio.rt.voice_phase, gAudio.rt.voice_rx_open ? 1 : 0,
               gAudio.rt.voice_tx_open ? 1 : 0, gAudio.running ? 1 : 0, gAudio.capturing ? 1 : 0,
