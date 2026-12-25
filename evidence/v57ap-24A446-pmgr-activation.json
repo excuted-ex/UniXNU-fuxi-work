@@ -1,0 +1,249 @@
+{
+  "source_kernel_sha256": "ed43d1fcd004ccf382d0111cf92b253fcd984fde5d206deb7c6f0df4fe09618a",
+  "captures": {
+    "activation-module-start-1": {
+      "capture": "profile-wait-activation-module-start-1",
+      "boot_sha256": "69b619b40220f0cd082a551cba60eaed4e34c0df34c762e61e6d5ca8283c556e",
+      "android_origin_s": 17.563,
+      "android_recovered": true
+    },
+    "activation-module-start-6": {
+      "capture": "profile-wait-activation-module-start-6",
+      "boot_sha256": "07d3572c7c96f62f0e6157968193cca8392f6e8e4c98634ecc5ef060184a6339",
+      "android_origin_s": 22.615,
+      "android_recovered": true
+    },
+    "activation-class-init-1": {
+      "capture": "profile-wait-activation-class-init-1",
+      "boot_sha256": "2d41b3e3eb16fef5fe71654960052df7e74e3b070366d097c823af4a4b2bd086",
+      "android_origin_s": 17.581,
+      "android_recovered": true
+    },
+    "activation-class-init-6": {
+      "capture": "profile-wait-activation-class-init-6",
+      "boot_sha256": "2d7148790b46973db4a6201474abf9134439df1e9f4aafca9ed9a72176b01f2e",
+      "android_origin_s": 22.622,
+      "android_recovered": true
+    },
+    "activation-instances-1": {
+      "capture": "profile-wait-activation-instances-1",
+      "boot_sha256": "2abc8873b07a8b4807bacb3a0362fc9af16b1e6127c01fe5fb14c6112b23c7a6",
+      "android_origin_s": 52.623,
+      "android_recovered": true
+    },
+    "activation-instances-6": {
+      "capture": "profile-wait-activation-instances-6",
+      "boot_sha256": "65c712b300e58ba453ed77b6fab3481feae7c2ab7a3b88225da8f7f6fe215a9c",
+      "android_origin_s": 47.617,
+      "android_recovered": true
+    }
+  },
+  "checks": {
+    "module-start": {
+      "outcome": "entered",
+      "entries": [
+        "0xfffffff0092de060"
+      ],
+      "pair_delta_s": 5.052
+    },
+    "class-init": {
+      "outcome": "entered",
+      "entries": [
+        "0xfffffff009284f80",
+        "0xfffffff0092c5938",
+        "0xfffffff0092c6a60",
+        "0xfffffff0092ccae0",
+        "0xfffffff0092d4f0c",
+        "0xfffffff0092d5d88",
+        "0xfffffff0092dac40",
+        "0xfffffff0092db57c"
+      ],
+      "pair_delta_s": 5.041
+    },
+    "pmgr-instances": {
+      "classes": [
+        "AppleBringUpPMGR",
+        "ApplePMGRv2",
+        "ApplePMGRNub"
+      ],
+      "pair_delta_s": -5.006,
+      "outcome": "ordinary panic before any tracked instance"
+    }
+  },
+  "adt_sha256": "eb36ede8b465e5a466b60adbbea03613b6b20d55b99fb50355da2da55ec3997e",
+  "fd_sha256": "29189422c1d9090f8b9bec4bc0b9d91d6922109e8720306cfc80796b38f544a8",
+  "profiles": {
+    "official_ipad": {
+      "class": "j820ap",
+      "pmgr_roots": [
+        "com.apple.driver.ApplePMGR"
+      ]
+    },
+    "fuxi": {
+      "class": "v57ap",
+      "pmgr_roots": [
+        "com.apple.driver.ApplePMGR"
+      ]
+    }
+  },
+  "board_components": [
+    "ArmDTPlatform",
+    "ArmCpu",
+    "SoftwareAES",
+    "XnuPrelink",
+    "DarwinBoot"
+  ],
+  "core_checkout_head": "816fe668dc19311768a3a24ffa641a364aa7c62b",
+  "build_identity": "The device checkout has no commit. The boot and kernel hashes identify the exact local diagnostic builds.",
+  "comparison": {
+    "iPad17,3": {
+      "adt_sha256": "c839b9b3862e869a558cf29794e218a5878324cc3447a0914e2cbd685113aec4",
+      "kernel_sha256": "38e6d9fa5f789b8228f4617ef4c6d2a3fd8ab564abdc9b62920f1db53fc1780a",
+      "adt_nodes": 463,
+      "personalities": [
+        {
+          "bundle": "com.apple.driver.ApplePMGR",
+          "io_class": "AppleBringUpPMGR",
+          "provider": "AppleARMIODevice",
+          "name_match": [
+            "pmgr1,bring-up"
+          ],
+          "adt_candidates": []
+        },
+        {
+          "bundle": "com.apple.driver.ApplePMGR",
+          "io_class": "ApplePMGRv2",
+          "provider": "AppleARMIODevice",
+          "name_match": [
+            "pmgr2,arch"
+          ],
+          "adt_candidates": []
+        },
+        {
+          "bundle": "com.apple.driver.AppleT8142PMGR",
+          "io_class": "AppleT8142PMGR",
+          "provider": "AppleARMIODevice",
+          "name_match": [
+            "pmgr1,t8142"
+          ],
+          "adt_candidates": [
+            "/device-tree/arm-io/pmgr"
+          ]
+        }
+      ]
+    },
+    "iPhone18,3": {
+      "adt_sha256": "e5f8efb2c8a2cca5d7e56104b1a356a3a737cd233690490f3fa2178608204b09",
+      "kernel_sha256": "349c4692a6a85df0d396681f28d2d48dc04b95c6d60df0f94d84501e3d0c57e3",
+      "adt_nodes": 447,
+      "personalities": [
+        {
+          "bundle": "com.apple.driver.ApplePMGR",
+          "io_class": "AppleBringUpPMGR",
+          "provider": "AppleARMIODevice",
+          "name_match": [
+            "pmgr1,bring-up"
+          ],
+          "adt_candidates": []
+        },
+        {
+          "bundle": "com.apple.driver.ApplePMGR",
+          "io_class": "ApplePMGRv2",
+          "provider": "AppleARMIODevice",
+          "name_match": [
+            "pmgr2,arch"
+          ],
+          "adt_candidates": []
+        },
+        {
+          "bundle": "com.apple.driver.AppleT8150PMGR",
+          "io_class": "AppleT8150PMGR",
+          "provider": "AppleARMIODevice",
+          "name_match": [
+            "pmgr1,t8150"
+          ],
+          "adt_candidates": [
+            "/device-tree/arm-io/pmgr"
+          ]
+        }
+      ]
+    },
+    "fuxi": {
+      "adt_sha256": "eb36ede8b465e5a466b60adbbea03613b6b20d55b99fb50355da2da55ec3997e",
+      "kernel_sha256": "ed43d1fcd004ccf382d0111cf92b253fcd984fde5d206deb7c6f0df4fe09618a",
+      "adt_nodes": 19,
+      "personalities": [
+        {
+          "bundle": "com.apple.driver.ApplePMGR",
+          "io_class": "AppleBringUpPMGR",
+          "provider": "AppleARMIODevice",
+          "name_match": [
+            "pmgr1,bring-up"
+          ],
+          "adt_candidates": []
+        },
+        {
+          "bundle": "com.apple.driver.ApplePMGR",
+          "io_class": "ApplePMGRv2",
+          "provider": "AppleARMIODevice",
+          "name_match": [
+            "pmgr2,arch"
+          ],
+          "adt_candidates": []
+        }
+      ]
+    }
+  },
+  "physical_power_nodes": [
+    {
+      "node": "/soc/apps_rsc@17a00000",
+      "compatible": "qcom,rpmh-rsc"
+    },
+    {
+      "node": "/soc/cam_rsc@add9000",
+      "compatible": "qcom,rpmh-rsc"
+    },
+    {
+      "node": "/soc/disp_rsc@af20000",
+      "compatible": "qcom,rpmh-rsc"
+    },
+    {
+      "node": "/soc/power-controller@c300000",
+      "compatible": "qcom,kalama-aoss-qmp"
+    }
+  ],
+  "service_wait": {
+    "matching_class": "ApplePMGRNub",
+    "api": "IOService::waitForMatchingService",
+    "timeout_ns": 30000000000,
+    "return_site": "0xfffffff00922c168",
+    "observed_result": "null",
+    "delta_s": 5.034,
+    "wait_call_pc": "0xfffffff00922c164",
+    "post_cast_null_check_pc": "0xfffffff00922c17c"
+  },
+  "publication": "No tracked PMGR personality instance or ApplePMGRNub instance before the observed panic. AMFI's matching wait returned null at its 30 s deadline.",
+  "scope": "Donor node comparisons use static IOKit personalities; runtime observations are on fuxi only. No hardware-equivalent Apple PMGR provider has been established on SM8550.",
+  "board_config_audit": {
+    "soc_pin": "2dc650ca76ae38715cd0712e60a44b14fe251745",
+    "soc_hook": "patches/xnu-12377/sheng-platform-power.patch",
+    "hook_calls_external": "sheng_pmgr_run",
+    "pmgr_option_in_defconfig": false,
+    "pmgr_option_in_resolved_config": false,
+    "board_package_sources": [],
+    "board_archives": [
+      "build-corecrypto-14.py",
+      "build-corecrypto-14.py --namespace",
+      "component:ArmDTPlatform",
+      "component:ArmCpu",
+      "component:SoftwareAES",
+      "build-libpthread-kernel.py"
+    ],
+    "board_patch_series": [
+      "arch:patches/xnu/series",
+      "os:patches/xnu/series",
+      "device:patches/xnu/series"
+    ],
+    "sm8550_bpr_backend_verified": false
+  }
+}

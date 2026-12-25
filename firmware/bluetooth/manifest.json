@@ -1,0 +1,16 @@
+{
+  "repository": "https://gitlab.com/kernel-firmware/linux-firmware",
+  "revision": "a4ce85e98a33fa1021c31d1887fc2dffed27e8dd",
+  "directory": "qca",
+  "files": {
+    "hmtbtfw20.tlv": {
+      "sha256": "f1c00f4640a5c4e5dc36a2574d3d1d0afcfd1ab58a84f217dce4b1bb73cba981",
+      "bytes": 270120
+    },
+    "hmtnv20.bin": {
+      "sha256": "c26b340bbc8b617304610c774627ac4879194705eea7a7c7b13e3593903befd9",
+      "bytes": 9508
+    }
+  },
+  "provenance": "Public linux-firmware WCN7850 (Hamilton) Bluetooth TLV and default NVM at the same pinned commit as firmware/wcn7850/manifest.json; verified by SHA-256. btqca falls back from board-specific hmtnv20.b* to hmtnv20.bin."
+}

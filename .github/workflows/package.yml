@@ -1,0 +1,687 @@
+name: package
+
+# Builds and packages Xiaomi 13 (fuxi, SM8550) iOS 27.0.1 (24A446, V57AP) images
+# on macos-26 using UniXNU/UniXNU, UniXNU/NativeMetal, and UniXNU/uefi-fuxi.
+# Works zero-config: extracts required firmware from the official Xiaomi 13 HyperOS ROM
+# (cached across runs) and uses public default platform seed 00000001 with aks-data-identity=2.
+
+on:
+  workflow_dispatch:
+    inputs:
+      use_github_hosted:
+        description: "Run on GitHub-hosted macOS instead of the self-hosted unixnu-32g runner"
+        type: boolean
+        default: false
+      macos_label:
+        description: "GitHub-hosted macOS runner label (arm64: macos-26, macos-15, xcode-27; Intel has no Homebrew bottles)"
+        type: string
+        default: "macos-26"
+      ram:
+        description: "UEFI RAM memory-map target (default: 12gb for 12+256GB Xiaomi 13)"
+        type: choice
+        options: ["12gb", "8gb", "all"]
+        default: "12gb"
+      unixnu_ref:
+        description: "UniXNU core ref (empty: match this branch if it exists on UniXNU/UniXNU, else main)"
+        type: string
+        default: ""
+      nativemetal_ref:
+        description: "UniXNU/NativeMetal ref (empty: pinned SHA 13fdbea)"
+        type: string
+        default: ""
+      init_data:
+        description: "Create a NEW installation Data seed if no saved seed exists"
+        type: boolean
+        default: true
+      data_size_gib:
+        description: "Optional Data partition size in GiB (empty: board.toml default 195)"
+        type: string
+        default: ""
+      unique_chip_id:
+        description: "Optional 8-hex-digit platform seed (empty: secret UNIXNU_UNIQUE_CHIP_ID, else default 00000001)"
+        type: string
+        default: ""
+      ios_air_cache:
+        description: "Precompile iOS AIR shader cache into NativeAdrenoMetal.bundle/air-cache.nmpack"
+        type: boolean
+        default: true
+      root_image:
+        description: "Also build Android sparse userdata root image (userdata-root-sparse.img)"
+        type: boolean
+        default: false
+      data_seed_url:
+        description: "Optional original data.dbr URL for an existing installation; otherwise use the saved cache"
+        type: string
+        default: ""
+      data_seed_sha256:
+        description: "Required SHA-256 when data_seed_url is supplied"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ${{ inputs.use_github_hosted && inputs.macos_label || fromJSON('["self-hosted", "macOS", "X64", "unixnu-32g"]') }}
+    timeout-minutes: 360
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      OS_PROFILE: ios-27.0.1-24A446-v57ap
+    steps:
+      - name: resolve refs and build paths
+        id: refs
+        env:
+          INPUT_UNIXNU_REF: ${{ inputs.unixnu_ref }}
+          INPUT_NATIVEMETAL_REF: ${{ inputs.nativemetal_ref }}
+          BRANCH_NAME: ${{ github.ref_name }}
+        run: |
+          resolve_ref() {
+            local repo="$1"
+            local override="$2"
+            if [ -n "$override" ]; then
+              echo "$override"
+              return
+            fi
+            if [ -n "$BRANCH_NAME" ] && git ls-remote --exit-code --heads "https://github.com/$repo.git" "$BRANCH_NAME" >/dev/null 2>&1; then
+              echo "$BRANCH_NAME"
+            else
+              echo "main"
+            fi
+          }
+          UNIXNU_REF=$(resolve_ref "UniXNU/UniXNU" "$INPUT_UNIXNU_REF")
+          NATIVEMETAL_REF="${INPUT_NATIVEMETAL_REF:-13fdbead63070f54d7f0a95dfbbac80874fc1c81}"
+          {
+            echo "unixnu_ref=$UNIXNU_REF"
+            echo "nativemetal_ref=$NATIVEMETAL_REF"
+            echo "work_dir=UniXNU/out/fuxi/$OS_PROFILE/fuxi"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ steps.refs.outputs.unixnu_ref }}
+          path: UniXNU
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/NativeMetal
+          ref: ${{ steps.refs.outputs.nativemetal_ref }}
+          path: NativeMetal
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/uefi-fuxi
+          ref: 979056a2c273549ba3bb467cf479e942b99b6055
+          path: uefi-fuxi
+          submodules: false
+          clean: false
+
+      - name: patch ShengUfs for unixnu partition
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('device/drivers/ShengUfs/RootLayout.h')
+          s = p.read_text()
+          old = 'static const char wanted[] = "userdata";'
+          new = 'static const char wanted[] = "unixnu";'
+          assert old in s, 'RootLayout.h userdata partition lookup not found'
+          p.write_text(s.replace(old, new, 1))
+          print('ShengUfs root partition lookup -> unixnu')
+          PY
+
+      - name: select Xcode
+        run: |
+          XCODE_DEV=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
+              XCODE_DEV="$LATEST_26/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
+
+      - name: link persistent local caches (self-hosted)
+        id: local-cache
+        if: runner.environment == 'self-hosted'
+        env:
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          CACHE_ROOT="${UNIXNU_CACHE_ROOT:-$HOME/unixnu-cache}"
+          mkdir -p \
+            "$CACHE_ROOT/out" \
+            "$CACHE_ROOT/ipsw" \
+            "$CACHE_ROOT/firmware" \
+            "$CACHE_ROOT/apple-auth-deps" \
+            "$CACHE_ROOT/nativemetal-target" \
+            "$CACHE_ROOT/uefi-build" \
+            "$CACHE_ROOT/ath12k-deps" \
+            "$CACHE_ROOT/iris-deps" \
+            "$CACHE_ROOT/dropbear" \
+            device/.cache \
+            UniXNU/.cache
+          if [ -d "$CACHE_ROOT/out/ipsw" ] && [ ! -L "$CACHE_ROOT/out/ipsw" ]; then
+            cp -rn "$CACHE_ROOT/out/ipsw/." "$CACHE_ROOT/ipsw/" 2>/dev/null || true
+            rm -rf "$CACHE_ROOT/out/ipsw"
+          fi
+          ln -sfn "$CACHE_ROOT/ipsw" "$CACHE_ROOT/out/ipsw"
+          rm -rf UniXNU/out device/.cache/firmware device/.cache/dropbear UniXNU/.cache/apple-auth-deps NativeMetal/target uefi-fuxi/Build \
+            device/drivers/Ath12kWifi/deps device/drivers/QcomIris/deps
+          ln -s "$CACHE_ROOT/out" UniXNU/out
+          ln -s "$CACHE_ROOT/firmware" device/.cache/firmware
+          ln -s "$CACHE_ROOT/dropbear" device/.cache/dropbear
+          ln -s "$CACHE_ROOT/apple-auth-deps" UniXNU/.cache/apple-auth-deps
+          ln -s "$CACHE_ROOT/nativemetal-target" NativeMetal/target
+          ln -s "$CACHE_ROOT/uefi-build" uefi-fuxi/Build
+          if [ -d device/drivers/Ath12kWifi ]; then
+            ln -s "$CACHE_ROOT/ath12k-deps" device/drivers/Ath12kWifi/deps
+          fi
+          if [ -d device/drivers/QcomIris ]; then
+            ln -s "$CACHE_ROOT/iris-deps" device/drivers/QcomIris/deps
+          fi
+          for cert in /usr/local/etc/openssl@3/cert.pem /opt/homebrew/etc/openssl@3/cert.pem /etc/ssl/cert.pem; do
+            if [ -f "$cert" ]; then
+              echo "SSL_CERT_FILE=$cert" >> "$GITHUB_ENV"
+              echo "REQUESTS_CA_BUNDLE=$cert" >> "$GITHUB_ENV"
+              echo "CURL_CA_BUNDLE=$cert" >> "$GITHUB_ENV"
+              break
+            fi
+          done
+          [ -f "$CACHE_ROOT/firmware/fuxi/a740_zap.mbn" ] && [ -f "$CACHE_ROOT/firmware/fuxi/CAMERA_ICP.mbn" ] && echo "has_firmware=true" >> "$GITHUB_OUTPUT" || echo "has_firmware=false" >> "$GITHUB_OUTPUT"
+          [ -f "$CACHE_ROOT/out/${WORK_DIR#UniXNU/out/}/runtime/data.dbr" ] && echo "has_data_seed=true" >> "$GITHUB_OUTPUT" || echo "has_data_seed=false" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/restore@v4
+        id: intel-tools-cache
+        if: runner.environment != 'self-hosted' && contains(inputs.macos_label, 'intel')
+        with:
+          path: ~/tools
+          key: fuxi-intel-tools-v3
+          restore-keys: fuxi-intel-tools-
+
+      - name: tools
+        run: |
+          if [ "${{ runner.environment }}" != "self-hosted" ]; then
+            case "${{ inputs.macos_label }}" in
+              *intel*)
+                # macos-26-intel: Xcode 26.6 + llvm@20/22 preinstalled; current Homebrew
+                # has no x86_64 macOS bottles for llvm etc., so install only the missing
+                # tools (ipsw prebuilt, dtc/erofs bottles, mtools + lld from source).
+                bash device/scripts/install-intel-tools.sh "$HOME/tools"
+                export PATH="$HOME/tools/bin:$PATH"
+                echo "$HOME/tools/bin" >> "$GITHUB_PATH"
+                LLVM_PREFIX="/usr/local/opt/llvm@20"
+                LLD_PREFIX="$HOME/tools"
+                # Keep default PATH order (Homebrew python3 with tomllib must stay ahead
+                # of /usr/bin/python3); $HOME/tools/bin is added above via GITHUB_PATH.
+                BISON_PREFIX="$HOME/tools"
+                ;;
+              *)
+                brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang erofs-utils
+                LLVM_PREFIX=$(brew --prefix llvm)
+                LLD_PREFIX=$(brew --prefix lld)
+                BISON_PREFIX=$(brew --prefix bison)
+                ;;
+            esac
+          else
+            LLVM_PREFIX="/usr/local/opt/llvm"
+            LLD_PREFIX="/usr/local/opt/lld"
+            BISON_PREFIX="/usr/local/opt/bison"
+          fi
+          {
+            echo "$HOME/.cargo/bin"
+            echo "$BISON_PREFIX/bin"
+          } >> "$GITHUB_PATH"
+          TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
+          mkdir -p "$TOOLCHAIN_DIR"
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+          done
+          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
+          echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+          echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+
+          RUST_CHANNEL="stable"
+          if [ -f "NativeMetal/rust-toolchain.toml" ]; then
+            PARSED=$(python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+          tc = tomllib.loads(Path('NativeMetal/rust-toolchain.toml').read_text()).get('toolchain', {})
+          print(tc.get('channel', 'stable'))
+          PY
+            )
+            [ -n "$PARSED" ] && RUST_CHANNEL="$PARSED"
+          fi
+          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
+          rustup default "$RUST_CHANNEL"
+
+          ok=1
+          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
+                   mformat mcopy ipsw unifdef zstd fsck.erofs glslangValidator; do
+            command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
+          done
+          for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            [ -x "$TOOLCHAIN_DIR/$t" ] || { echo "missing LLVM tool: $t"; ok=0; }
+          done
+          python3 -c 'import tomllib' 2>/dev/null || { echo "python3 lacks tomllib: $(command -v python3)"; ok=0; }
+          [ "$ok" = 1 ]
+
+      - name: platform seed
+        id: seed-key
+        env:
+          INPUT_SEED: ${{ inputs.unique_chip_id }}
+          SECRET_SEED: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          INPUT_DATA_GIB: ${{ inputs.data_size_gib }}
+        run: |
+          SEED="${INPUT_SEED:-${SECRET_SEED:-00000001}}"
+          if ! [[ "$SEED" =~ ^[0-9a-fA-F]{8}$ ]]; then
+            echo "unique_chip_id / UNIXNU_UNIQUE_CHIP_ID must be 8 hex digits, got '$SEED'" >&2
+            exit 1
+          fi
+          if [ -n "$INPUT_DATA_GIB" ] && ! [[ "$INPUT_DATA_GIB" =~ ^[1-9][0-9]*$ ]]; then
+            echo "data_size_gib must be a positive integer GiB, got '$INPUT_DATA_GIB'" >&2
+            exit 1
+          fi
+          if [ -z "$INPUT_SEED" ] && [ -z "$SECRET_SEED" ]; then
+            echo "::notice::Using public default platform seed 00000001 (aks-data-identity=2 generates a unique AKS identity per device on first boot)."
+          fi
+          python3 - "$SEED" <<'PY'
+          import hashlib, os, sys
+          seed = sys.argv[1].lower()
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write('seed=' + seed + '\n')
+              out.write('key=fuxi-data-seed-v1-' + hashlib.sha256(seed.encode()).hexdigest()[:16] + '\n')
+          PY
+
+      - uses: actions/cache/restore@v4
+        id: firmware-cache
+        if: runner.environment != 'self-hosted'
+        with:
+          path: device/.cache/firmware
+          key: fuxi-firmware-v2-OS3.0.310.0-${{ hashFiles('device/scripts/extract-fuxi-firmware.py', 'device/firmware/wcn7850/manifest.json') }}
+          restore-keys: fuxi-firmware-v2-OS3.0.310.0-
+
+      - name: unlink firmware for bootstrap restore
+        if: runner.environment == 'self-hosted' && steps.local-cache.outputs.has_firmware != 'true'
+        run: rm -f device/.cache/firmware && mkdir -p device/.cache/firmware
+
+      - uses: actions/cache/restore@v4
+        id: firmware-bootstrap
+        if: runner.environment == 'self-hosted' && steps.local-cache.outputs.has_firmware != 'true'
+        with:
+          path: device/.cache/firmware
+          key: fuxi-firmware-v2-OS3.0.310.0-${{ hashFiles('device/scripts/extract-fuxi-firmware.py', 'device/firmware/wcn7850/manifest.json') }}
+          restore-keys: fuxi-firmware-v2-OS3.0.310.0-
+
+      - name: persist self-hosted firmware cache
+        if: runner.environment == 'self-hosted' && steps.local-cache.outputs.has_firmware != 'true'
+        run: |
+          CACHE_ROOT="${UNIXNU_CACHE_ROOT:-$HOME/unixnu-cache}"
+          if [ -d device/.cache/firmware ] && [ ! -L device/.cache/firmware ]; then
+            cp -R device/.cache/firmware/. "$CACHE_ROOT/firmware/"
+            rm -rf device/.cache/firmware
+          fi
+          ln -sfn "$CACHE_ROOT/firmware" device/.cache/firmware
+          ls -la device/.cache/firmware/fuxi || true
+
+      - uses: actions/cache/restore@v4
+        id: apple-auth-cache
+        if: runner.environment != 'self-hosted'
+        with:
+          path: UniXNU/.cache/apple-auth-deps
+          key: fuxi-apple-auth-deps-v2-${{ hashFiles('device/drivers/AppleAuthStore/anisetted/apple-auth-store-v1-md.patch', 'device/drivers/AppleAuthStore/scripts/build-anisetted.py', 'device/drivers/AppleAuthStore/sapd/scripts/build-sapd.py', 'device/drivers/AppleAuthStore/sapd/scripts/fetch-fp-engines.py', 'device/drivers/AppleAuthStore/sapd/scripts/fetch-aoskit.py') }}
+          restore-keys: |
+            fuxi-apple-auth-deps-v2-
+            fuxi-apple-auth-deps-v1-
+
+      - uses: actions/cache/restore@v4
+        id: runtime-deps-cache
+        if: runner.environment != 'self-hosted'
+        with:
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-tu-ios27
+            ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-tu-ios27.cross
+            ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-compiler-host
+            ${{ steps.refs.outputs.work_dir }}/tree/build/native-metal-air-seed-ios27
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-work
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-venv
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-tools
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/appsync-signer
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/adreno-source
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/linux-dts
+            NativeMetal/target
+            ~/.cargo/registry
+          key: fuxi-runtime-deps-v2-${{ runner.arch }}-${{ hashFiles('NativeMetal/Cargo.lock', 'UniXNU/scripts/build-native-metal-plugin.py', 'UniXNU/scripts/appsync/signer-sources.json') }}
+          restore-keys: |
+            fuxi-runtime-deps-v2-${{ runner.arch }}-
+            fuxi-runtime-deps-v1-${{ runner.arch }}-
+
+      - uses: actions/cache/restore@v4
+        id: xnu-cache
+        if: runner.environment != 'self-hosted'
+        with:
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/tree/build/xnu
+            ${{ steps.refs.outputs.work_dir }}/tree/build/corecrypto-2023
+            ${{ steps.refs.outputs.work_dir }}/tree/build/libpthread-kernel
+            ${{ steps.refs.outputs.work_dir }}/tree/build/availability
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/libpthread-work
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/fakeroot
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/xnu-work
+            ${{ steps.refs.outputs.work_dir }}/xnu-inputs.json
+          key: fuxi-xnu-v2-16k-${{ runner.arch }}-${{ hashFiles('device/configs/fuxi_defconfig', 'device/patches/xnu/**', 'device/os-profiles/ios-27.0.1-24A446-v57ap/profile.toml', 'UniXNU/scripts/build-xnu-4k-baseline.sh') }}
+          restore-keys: |
+            fuxi-xnu-v2-16k-${{ runner.arch }}-
+            fuxi-xnu-v1-16k-${{ runner.arch }}-
+
+      - uses: actions/cache/restore@v4
+        id: uefi-cache
+        if: runner.environment != 'self-hosted'
+        with:
+          path: |
+            uefi-fuxi/Build/fuxiPkg
+            UniXNU/out/feeds/mu_basecore-*/BaseTools/Source/C/bin
+          key: fuxi-uefi-v2-96e3f536-${{ runner.arch }}-${{ inputs.ram }}-${{ hashFiles('device/board.toml', 'device/dts/fuxi.dts') }}
+          restore-keys: fuxi-uefi-v2-96e3f536-${{ runner.arch }}-${{ inputs.ram }}-
+
+      - uses: actions/cache/restore@v4
+        id: data-cache
+        if: runner.environment != 'self-hosted'
+        with:
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
+            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
+          key: ${{ steps.seed-key.outputs.key }}-16k
+
+      - name: unlink out for data seed bootstrap
+        if: runner.environment == 'self-hosted' && steps.local-cache.outputs.has_data_seed != 'true'
+        run: rm -f UniXNU/out && mkdir -p UniXNU/out
+
+      - uses: actions/cache/restore@v4
+        id: data-bootstrap
+        if: runner.environment == 'self-hosted' && steps.local-cache.outputs.has_data_seed != 'true'
+        with:
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
+            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
+          key: ${{ steps.seed-key.outputs.key }}-16k
+
+      - name: persist self-hosted data seed cache
+        if: runner.environment == 'self-hosted' && steps.local-cache.outputs.has_data_seed != 'true'
+        env:
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          CACHE_ROOT="${UNIXNU_CACHE_ROOT:-$HOME/unixnu-cache}"
+          REL="${WORK_DIR#UniXNU/out/}"
+          if [ -f "$WORK_DIR/runtime/data.dbr" ]; then
+            mkdir -p "$CACHE_ROOT/out/$REL/runtime"
+            cp -R "$WORK_DIR/runtime/." "$CACHE_ROOT/out/$REL/runtime/"
+          fi
+          rm -rf UniXNU/out
+          ln -sfn "$CACHE_ROOT/out" UniXNU/out
+
+      - name: prepare preserved Data seed
+        env:
+          INIT_DATA: ${{ inputs.init_data }}
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, urllib.request
+          inputs = json.loads(pathlib.Path(os.environ['GITHUB_EVENT_PATH']).read_text()).get('inputs', {})
+          path = pathlib.Path(os.environ['WORK_DIR']) / 'runtime/data.dbr'
+          url = (inputs.get('data_seed_url') or '').strip()
+          digest = (inputs.get('data_seed_sha256') or '').strip().lower()
+          if url:
+              print('::add-mask::' + url)
+              if not url.startswith('https://') or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
+                  raise SystemExit('A seed URL requires HTTPS and its SHA-256')
+              with urllib.request.urlopen(url, timeout=120) as source:
+                  data = source.read(64 * 1024 * 1024 + 1)
+              if len(data) > 64 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != digest:
+                  raise SystemExit('Seed size or SHA-256 mismatch')
+              if path.exists() and path.read_bytes() != data:
+                  raise SystemExit('Saved seed differs; preserve and inspect it instead of replacing this installation')
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_bytes(data)
+          if not path.is_file() and os.environ['INIT_DATA'] != 'true':
+              raise SystemExit('No saved seed. Supply the ORIGINAL seed for an existing installation, or select init_data for a FIRST installation')
+          PY
+
+      - name: prefetch Ath12kWifi sources (retry transient kernel.org errors)
+        working-directory: device
+        run: |
+          if [ ! -d drivers/Ath12kWifi/deps/linux ] || [ ! -d drivers/Ath12kWifi/deps/freebsd ]; then
+            ok=0
+            for attempt in 1 2 3 4 5 6; do
+              rm -rf drivers/Ath12kWifi/deps/linux drivers/Ath12kWifi/deps/freebsd drivers/Ath12kWifi/deps/*.part
+              if python3 drivers/Ath12kWifi/tools/fetch-sources.py; then ok=1; break; fi
+              echo "Ath12kWifi fetch-sources attempt $attempt failed; retrying in 10s"
+              sleep 10
+            done
+            [ "$ok" = 1 ] || { echo "Ath12kWifi source fetch failed after retries" >&2; exit 1; }
+          fi
+
+      - name: enable 128-thread resilient IPSW download (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "UNIXNU_IPSW_JOBS=128" >> "$GITHUB_ENV"
+          python3 - <<'PY'
+          from pathlib import Path
+          ipsw = Path('UniXNU/scripts/unixnu/ipsw.py')
+          s = ipsw.read_text()
+          s = s.replace('1..64', '1..128').replace('<= 64', '<= 128')
+          s = s.replace('self.retries = 4', 'self.retries = 12')
+          s = s.replace('delay = 2 ** attempt', 'delay = min(15, 2 ** attempt)')
+          s = s.replace('deadline = time.monotonic() + 120', 'deadline = time.monotonic() + 300')
+          ipsw.write_text(s)
+          print('Patched runner-local ipsw.py: 128 threads, 12 retries, 300s range budget')
+          PY
+
+      - uses: actions/cache/restore@v4
+        id: fp-engines-cache
+        if: runner.environment != 'self-hosted'
+        with:
+          path: device/.cache/fp-engines
+          key: fuxi-fp-engines-v1-${{ hashFiles('device/scripts/fetch-fp-engines.py', 'device/drivers/AppleAuthStore/sapd/scripts/fetch-aoskit.py', 'device/drivers/AppleAuthStore/sapd/scripts/extract-fp-engines.py') }}
+          restore-keys: fuxi-fp-engines-v1-
+
+      - uses: actions/cache/restore@v4
+        id: unicorn-cache
+        if: runner.environment != 'self-hosted'
+        with:
+          path: ${{ steps.refs.outputs.work_dir }}/tree/.cache/unicorn-ios
+          key: fuxi-unicorn-ios-dual-v3-${{ runner.arch }}-${{ hashFiles('device/drivers/AppleAuthStore/sapd/scripts/build-sapd.py') }}
+          restore-keys: fuxi-unicorn-ios-dual-v3-${{ runner.arch }}-
+
+      - name: fetch FairPlay engines (Apple Music arm64-v8a + AOSKit)
+        run: python3 device/scripts/fetch-fp-engines.py --output device/.cache/fp-engines --cache-dir device/.cache/fp-engines-src
+
+      - name: package
+        working-directory: device
+        env:
+          UNIXNU_ENABLE_SAPD: "1"
+          FUXI_FP_ENGINES_DIR: ${{ github.workspace }}/device/.cache/fp-engines
+          UNIXNU_UNIQUE_CHIP_ID: ${{ steps.seed-key.outputs.seed }}
+          UNIXNU_DATA_GIB: ${{ inputs.data_size_gib }}
+          UNIXNU_IOS_AIR_CACHE: ${{ inputs.ios_air_cache && '1' || '0' }}
+          GITHUB_TOKEN: ${{ github.token }}
+          INIT_DATA: ${{ inputs.init_data }}
+          RAM_TARGET: ${{ inputs.ram }}
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          if [ -d "../$WORK_DIR/tree/build/mesa-tu-ios27" ] && [ ! -f "../$WORK_DIR/tree/build/mesa-tu-ios27.cross" ]; then
+            rm -rf "../$WORK_DIR/tree/build/mesa-tu-ios27"
+          fi
+          rm -rf "../$WORK_DIR/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837"*
+          args=(
+            --os "$OS_PROFILE"
+            --page-size 16k
+            --ram "$RAM_TARGET"
+            --unixnu ../UniXNU
+            --uefi ../uefi-fuxi
+          )
+          if [ "$INIT_DATA" = true ]; then
+            args+=(--init-data)
+          fi
+          scripts/package.sh "${args[@]}"
+
+      - name: build sparse userdata root image
+        if: inputs.root_image
+        working-directory: device
+        env:
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          # CONFIG_XNU_SOURCE_STORAGE_TABLES="userdata": the signed policies in
+          # scripts/policies are header-only, so the per-4K-block SHA-256 tables
+          # must be built and embedded as OS.vroot / SystemOS.vroot data objects.
+          python3 scripts/prepare-fuxi-root-policies.py --os "$OS_PROFILE" --build-tables
+          obj_args="--object OS.vroot=../$WORK_DIR/fuxi-root/OS.vroot"
+          if [ -f "../$WORK_DIR/fuxi-root/SystemOS.vroot" ]; then
+            obj_args="$obj_args --object SystemOS.vroot=../$WORK_DIR/fuxi-root/SystemOS.vroot"
+          fi
+          python3 ../UniXNU/unixnu build userdata -D "$(pwd)" --os "$OS_PROFILE" $obj_args
+          ROOT_RAW="../$WORK_DIR/userdata/userdata-root.img"
+          [ -f "$ROOT_RAW" ] || ROOT_RAW=$(find "../$WORK_DIR/userdata" -maxdepth 2 -name '*.img' | head -n 1)
+          [ -n "$ROOT_RAW" ] && [ -f "$ROOT_RAW" ]
+          python3 scripts/make-sparse-root-image.py "$ROOT_RAW" "../$WORK_DIR/userdata/userdata-root-sparse.img"
+
+      - name: check incremental cache outputs
+        id: cache-ready
+        if: always() && runner.environment != 'self-hosted'
+        env:
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          {
+            [ -f "device/.cache/firmware/fuxi/a740_zap.mbn" ] && [ -f "device/.cache/firmware/fuxi/CAMERA_ICP.mbn" ] && echo "firmware=true" || echo "firmware=false"
+            [ -f "UniXNU/.cache/apple-auth-deps/libmbedcrypto.a" ] && [ -f "UniXNU/.cache/apple-auth-deps/unicorn-ios/libunicorn_all.a" ] && [ -f "UniXNU/.cache/apple-auth-deps/fp-engines/libstoreapi.so" ] && echo "apple_auth=true" || echo "apple_auth=false"
+            [ -f "$WORK_DIR/tree/build/mesa-tu-ios27/build.ninja" ] && [ -f "$WORK_DIR/tree/build/mesa-tu-ios27.cross" ] && echo "runtime_deps=true" || echo "runtime_deps=false"
+            [ -f "$WORK_DIR/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json" ] && echo "xnu=true" || echo "xnu=false"
+            [ -f "uefi-fuxi/Build/fuxiPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd" ] && echo "uefi=true" || echo "uefi=false"
+            [ -f "device/.cache/fp-engines/libCoreFP.so" ] && [ -f "device/.cache/fp-engines/libstoreapi.so" ] && [ -f "device/.cache/fp-engines/AOSKit_x86_64.zlib" ] && echo "fp_engines=true" || echo "fp_engines=false"
+            [ -f "$WORK_DIR/tree/.cache/unicorn-ios/libunicorn_all.a" ] && echo "unicorn=true" || echo "unicorn=false"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/save@v4
+        if: always() && runner.environment != 'self-hosted' && contains(inputs.macos_label, 'intel') && steps.intel-tools-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/tools
+          key: fuxi-intel-tools-v3
+
+      - uses: actions/cache/save@v4
+        if: always() && runner.environment != 'self-hosted' && steps.firmware-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.firmware == 'true'
+        with:
+          path: device/.cache/firmware
+          key: fuxi-firmware-v2-OS3.0.310.0-${{ hashFiles('device/scripts/extract-fuxi-firmware.py', 'device/firmware/wcn7850/manifest.json') }}
+
+      - uses: actions/cache/save@v4
+        if: always() && runner.environment != 'self-hosted' && steps.fp-engines-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.fp_engines == 'true'
+        with:
+          path: device/.cache/fp-engines
+          key: fuxi-fp-engines-v1-${{ hashFiles('device/scripts/fetch-fp-engines.py', 'device/drivers/AppleAuthStore/sapd/scripts/fetch-aoskit.py', 'device/drivers/AppleAuthStore/sapd/scripts/extract-fp-engines.py') }}
+
+      - uses: actions/cache/save@v4
+        if: always() && runner.environment != 'self-hosted' && steps.unicorn-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.unicorn == 'true'
+        with:
+          path: ${{ steps.refs.outputs.work_dir }}/tree/.cache/unicorn-ios
+          key: fuxi-unicorn-ios-dual-v3-${{ runner.arch }}-${{ hashFiles('device/drivers/AppleAuthStore/sapd/scripts/build-sapd.py') }}
+
+      - uses: actions/cache/save@v4
+        if: always() && runner.environment != 'self-hosted' && steps.apple-auth-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.apple_auth == 'true'
+        with:
+          path: UniXNU/.cache/apple-auth-deps
+          key: fuxi-apple-auth-deps-v2-${{ hashFiles('device/drivers/AppleAuthStore/anisetted/apple-auth-store-v1-md.patch', 'device/drivers/AppleAuthStore/scripts/build-anisetted.py', 'device/drivers/AppleAuthStore/sapd/scripts/build-sapd.py', 'device/drivers/AppleAuthStore/sapd/scripts/fetch-fp-engines.py', 'device/drivers/AppleAuthStore/sapd/scripts/fetch-aoskit.py') }}
+
+      - uses: actions/cache/save@v4
+        if: always() && runner.environment != 'self-hosted' && steps.runtime-deps-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.runtime_deps == 'true'
+        with:
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-tu-ios27
+            ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-tu-ios27.cross
+            ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-compiler-host
+            ${{ steps.refs.outputs.work_dir }}/tree/build/native-metal-air-seed-ios27
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-work
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-venv
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-tools
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/appsync-signer
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/adreno-source
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/linux-dts
+            NativeMetal/target
+            ~/.cargo/registry
+          key: fuxi-runtime-deps-v2-${{ runner.arch }}-${{ hashFiles('NativeMetal/Cargo.lock', 'UniXNU/scripts/build-native-metal-plugin.py', 'UniXNU/scripts/appsync/signer-sources.json') }}
+
+      - uses: actions/cache/save@v4
+        if: always() && runner.environment != 'self-hosted' && steps.xnu-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.xnu == 'true'
+        with:
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/tree/build/xnu
+            ${{ steps.refs.outputs.work_dir }}/tree/build/corecrypto-2023
+            ${{ steps.refs.outputs.work_dir }}/tree/build/libpthread-kernel
+            ${{ steps.refs.outputs.work_dir }}/tree/build/availability
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/libpthread-work
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/fakeroot
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/xnu-work
+            ${{ steps.refs.outputs.work_dir }}/xnu-inputs.json
+          key: fuxi-xnu-v2-16k-${{ runner.arch }}-${{ hashFiles('device/configs/fuxi_defconfig', 'device/patches/xnu/**', 'device/os-profiles/ios-27.0.1-24A446-v57ap/profile.toml', 'UniXNU/scripts/build-xnu-4k-baseline.sh') }}
+
+      - uses: actions/cache/save@v4
+        if: always() && runner.environment != 'self-hosted' && steps.uefi-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.uefi == 'true'
+        with:
+          path: |
+            uefi-fuxi/Build/fuxiPkg
+            UniXNU/out/feeds/mu_basecore-*/BaseTools/Source/C/bin
+          key: fuxi-uefi-v2-96e3f536-${{ runner.arch }}-${{ inputs.ram }}-${{ hashFiles('device/board.toml', 'device/dts/fuxi.dts') }}
+
+      - uses: actions/cache/save@v4
+        if: always() && runner.environment != 'self-hosted' && steps.data-cache.outputs.cache-hit != 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
+        with:
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
+            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
+          key: ${{ steps.seed-key.outputs.key }}-16k
+
+      - name: images
+        uses: actions/upload-artifact@v4
+        with:
+          name: images-ios-27.0.1-24A446-v57ap-16k-${{ inputs.ram }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/boot/boot*.img
+            ${{ steps.refs.outputs.work_dir }}/payload/payload.img
+            ${{ steps.refs.outputs.work_dir }}/kernel/kernel.macho
+            ${{ steps.refs.outputs.work_dir }}/package.manifest.json
+            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
+            ${{ steps.refs.outputs.work_dir }}/runtime/gpuaddon.json
+
+      - name: sparse userdata root image
+        if: inputs.root_image
+        uses: actions/upload-artifact@v4
+        with:
+          name: userdata-root-sparse-ios-27.0.1-24A446-v57ap
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/userdata/userdata-root-sparse.img
+            ${{ steps.refs.outputs.work_dir }}/userdata/userdata-root.json
+
+      - name: failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-logs-fuxi-${{ github.run_id }}
+          retention-days: 3
+          if-no-files-found: ignore
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/logs/**
+            ${{ steps.refs.outputs.work_dir }}/runtime/*.json
+            UniXNU/build/**/build-report.json

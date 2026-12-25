@@ -1,0 +1,42 @@
+Mount AppleAuthStore and cellular addon lib/ and bin/ directories over /usr/lib and
+/usr/libexec when present so libunixnu_apple_auth_store.dylib, unixnu-anisetted,
+unixnu-sapd, and fuxi-cellular are visible at standard system paths.
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8850,6 +8850,35 @@
+ 		printf("[appsync-runtime] library=%d/%d\n", as_lib_stage, as_lib_status);
+ 	}
+ 	native_cryptex_os_view(p, scratch);
+ 	native_gestalt_cache_drop(p, scratch);
+ 	native_ls_store_drop(p, scratch);
++#if !XNU_TARGET_OS_OSX
++	{
++		static const char auth_lib_source[] = "/private/var/ngpu/lib", auth_lib_point[] = "/usr/lib";
++		static const char auth_bin_source[] = "/private/var/ngpu/bin", auth_bin_point[] = "/usr/libexec";
++		static volatile int auth_lib_stage, auth_lib_status, auth_bin_stage, auth_bin_status;
++		vnode_t vp = NULLVP;
++		if (vnode_lookup(auth_lib_source, 0, &vp, vfs_context_current()) == 0) {
++			bool is_dir = (vnode_vtype(vp) == VDIR);
++			vnode_put(vp);
++			if (is_dir) {
++				native_gpu_addon_mount(p, scratch, 0x600, auth_lib_source, sizeof(auth_lib_source),
++				    auth_lib_point, sizeof(auth_lib_point), "/usr/lib/dyld",
++				    "/usr/lib/libunixnu_apple_auth_store.dylib", &auth_lib_stage, &auth_lib_status);
++				printf("[apple-auth-store] lib mount stage=%d status=%d\n", auth_lib_stage, auth_lib_status);
++			}
++		}
++		vp = NULLVP;
++		if (vnode_lookup(auth_bin_source, 0, &vp, vfs_context_current()) == 0) {
++			bool is_dir = (vnode_vtype(vp) == VDIR);
++			vnode_put(vp);
++			if (is_dir) {
++				native_gpu_addon_mount(p, scratch, 0x600, auth_bin_source, sizeof(auth_bin_source),
++				    auth_bin_point, sizeof(auth_bin_point), "/usr/libexec/launchd_cache_loader",
++				    "/usr/libexec/unixnu-anisetted", &auth_bin_stage, &auth_bin_status);
++				printf("[apple-auth-store] bin mount stage=%d status=%d\n", auth_bin_stage, auth_bin_status);
++			}
++		}
++	}
++#endif
+ }

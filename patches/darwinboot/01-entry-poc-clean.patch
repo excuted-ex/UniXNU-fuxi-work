@@ -1,0 +1,35 @@
+diff --git a/DarwinBootPkg/Driver/Entry.S b/DarwinBootPkg/Driver/Entry.S
+index bc9008d..9e1b3f1 100644
+--- a/DarwinBootPkg/Driver/Entry.S
++++ b/DarwinBootPkg/Driver/Entry.S
+@@ -27,6 +27,7 @@ ASM_FUNC(DarwinFlush)
+ // x0=boot_args PA, x1=entry PA, x2=owned PA, x3=owned size, x4=frame buffer
+ // PA (0 for none), x5=its size in bytes. EL1 only.
+ ASM_FUNC(DarwinEnter)
++.Ldarwin_enter_start:
+   msr daifset, #15
+   // Paint a 24x24 green square (BGRA 0xFF00FF00) in the bottom-right corner
+   // (slot 0 of 3: x=width-120, y=height-48; 12px gap, 24px edge margin)
+@@ -73,6 +74,17 @@ ASM_FUNC(DarwinEnter)
+   ic iallu
+   dsb sy
+   isb
++  // Ensure DarwinEnter's own instructions reach PoC before disabling caches/MMU.
++  adr x7, .Ldarwin_enter_start
++  adr x8, .Ldarwin_enter_end
++  sub x9, x6, #1
++  bic x7, x7, x9
++5:
++  dc cvac, x7
++  add x7, x7, x6
++  cmp x7, x8
++  b.lo 5b
++  dsb sy
+   mrs x4, sctlr_el1
+   bic x4, x4, #1
+   bic x4, x4, #4
+@@ -83,3 +95,4 @@ ASM_FUNC(DarwinEnter)
+   dsb sy
+   isb
+   br x1
++.Ldarwin_enter_end:

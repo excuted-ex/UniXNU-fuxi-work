@@ -1,0 +1,19 @@
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -794,6 +794,16 @@
+ 	/* Initialize the file systems. */
+ 	bsd_init_kprintf("calling vfsinit\n");
+ 	vfsinit();
++
++	/*
++	 * fuxi: start the deferred source-built UFS storage runtime after
++	 * vfsinit() and IOKit platform bootstrap. No-op unless
++	 * native-source-storage=1 is present in boot-args.
++	 */
++	extern void native_source_storage_start(void) __attribute__((weak_import));
++	if (&native_source_storage_start) {
++		native_source_storage_start();
++	}
+ #if DEVELOPMENT || DEBUG
+ 	native_apfs_load_probe();
+ 	native_mobile_graphics_load_probe();

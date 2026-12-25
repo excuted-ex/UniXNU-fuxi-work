@@ -1,0 +1,19 @@
+{
+  "build": "24A446",
+  "scope": "Offline verification on two SHA-256 pinned binaries",
+  "images": {
+    "kernel.macho": {
+      "sha256": "ed43d1fcd004ccf382d0111cf92b253fcd984fde5d206deb7c6f0df4fe09618a",
+      "amfi_uuid": "0be19fcb-8532-3eab-a1d5-2a9f88dd28f2"
+    },
+    "kernelcache.decompressed": {
+      "sha256": "349c4692a6a85df0d396681f28d2d48dc04b95c6d60df0f94d84501e3d0c57e3",
+      "amfi_uuid": "0be19fcb-8532-3eab-a1d5-2a9f88dd28f2"
+    }
+  },
+  "client": "After a successful service match and cast, the checked AMFI path directly consumes the PMGR read result as data and does not check a status after the write.",
+  "error_handling": "The checked PMGR wrappers have a missing-target path. It supplies an integer to the reader and returns from the writer without an operation. It cannot communicate unavailability to this AMFI caller.",
+  "constraint": "A registration-only live experiment must stop before returning any BPR data. A timeout disappearing would not demonstrate a real BPR latch.",
+  "new_provider_published": false,
+  "new_hardware_boot": false
+}

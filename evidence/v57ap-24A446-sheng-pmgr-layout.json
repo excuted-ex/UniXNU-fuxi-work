@@ -1,0 +1,51 @@
+{
+  "images": {
+    "iphone_restore": {
+      "kernel_sha256": "349c4692a6a85df0d396681f28d2d48dc04b95c6d60df0f94d84501e3d0c57e3",
+      "reference_sha256": "cf9abdfff931390a6d72162d92ba1c32544cde989cfecfabe06e2ee7a809efce",
+      "pmgr_uuid": "7d04dc55-7615-3445-9f12-ea27d127824b",
+      "reference_class_bytes": {
+        "ApplePMGR": 309416,
+        "ApplePMGRNub": 1856
+      },
+      "image_class_bytes": {
+        "ApplePMGR": 473304,
+        "ApplePMGRNub": 1856
+      },
+      "resolved_local_superclasses": {
+        "ApplePMGR": "ApplePMGRBase"
+      },
+      "size_checks_match": false,
+      "scope": "Object size only. Method compatibility, hardware behavior and service registration are untested by this check."
+    },
+    "fuxi_prelinked": {
+      "kernel_sha256": "ed43d1fcd004ccf382d0111cf92b253fcd984fde5d206deb7c6f0df4fe09618a",
+      "reference_sha256": "cf9abdfff931390a6d72162d92ba1c32544cde989cfecfabe06e2ee7a809efce",
+      "pmgr_uuid": "7d04dc55-7615-3445-9f12-ea27d127824b",
+      "reference_class_bytes": {
+        "ApplePMGR": 309416,
+        "ApplePMGRNub": 1856
+      },
+      "image_class_bytes": {
+        "ApplePMGR": 473304,
+        "ApplePMGRNub": 1856
+      },
+      "resolved_local_superclasses": {
+        "ApplePMGR": "ApplePMGRBase"
+      },
+      "size_checks_match": false,
+      "scope": "Object size only. Method compatibility, hardware behavior and service registration are untested by this check."
+    }
+  },
+  "reference_board": "device/board.toml: iPad7,1 17.7.11 (21H461)",
+  "reference_source": "device/package/ShengPlatformPower.cpp",
+  "reference_provider_declaration": "Generated reference header declares ApplePMGR directly over IOPMGR.",
+  "decision": "Reference provider does not meet its own class-size precondition on 24A446. Matching nub size does not establish ABI or hardware compatibility.",
+  "scope": "Offline comparison only; no provider was added or enabled.",
+  "fuxi_kernel_defines": {
+    "OSMetaClass::getMetaClassWithName": true,
+    "OSMetaClass::getClassSize": true,
+    "IOService::registerService": true,
+    "OSKextLoadKextWithIdentifier": true
+  }
+}

@@ -1,0 +1,142 @@
+{
+  "firmware": "OS3.0.310.0.WMCCNXM",
+  "mapped_bank": [
+    "0x900000000",
+    "0x940200000"
+  ],
+  "xnu_window": [
+    "0x900004000",
+    "0x940004000"
+  ],
+  "android_covering_range": [
+    "0x8c0000000",
+    "0xafffff000"
+  ],
+  "linux_reserved_ranges_checked": 52,
+  "dynamic_in_high_address_space": {
+    "demura_heap_region": [
+      "0xafd400000",
+      "0xaffc00000"
+    ],
+    "debug_kinfo_region": [
+      "0xafffff000",
+      "0xb00000000"
+    ],
+    "mem_dump_region": [
+      "0xafa000000",
+      "0xafd400000"
+    ]
+  },
+  "firmware_tables": {
+    "uefi": {
+      "sha256": "19305b1f9dc4c409cf54ed6975cb23a74656fecddaefe088729f612e81d1fee8",
+      "table_entries": 41,
+      "table_matches_previous": true
+    },
+    "xbl_config": {
+      "sha256": "acc29be488e56469967b01daed347edba2360b2ede1e5ce0e1ee29f70ece3799",
+      "table_entries": 42,
+      "table_matches_previous": true
+    }
+  },
+  "gate_replays": {
+    "ca9c7ecad3de6675cf237826def0ba6e241c73f576607e48fb1d4ad276cdb99c": 0,
+    "285fe4104815968d921b1de3f3b0a479c6f70fbf4094dc805d14d37e8611bb60": 0
+  },
+  "qualified_reference_sha256": "ca9c7ecad3de6675cf237826def0ba6e241c73f576607e48fb1d4ad276cdb99c",
+  "efi_window_probe": {
+    "run": "qualified-310-high-01",
+    "start": "0x900004000",
+    "end_exclusive": "0x940004000",
+    "bytes": 1073741824,
+    "values": {
+      "actual_fdt": 3051827200,
+      "fdt_bytes": 815033,
+      "fdt_crc": 3825306884,
+      "gate_status": 0,
+      "gcd_status": 0,
+      "gcd_before": 0,
+      "publish_status": 0,
+      "conventional_bytes": 1073741824,
+      "data_status": 0,
+      "address": 38654722048,
+      "samples_matched": 513,
+      "samples_restored": 513,
+      "data_free": 0,
+      "darwinboot_alloc": 0,
+      "darwinboot_address": 38654722048,
+      "final_free": 0
+    },
+    "boot_sha256": "9f6bbe687c16933bc60173f1a2bc2b12147cd5b0df7b4baec81e8beb75361d04",
+    "fd_sha256": "455f33850deabd0ec6f50360f697d8dc962c1a505c299d1e80e616dd8a18d4fb",
+    "report_sha256": "764817292e6e3ab663b42e6f465b224cbae75c3301f97febc32c7a6ce8dda04a",
+    "android_recovered": true,
+    "xnu_started": false
+  },
+  "latest_dts_preflight": {
+    "boot_sha256": "b7017b4b78bbde1f772c1c5d0446812459c178ecc289c6c2ff7d2f7bb2d2e6d3",
+    "fd_sha256": "aaae58f5f4ebb27162968a10eea6718ce708efb4b9d65d35fa679bc769245d1d",
+    "adt_sha256": "434db3e3d9c0c4f633a5e96c3eb0a619e83af57a9625301b2d752c9ef428dbe7",
+    "kernel_sha256": "ed43d1fcd004ccf382d0111cf92b253fcd984fde5d206deb7c6f0df4fe09618a",
+    "adt_has_pmgr": true
+  },
+  "preflight_usb_sha256": "bb132e6c9b72b65ec9eefe2065c646cf0ba035becbaddbe9e21e27375edc44b7",
+  "latest_dts_sha256": "34714adf75f04bbf4ac33abbe17d6d4428a1f5e58df82a46f242b8bae71da94d",
+  "xnu_diagnostic": {
+    "firmware": "OS3.0.310.0.WMCCNXM",
+    "diagnostic_pmgr_reg": "omitted; physical address belongs to DRAM",
+    "tested_kernel_sha256": "ed43d1fcd004ccf382d0111cf92b253fcd984fde5d206deb7c6f0df4fe09618a",
+    "adt_sha256": "16a9b6bd9955ca0ed7a69d2029a31317d16f97f98e257e05d2eeb4f827752d58",
+    "captures": {
+      "match-0": {
+        "run": "dts-310-pmgr-noreg-match-0",
+        "android_origin_s": 47.625,
+        "terminal_site": "0xfffffff00922c168",
+        "image_sha256": "a6af7785ce7004a109522aad577994591e30d10d4039ba5c64cef36913a66967"
+      },
+      "match-1": {
+        "run": "dts-310-pmgr-noreg-match-1",
+        "android_origin_s": 52.626,
+        "terminal_site": "0xfffffff00922c168",
+        "image_sha256": "463a12c26fdb29afbd036714e66f263ba2fd5bf5423c0701af07ca7fe054aefa"
+      },
+      "root-1": {
+        "run": "dts-310-pmgr-noreg-root-1",
+        "android_origin_s": 17.647,
+        "terminal_site": "0xfffffff00b36ea48",
+        "image_sha256": "f419462fc8894dd601e336363fbdd5299b3458310db32debf36dac37796bc17b"
+      },
+      "root-6": {
+        "run": "dts-310-pmgr-noreg-root-6",
+        "android_origin_s": 22.646,
+        "terminal_site": "0xfffffff00b36ea48",
+        "image_sha256": "20428c5e00e5ccbbdb540c76e3df4cab8ec56815cb901b3b73eca91d3b1294e9"
+      },
+      "caller-0": {
+        "run": "dts-310-pmgr-noreg-caller-0",
+        "android_origin_s": 47.606,
+        "terminal_site": "0xfffffff00b07cab4",
+        "image_sha256": "c84c37147d5b77529686a48657a4ea91c95d73d3793cff65ed39b169053b4c83"
+      },
+      "caller-1": {
+        "run": "dts-310-pmgr-noreg-caller-1",
+        "android_origin_s": 52.606,
+        "terminal_site": "0xfffffff00b07cab4",
+        "image_sha256": "f27f332166c819e4a1922c2dca4e8d9182ef74bd858994a8c078010ecfce55b4"
+      }
+    },
+    "pair_deltas_s": {
+      "match": 5.001,
+      "root": 4.999,
+      "caller": 5.0
+    },
+    "service_wait_result": "NULL",
+    "panic": "AMFI: No PMGR?",
+    "panic_source": "ConfigurationSettings.cpp:392",
+    "root_wait_to_panic_s": [
+      29.959,
+      29.96
+    ],
+    "device_tree_change": "Test copy only: kept the pmgr node and compatible, omitted its physical register range at 0x82000000."
+  }
+}

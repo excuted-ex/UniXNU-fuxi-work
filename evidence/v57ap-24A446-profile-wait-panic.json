@@ -1,0 +1,126 @@
+{
+  "source_kernel_sha256": "ed43d1fcd004ccf382d0111cf92b253fcd984fde5d206deb7c6f0df4fe09618a",
+  "captures": {
+    "preflight": {
+      "capture": "profile-wait-preflight",
+      "boot_sha256": "e5ec40366f6bf274fcc91622b28c74962ed3b639c9a57c424d0ed88c811b7aba",
+      "android_origin_s": 17.159,
+      "android_recovered": true
+    },
+    "root-service-wait-1": {
+      "capture": "profile-wait-root-service-wait-1",
+      "boot_sha256": "8e91067517d5fee65562ce53e140fabd9d7da5a790c6f3958062b8966ff28881",
+      "android_origin_s": 17.638,
+      "android_recovered": true
+    },
+    "root-service-wait-6": {
+      "capture": "profile-wait-root-service-wait-6",
+      "boot_sha256": "df6a4f21fe26a9249323681d57c5a3ecb1432f5f0ff898a7d74903858ca45ab7",
+      "android_origin_s": 22.664,
+      "android_recovered": true
+    },
+    "root-wait-return-1": {
+      "capture": "profile-wait-root-wait-return-1",
+      "boot_sha256": "9610958c55caa16d5b48a37b24d05fd09d23ecf029cbe03d429fe1560e299ee3",
+      "android_origin_s": 52.61,
+      "android_recovered": true
+    },
+    "root-wait-return-6": {
+      "capture": "profile-wait-root-wait-return-6",
+      "boot_sha256": "2f1e8b169f266c2d72eede44646a602026c49851647c8bf08baafd3c7b543692",
+      "android_origin_s": 47.62,
+      "android_recovered": true
+    },
+    "call-group-0": {
+      "capture": "profile-wait-call-group-0",
+      "boot_sha256": "bcc530ef6c3b9297fb19bbfd19a957477fa41a0db242813c81eb0cb84cb4a914",
+      "android_origin_s": 22.547,
+      "android_recovered": true
+    },
+    "link-direct-0": {
+      "capture": "profile-wait-link-direct-0",
+      "boot_sha256": "d9935be3ef87808d549154530617aa2fec0ffb2887e3c017c8ae15f113107cf8",
+      "android_origin_s": 48.608,
+      "android_recovered": true
+    },
+    "link-direct-1": {
+      "capture": "profile-wait-link-direct-1",
+      "boot_sha256": "39627b8483c3ca1dc4c4f6a0173519378118767fa42e62561d2f37c4c1e3fddc",
+      "android_origin_s": 59.623,
+      "android_recovered": true
+    },
+    "link-direct-2": {
+      "capture": "profile-wait-link-direct-2",
+      "boot_sha256": "fc3bc5a89cb500e9a7ba56522d635ca7372a6108089203bb46d16f6430816a10",
+      "android_origin_s": 53.602,
+      "android_recovered": true
+    },
+    "link-exact-0": {
+      "capture": "profile-wait-link-exact-0",
+      "boot_sha256": "516ba546acd650185a2093365ce0e7be9d5dd1a67eadc6472eaf5dca3bf062b2",
+      "android_origin_s": 47.618,
+      "android_recovered": true
+    },
+    "link-exact-1": {
+      "capture": "profile-wait-link-exact-1",
+      "boot_sha256": "dcdc8832ab6aef6a84418ee739afd03fba8795368e7f78546cb01d9ed7fa62ce",
+      "android_origin_s": 52.647,
+      "android_recovered": true
+    },
+    "pmgr-wait-result-0": {
+      "capture": "profile-wait-pmgr-wait-result-0",
+      "boot_sha256": "2f9ea3c874907a3f65c4c5973975d7914e816f2016224ace928503e7c4f9edfc",
+      "android_origin_s": 47.608,
+      "android_recovered": true
+    },
+    "pmgr-wait-result-1": {
+      "capture": "profile-wait-pmgr-wait-result-1",
+      "boot_sha256": "6c682f33c88fc43c5ae440e52cec87c2b53be71646dfa524d6af4c20d04cb9c6",
+      "android_origin_s": 52.642,
+      "android_recovered": true
+    }
+  },
+  "adt_sha256": "eb36ede8b465e5a466b60adbbea03613b6b20d55b99fb50355da2da55ec3997e",
+  "fd_sha256": "29189422c1d9090f8b9bec4bc0b9d91d6922109e8720306cfc80796b38f544a8",
+  "observed_command_line": "-v serial=3 cpus=1 use_contiguous_hint=0",
+  "checks": {
+    "root-service-wait": {
+      "delta_s": 5.026,
+      "outcome": "checkpoint"
+    },
+    "root-wait-return": {
+      "delta_s": -4.99,
+      "outcome": "panic"
+    }
+  },
+  "wait_to_panic_estimate_s": [
+    29.972,
+    29.956
+  ],
+  "excluded_trials": {
+    "call-group-0": "The bulk call-site markers restarted before the calibrated root-wait panic. Excluded from caller identification."
+  },
+  "panic_call": {
+    "owner": "com.apple.driver.AppleMobileFileIntegrity",
+    "call_pc": "0xfffffff00924d78c",
+    "callee": "_panic",
+    "exact_return_check_delta_s": 5.029,
+    "source_file": "ConfigurationSettings.cpp",
+    "source_line": 392,
+    "message": "AMFI: No PMGR?",
+    "evidence": "Source filename, line constant 0x188 and format string in the compiled AMFI panic call. Return address matched at the native panic entry on two temporary boots.",
+    "caller_return_va": "0xfffffff00924d790"
+  },
+  "amfi_service_wait": {
+    "matching_class": "ApplePMGRNub",
+    "api": "IOService::waitForMatchingService",
+    "timeout_ns": 30000000000,
+    "return_site": "0xfffffff00922c168",
+    "observed_result": "null",
+    "delta_s": 5.034,
+    "wait_call_pc": "0xfffffff00922c164",
+    "post_cast_null_check_pc": "0xfffffff00922c17c"
+  },
+  "root_wait_stage": "IOFindBSDRoot was waiting for root media; the call had not returned at the panic.",
+  "mount_attempted": false
+}

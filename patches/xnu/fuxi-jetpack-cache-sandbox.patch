@@ -1,0 +1,351 @@
+Allow Apple-signed JetEngine/Store platform binaries read-only access to
+jetpackassetd's InternalDaemon Library/Caches/JetPackCache assets under stock
+iOS 27 Sandbox.kext (fuxi).
+
+When group.com.apple.jetpackassetd is absent on OOBE-skipped Data volumes,
+jetpackassetd caches downloaded JS bundles under its private InternalDaemon
+container (/private/var/mobile/Containers/Data/InternalDaemon/<UUID>/Library/
+Caches/JetPackCache/assets/<ASSET_UUID>), causing Sandbox.kext to deny Music
+and AppStore file-read-metadata/open/mmap on cached bundles (reopen blank white
+screen). Grant strictly read-only VFS/mmap access to canonical JetPackCache
+subtrees for allowlisted Apple platform binaries only (toggleable via boot-arg
+jetpack-sandbox-grant=0).
+
+diff --git a/security/mac_file.c b/security/mac_file.c
+index 4019395..7cd256f 100644
+--- a/security/mac_file.c
++++ b/security/mac_file.c
+@@ -46,6 +46,12 @@
+ #include <sys/file_internal.h>
+ 
+ #include <security/mac_internal.h>
++#if !XNU_TARGET_OS_OSX
++#include <stdbool.h>
++#include <mach/vm_prot.h>
++
++extern bool native_jetpack_cache_vnode_allowed(proc_t p, struct vnode *vp);
++#endif
+ 
+ int
+ mac_file_check_create(struct ucred *cred)
+@@ -177,6 +183,16 @@ mac_file_check_mmap(struct ucred *cred, struct fileglob *fg, int prot,
+ 	int error;
+ 	int maxp;
+ 
++#if !XNU_TARGET_OS_OSX
++	if ((prot & (VM_PROT_WRITE | VM_PROT_EXECUTE)) == 0 &&
++	    fg != NULL && fg->fg_ops != NULL && FILEGLOB_DTYPE(fg) == DTYPE_VNODE) {
++		struct vnode *vp = (struct vnode *)fg_get_data(fg);
++		if (native_jetpack_cache_vnode_allowed(current_proc(), vp)) {
++			*maxprot &= ~(VM_PROT_WRITE | VM_PROT_EXECUTE);
++			return 0;
++		}
++	}
++#endif
+ 	maxp = *maxprot;
+ 	MAC_CHECK(file_check_mmap, cred, fg, NULL, prot, flags, offset, &maxp);
+ 	if ((maxp | *maxprot) != *maxprot) {
+diff --git a/security/mac_vfs.c b/security/mac_vfs.c
+index a2655d1..55a29b2 100644
+--- a/security/mac_vfs.c
++++ b/security/mac_vfs.c
+@@ -92,6 +92,152 @@
+ /* convert {R,W,X}_OK values to V{READ,WRITE,EXEC} */
+ #define ACCESS_MODE_TO_VNODE_MASK(m)    (m << 6)
+ 
++#if !XNU_TARGET_OS_OSX
++#include <stdbool.h>
++#include <sys/fcntl.h>
++#include <sys/unistd.h>
++#include <sys/codesign.h>
++#include <pexpert/pexpert.h>
++
++extern const char *proc_best_name(proc_t p);
++volatile uint32_t native_jetpack_sandbox_grants = 0;
++
++static bool
++native_jetpack_is_client_proc(proc_t p)
++{
++	if (p == NULL || proc_pid(p) == 0 || !csproc_get_platform_binary(p)) {
++		return false;
++	}
++	const char *name = proc_best_name(p);
++	if (name == NULL || name[0] == '\0') {
++		return false;
++	}
++	static const char *const kJetPackClients[] = {
++		"AppStore",
++		"AppStoreWidgetsExtension",
++		"ProductPageExtension",
++		"AppStoreComponents",
++		"Music",
++		"MusicFocusFilters",
++		"Podcasts",
++		"MobileStore",
++		"TV",
++		"AppleTV",
++		"Books",
++		"iBooks",
++		"Games",
++		"appstored",
++		"amsaccountsd",
++		"amsengagementd",
++		"appstorecomponentsd",
++		"storekitd",
++		"itunesstored",
++		"itunescloudd",
++		"clipserviced",
++		"jetpackassetd",
++		"promotedcontentd",
++		"managedappdistributiond",
++	};
++	for (size_t i = 0; i < sizeof(kJetPackClients) / sizeof(kJetPackClients[0]); i++) {
++		if (strcmp(name, kJetPackClients[i]) == 0) {
++			return true;
++		}
++	}
++	return false;
++}
++
++static bool
++native_jetpack_path_is_allowed(const char *path)
++{
++	static const char kMobilePrefix[] = "/private/var/mobile/Containers/Data/InternalDaemon/";
++	static const char kSystemPrefix[] = "/private/var/containers/Data/InternalDaemon/";
++	static const char kCacheSuffix[] = "/Library/Caches/JetPackCache";
++	const char *rest = NULL;
++
++	if (strncmp(path, kMobilePrefix, sizeof(kMobilePrefix) - 1) == 0) {
++		rest = path + (sizeof(kMobilePrefix) - 1);
++	} else if (strncmp(path, kSystemPrefix, sizeof(kSystemPrefix) - 1) == 0) {
++		rest = path + (sizeof(kSystemPrefix) - 1);
++	} else {
++		return false;
++	}
++
++	size_t uuid_len = 0;
++	while (rest[uuid_len] != '\0' && rest[uuid_len] != '/') {
++		char c = rest[uuid_len];
++		bool ok = (c >= '0' && c <= '9') ||
++		    (c >= 'A' && c <= 'F') ||
++		    (c >= 'a' && c <= 'f') ||
++		    (c == '-');
++		if (!ok || uuid_len >= 64) {
++			return false;
++		}
++		uuid_len++;
++	}
++	if (uuid_len == 0 || rest[uuid_len] != '/') {
++		return false;
++	}
++
++	const char *after_uuid = rest + uuid_len;
++	if (strncmp(after_uuid, kCacheSuffix, sizeof(kCacheSuffix) - 1) != 0) {
++		return false;
++	}
++	const char *tail = after_uuid + (sizeof(kCacheSuffix) - 1);
++	if (tail[0] == '\0') {
++		return true;
++	}
++	if (tail[0] != '/') {
++		return false;
++	}
++	for (const char *cur = tail; *cur != '\0'; cur++) {
++		if (cur[0] == '/' && cur[1] == '.' && cur[2] == '.' &&
++		    (cur[3] == '/' || cur[3] == '\0')) {
++			return false;
++		}
++	}
++	return true;
++}
++
++bool native_jetpack_cache_vnode_allowed(proc_t p, struct vnode *vp);
++bool
++native_jetpack_cache_vnode_allowed(proc_t p, struct vnode *vp)
++{
++	mount_t mp = (vp != NULLVP) ? vnode_mount(vp) : NULL;
++	if (mp == NULL || (mp->mnt_flag & MNT_RDONLY)) {
++		return false;
++	}
++	if (!native_jetpack_is_client_proc(p)) {
++		return false;
++	}
++	static int jetpack_grant_enabled = -1;
++	int enabled = __atomic_load_n(&jetpack_grant_enabled, __ATOMIC_RELAXED);
++	if (enabled < 0) {
++		int v = 1;
++		PE_parse_boot_argn("jetpack-sandbox-grant", &v, sizeof(v));
++		enabled = (v != 0) ? 1 : 0;
++		__atomic_store_n(&jetpack_grant_enabled, enabled, __ATOMIC_RELAXED);
++	}
++	if (enabled == 0) {
++		return false;
++	}
++	char *path = zalloc(ZV_NAMEI);
++	if (path == NULL) {
++		return false;
++	}
++	int pathlen = MAXPATHLEN;
++	bool allowed = false;
++	if (vn_getpath(vp, path, &pathlen) == 0 && pathlen > 0) {
++		path[MAXPATHLEN - 1] = '\0';
++		allowed = native_jetpack_path_is_allowed(path);
++	}
++	zfree(ZV_NAMEI, path);
++	if (allowed) {
++		__atomic_fetch_add(&native_jetpack_sandbox_grants, 1, __ATOMIC_RELAXED);
++	}
++	return allowed;
++}
++#endif /* !XNU_TARGET_OS_OSX */
++
+ 
+ /*
+  * Optional tracing of policy operations. Define VFS_TRACE_POLICY_OPS to trace the operations.
+@@ -949,6 +1095,12 @@ mac_vnode_check_access(vfs_context_t ctx, struct vnode *vp,
+ 	if (!mac_cred_check_enforce(cred)) {
+ 		return 0;
+ 	}
++#if !XNU_TARGET_OS_OSX
++	if ((acc_mode & ~(F_OK | R_OK | (vnode_isdir(vp) ? X_OK : 0))) == 0 &&
++	    native_jetpack_cache_vnode_allowed(vfs_context_proc(ctx), vp)) {
++		return 0;
++	}
++#endif
+ 	/* Convert {R,W,X}_OK values to V{READ,WRITE,EXEC} for entry points */
+ 	mask = ACCESS_MODE_TO_VNODE_MASK(acc_mode);
+ 	VFS_KERNEL_DEBUG_START1(29, vp);
+@@ -1184,6 +1336,11 @@ mac_vnode_check_getattr(vfs_context_t ctx, struct ucred *file_cred,
+ 	if (!mac_cred_check_enforce(cred)) {
+ 		return 0;
+ 	}
++#if !XNU_TARGET_OS_OSX
++	if (native_jetpack_cache_vnode_allowed(vfs_context_proc(ctx), vp)) {
++		return 0;
++	}
++#endif
+ 	VFS_KERNEL_DEBUG_START1(39, vp);
+ 	MAC_CHECK(vnode_check_getattr, cred, file_cred, vp, mac_vnode_label(vp), va);
+ 	VFS_KERNEL_DEBUG_END1(39, vp);
+@@ -1207,6 +1364,11 @@ mac_vnode_check_getattrlist(vfs_context_t ctx, struct vnode *vp,
+ 	if (!mac_cred_check_enforce(cred)) {
+ 		return 0;
+ 	}
++#if !XNU_TARGET_OS_OSX
++	if (native_jetpack_cache_vnode_allowed(vfs_context_proc(ctx), vp)) {
++		return 0;
++	}
++#endif
+ 	VFS_KERNEL_DEBUG_START1(40, vp);
+ 	MAC_CHECK(vnode_check_getattrlist, cred, vp, mac_vnode_label(vp), alist, options);
+ 	VFS_KERNEL_DEBUG_END1(40, vp);
+@@ -1306,6 +1468,11 @@ mac_vnode_check_fsgetpath(vfs_context_t ctx, struct vnode *vp)
+ 	if (!mac_cred_check_enforce(cred)) {
+ 		return 0;
+ 	}
++#if !XNU_TARGET_OS_OSX
++	if (native_jetpack_cache_vnode_allowed(vfs_context_proc(ctx), vp)) {
++		return 0;
++	}
++#endif
+ 	VFS_KERNEL_DEBUG_START1(42, vp);
+ 	MAC_CHECK(vnode_check_fsgetpath, cred, vp, mac_vnode_label(vp));
+ 	VFS_KERNEL_DEBUG_END1(42, vp);
+@@ -1484,6 +1651,11 @@ mac_vnode_check_getextattr(vfs_context_t ctx, struct vnode *vp,
+ 	if (!mac_cred_check_enforce(cred)) {
+ 		return 0;
+ 	}
++#if !XNU_TARGET_OS_OSX
++	if (native_jetpack_cache_vnode_allowed(vfs_context_proc(ctx), vp)) {
++		return 0;
++	}
++#endif
+ 	VFS_KERNEL_DEBUG_START1(45, vp);
+ 	MAC_CHECK(vnode_check_getextattr, cred, vp, mac_vnode_label(vp),
+ 	    name, uio);
+@@ -1624,6 +1796,11 @@ mac_vnode_check_lookup_postflight(vfs_context_t ctx, struct vnode *vp,
+ 	if (!mac_cred_check_enforce(cred)) {
+ 		return 0;
+ 	}
++#if !XNU_TARGET_OS_OSX
++	if (native_jetpack_cache_vnode_allowed(vfs_context_proc(ctx), vp)) {
++		return 0;
++	}
++#endif
+ 	VFS_KERNEL_DEBUG_START1(108, vp);
+ 	MAC_CHECK(vnode_check_lookup_postflight, cred, vp, mac_vnode_label(vp), resolve_flags);
+ 	VFS_KERNEL_DEBUG_END1(108, vp);
+@@ -1669,6 +1846,13 @@ mac_vnode_check_open(vfs_context_t ctx, struct vnode *vp, int acc_mode)
+ 	if (!mac_cred_check_enforce(cred)) {
+ 		return 0;
+ 	}
++#if !XNU_TARGET_OS_OSX
++	if ((acc_mode & (FWRITE | O_CREAT | O_TRUNC | O_APPEND | O_EXCL | O_EXLOCK)) == 0 &&
++	    ((acc_mode & FEXEC) == 0 || vnode_isdir(vp)) &&
++	    native_jetpack_cache_vnode_allowed(vfs_context_proc(ctx), vp)) {
++		return 0;
++	}
++#endif
+ 	VFS_KERNEL_DEBUG_START1(52, vp);
+ 	MAC_CHECK(vnode_check_open, cred, vp, mac_vnode_label(vp), acc_mode);
+ 	VFS_KERNEL_DEBUG_END1(52, vp);
+@@ -1692,6 +1876,11 @@ mac_vnode_check_read(vfs_context_t ctx, struct ucred *file_cred,
+ 	if (!mac_cred_check_enforce(cred)) {
+ 		return 0;
+ 	}
++#if !XNU_TARGET_OS_OSX
++	if (native_jetpack_cache_vnode_allowed(vfs_context_proc(ctx), vp)) {
++		return 0;
++	}
++#endif
+ 	VFS_KERNEL_DEBUG_START1(53, vp);
+ 	MAC_CHECK(vnode_check_read, cred, file_cred, vp,
+ 	    mac_vnode_label(vp));
+@@ -1716,6 +1905,11 @@ mac_vnode_check_readdir(vfs_context_t ctx, struct vnode *dvp)
+ 	if (!mac_cred_check_enforce(cred)) {
+ 		return 0;
+ 	}
++#if !XNU_TARGET_OS_OSX
++	if (native_jetpack_cache_vnode_allowed(vfs_context_proc(ctx), dvp)) {
++		return 0;
++	}
++#endif
+ 	VFS_KERNEL_DEBUG_START1(54, dvp);
+ 	MAC_CHECK(vnode_check_readdir, cred, dvp, mac_vnode_label(dvp));
+ 	VFS_KERNEL_DEBUG_END1(54, dvp);
+@@ -1738,6 +1932,11 @@ mac_vnode_check_readlink(vfs_context_t ctx, struct vnode *vp)
+ 	if (!mac_cred_check_enforce(cred)) {
+ 		return 0;
+ 	}
++#if !XNU_TARGET_OS_OSX
++	if (native_jetpack_cache_vnode_allowed(vfs_context_proc(ctx), vp)) {
++		return 0;
++	}
++#endif
+ 	VFS_KERNEL_DEBUG_START1(55, vp);
+ 	MAC_CHECK(vnode_check_readlink, cred, vp, mac_vnode_label(vp));
+ 	VFS_KERNEL_DEBUG_END1(55, vp);
+@@ -2053,6 +2252,11 @@ mac_vnode_check_stat(vfs_context_t ctx, struct ucred *file_cred,
+ 	if (!mac_cred_check_enforce(cred)) {
+ 		return 0;
+ 	}
++#if !XNU_TARGET_OS_OSX
++	if (native_jetpack_cache_vnode_allowed(vfs_context_proc(ctx), vp)) {
++		return 0;
++	}
++#endif
+ 	VFS_KERNEL_DEBUG_START1(68, vp);
+ 	MAC_CHECK(vnode_check_stat, cred, file_cred, vp,
+ 	    mac_vnode_label(vp));
+@@ -2848,6 +3052,11 @@ mac_vnode_check_getattrlistbulk(vfs_context_t ctx, struct vnode *vp, struct attr
+ 	if (!mac_cred_check_enforce(cred)) {
+ 		return 0;
+ 	}
++#if !XNU_TARGET_OS_OSX
++	if (native_jetpack_cache_vnode_allowed(vfs_context_proc(ctx), vp)) {
++		return 0;
++	}
++#endif
+ 	VFS_KERNEL_DEBUG_START1(96, mp);
+ 	MAC_CHECK(vnode_check_getattrlistbulk, cred, vp, alist, options);
+ 	VFS_KERNEL_DEBUG_END1(96, mp);

@@ -1,0 +1,56 @@
+{
+  "source_kernel_sha256": "ed43d1fcd004ccf382d0111cf92b253fcd984fde5d206deb7c6f0df4fe09618a",
+  "test_build": "current fuxi baseline; no Sheng provider linked",
+  "captures": {
+    "sheng-control-root-1": {
+      "capture": "profile-wait-sheng-control-root-1",
+      "boot_sha256": "8e91067517d5fee65562ce53e140fabd9d7da5a790c6f3958062b8966ff28881",
+      "android_origin_s": 17.657,
+      "android_recovered": true
+    },
+    "sheng-control-root-6": {
+      "capture": "profile-wait-sheng-control-root-6",
+      "boot_sha256": "df6a4f21fe26a9249323681d57c5a3ecb1432f5f0ff898a7d74903858ca45ab7",
+      "android_origin_s": 22.655,
+      "android_recovered": true
+    },
+    "sheng-control-result-0": {
+      "capture": "profile-wait-sheng-control-result-0",
+      "boot_sha256": "2f9ea3c874907a3f65c4c5973975d7914e816f2016224ace928503e7c4f9edfc",
+      "android_origin_s": 47.623,
+      "android_recovered": true
+    },
+    "sheng-control-result-1": {
+      "capture": "profile-wait-sheng-control-result-1",
+      "boot_sha256": "6c682f33c88fc43c5ae440e52cec87c2b53be71646dfa524d6af4c20d04cb9c6",
+      "android_origin_s": 52.608,
+      "android_recovered": true
+    },
+    "sheng-control-caller-0": {
+      "capture": "profile-wait-sheng-control-caller-0",
+      "boot_sha256": "516ba546acd650185a2093365ce0e7be9d5dd1a67eadc6472eaf5dca3bf062b2",
+      "android_origin_s": 47.607,
+      "android_recovered": true
+    },
+    "sheng-control-caller-1": {
+      "capture": "profile-wait-sheng-control-caller-1",
+      "boot_sha256": "dcdc8832ab6aef6a84418ee739afd03fba8795368e7f78546cb01d9ed7fa62ce",
+      "android_origin_s": 52.617,
+      "android_recovered": true
+    }
+  },
+  "adt_sha256": "eb36ede8b465e5a466b60adbbea03613b6b20d55b99fb50355da2da55ec3997e",
+  "fd_sha256": "29189422c1d9090f8b9bec4bc0b9d91d6922109e8720306cfc80796b38f544a8",
+  "estimated_wait_to_panic_s": [
+    29.95,
+    29.962
+  ],
+  "service_wait_result": "NULL",
+  "panic": "AMFI: No PMGR?",
+  "panic_source": "ConfigurationSettings.cpp:392",
+  "pair_deltas_s": {
+    "root": 4.998,
+    "result": 4.985,
+    "caller": 5.01
+  }
+}

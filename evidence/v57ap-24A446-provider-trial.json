@@ -1,0 +1,100 @@
+{
+  "board": "fuxi",
+  "build": "24A446",
+  "new_phone_boot": false,
+  "hardware_match_witness": false,
+  "reference_build_audit": {
+    "script": "audit-amfi-pmgr-contract.py",
+    "parser": "local UniXNU kits/XnuPrelink/native_prelink.py",
+    "exit_code": 1,
+    "diagnostic": "ValueError: Only ordinary little-endian ARM64 is supported",
+    "candidate_sha256": "ed43d1fcd004ccf382d0111cf92b253fcd984fde5d206deb7c6f0df4fe09618a",
+    "reference_exec_pins": {
+      "com.apple.driver.AppleMobileFileIntegrity": "a1088aaabc259418ed503d08df29b6146470b8c962696c688122a1f60a141db6",
+      "com.apple.driver.ApplePMGR": "2c433279d004803b7ef02948e550ad6b77aa3f84b02a06a357e00fa738310a99"
+    },
+    "candidate_exec_segment_sha256": {
+      "com.apple.driver.AppleMobileFileIntegrity": "9a0e11d409f523f481c105b0f1dda0e3d235fa1584139df96a251fdbe1ce20f5",
+      "com.apple.driver.ApplePMGR": "3e30b8ef07cd08eaa362fce2636ae7a85886dc47d74cba4dbe1e75dde883c11c"
+    }
+  },
+  "metaclass_leaf_execution": {
+    "engine": "QEMU AArch64 TCG",
+    "outcomes": [
+      {
+        "sample": "kernel.macho-ApplePMGR",
+        "inputs": [
+          "1",
+          "UINT64_MAX"
+        ],
+        "results": [
+          0,
+          0
+        ],
+        "qemu_exit": 73
+      },
+      {
+        "sample": "kernel.macho-ApplePMGRBase",
+        "inputs": [
+          "1",
+          "UINT64_MAX"
+        ],
+        "results": [
+          0,
+          0
+        ],
+        "qemu_exit": 73
+      },
+      {
+        "sample": "kernelcache.decompressed-ApplePMGR",
+        "inputs": [
+          "1",
+          "UINT64_MAX"
+        ],
+        "results": [
+          0,
+          0
+        ],
+        "qemu_exit": 73
+      },
+      {
+        "sample": "kernelcache.decompressed-ApplePMGRBase",
+        "inputs": [
+          "1",
+          "UINT64_MAX"
+        ],
+        "results": [
+          0,
+          0
+        ],
+        "qemu_exit": 73
+      }
+    ],
+    "scope": "Register-only allocation leaves; no full kernel or service registration executed."
+  },
+  "metaclass_checks": {
+    "kernel.macho": {
+      "ApplePMGR": "returns null unconditionally",
+      "ApplePMGRBase": "returns null unconditionally",
+      "ApplePMGRNub": "nontrivial allocator; successful construction or binding not established"
+    },
+    "kernelcache.decompressed": {
+      "ApplePMGR": "returns null unconditionally",
+      "ApplePMGRBase": "returns null unconditionally",
+      "ApplePMGRNub": "nontrivial allocator; successful construction or binding not established"
+    }
+  },
+  "staged_device_tree_check": {
+    "adt_sha256": "eb36ede8b465e5a466b60adbbea03613b6b20d55b99fb50355da2da55ec3997e",
+    "personalities": [
+      {
+        "class": "AppleBringUpPMGR",
+        "candidates": []
+      },
+      {
+        "class": "ApplePMGRv2",
+        "candidates": []
+      }
+    ]
+  }
+}

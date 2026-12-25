@@ -1,0 +1,1406 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Pure-kernel audio & haptics backend for Xiaomi 13 (fuxi, SM8550):
+//   - NativeIOA2Audio (IOAudio2Device: Speaker, Receiver, HPMic, Actuator -> CoreAudio / CoreHaptics)
+//   - QcomCs35l41Audio (dual CS35L41 amps on QUP2 SE0 0x42/0x40, reset eGPIO 182/183, GPIO 68 earpiece switch)
+//   - QcomPmicHaptics (PM8550B HAP525_HV LRA wired directly via NativeIOA2ActuatorOps)
+//   - AudioReach GPR playback/capture + VCPM cellular voice call callbacks (QcomSdx70Baseband)
+//   - WCD9385 TX SoundWire microphone bring-up (AMIC1 / MICBIAS1 / ldob15 + bobb1)
+//   - Shared FastRPC GLINK channel ("fastrpcglink-apps-dsp") hosting audiopd & QcomQshSensors
+#include <IOKit/IOLib.h>
+#include <IOKit/IOMemoryDescriptor.h>
+#include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOService.h>
+#include <libkern/c++/OSSharedPtr.h>
+#include <kern/thread.h>
+#include <kern/clock.h>
+#include <kern/sched.h>
+#include <mach/mach_time.h>
+#include <mach/vm_param.h>
+#include <pexpert/pexpert.h>
+#include <string.h>
+
+extern "C" {
+#include "ShengAdsp.h"
+#include "ShengGpr.h"
+#include "ShengAudioReach.h"
+#include "GeniI2c.h"
+#include "TouchBoard.h"
+#include "SmmuBypass.h"
+#include "QcomRpmh.h"
+#include "NativeIOA2Audio.h"
+#include "QcomCs35l41.h"
+#include "QcomFuxiAudioRt.h"
+#include "QcomPmicHapticsActuator.h"
+#include "QcomSdx70Baseband.h"
+#include "FuxiAudioCapture.h"
+}
+#include "AppsSmmuLock.h"
+
+extern "C" bool sm8550_gcc_update32(volatile uint32_t *, uint32_t, uint32_t) __attribute__((weak_import));
+extern "C" kern_return_t kernel_thread_start_priority(thread_continue_t continuation, void *parameter, integer_t priority, thread_t *new_thread);
+extern "C" ShengAdspChannel *sheng_adsp_channel(const char *, uint32_t, uint32_t, int, const ShengAdspClient *, void *) __attribute__((weak_import));
+extern "C" int sheng_adsp_send(ShengAdspChannel *, const void *, uint32_t) __attribute__((weak_import));
+
+extern "C" {
+volatile int32_t native_audio_stats[16];
+volatile int32_t native_audio_service[10];
+volatile int32_t native_audio_passed;
+volatile uint32_t native_audio_amps[QCOM_CS35L41_AMP_COUNT][4];
+volatile int32_t native_mic_stats[16];
+volatile uint32_t native_mic_regs[16];
+volatile int32_t native_mic_capture[8];
+volatile uint64_t native_audio_pa;
+volatile uint32_t sheng_audio_mic_active;
+volatile uint32_t sheng_audio_muted;
+extern unsigned long gPhysBase, gPhysSize;
+extern uint64_t kvtophys(uint64_t va);
+extern int native_ram_block_gpu_addon(const uint8_t **, uint64_t *) __attribute__((weak_import));
+}
+
+namespace {
+constexpr uint32_t kIntentSize = 512, kIntentCount = 20, kRing = 64, kMessage = 256;
+constexpr uint32_t kPort = 0x2001;
+constexpr uint32_t kRate = NATIVE_IOA2_RATE;
+constexpr uint32_t kChannels = 2u;
+constexpr uint32_t kPeriodFrames = 480u;                  // 10 ms @ 48 kHz
+constexpr uint32_t kPeriodBytes = kPeriodFrames * kChannels * 2u;
+constexpr uint32_t kReadLagFrames = 1440u;                // 30 ms steady read lag behind CoreAudio write frontier
+constexpr uint32_t kSlots = 12u;
+constexpr uint32_t kBufferBytes = 64u * 1024u;
+constexpr uint32_t kInFlight = 6u;
+constexpr uint32_t kKeepMs = 5000u;
+constexpr uint32_t kCapBytes = kPeriodFrames * 2u;
+constexpr uint32_t kCapOffset = 32u * 1024u;
+constexpr uint32_t kCapSlots = 8u;
+const uint32_t kMicUp[2] = {AR_SG_MIC, AR_SG_CAPTURE};
+const uint32_t kMicDown[2] = {AR_SG_CAPTURE, AR_SG_MIC};
+
+constexpr uint64_t kGcc = 0x00100000ULL, kTlmm = 0x0f100000ULL, kSmmu = 0x15000000ULL;
+constexpr uint64_t kSeQup2Se0 = QCOM_CS35L41_I2C_SE_BASE;
+constexpr uint32_t kVote1 = 0x52008, kVote1Bits = (1u << 18) | (1u << 19) | (1u << 20) | (1u << 21) | (1u << 27);
+constexpr uint32_t kVote2 = 0x52010, kVote2Bits = 0x1fu;
+constexpr uint32_t kHalts[] = {0x2327c, 0x23280, 0x23284, 0x23294, 0x1861c, 0x233cc, 0x233d0, 0x233d4, 0x23004, 0x1e004};
+constexpr uint32_t kRcgQup2Se0 = 0x1e010;
+constexpr unsigned kI2sPins[] = {121, 122, 123, 124};
+constexpr unsigned kI2cPins[] = {QCOM_CS35L41_I2C_SDA_GPIO, QCOM_CS35L41_I2C_SCL_GPIO};
+constexpr unsigned kResetPins[] = {QCOM_CS35L41_RST_GPIO_TOP, QCOM_CS35L41_RST_GPIO_BOTTOM};
+constexpr uint16_t kStreams[] = {0x1001, 0x1081, 0x1061};
+constexpr uint32_t kSclCounters = (5u << 20) | (11u << 10) | 22u, kClkCfg = (2u << 4) | 1u;
+constexpr uint64_t kLowBuffer = 0xd0000000ULL;
+
+constexpr uint64_t kLpassTlmm = 0x06e80000ULL, kLpassSlew = 0x07250000ULL + 0xa000,
+                   kTxMacro = 0x06ae0000ULL, kVaMacro = 0x06d44000ULL, kSwrTx = 0x06d30000ULL;
+constexpr unsigned kWcdResetPin = 108;
+
+struct Region { OSSharedPtr<IOMemoryMap> keep; uintptr_t va = 0; };
+bool mapRegion(uint64_t phys, uint64_t length, Region &region, IOOptionBits cache = kIOMapInhibitCache) {
+    const uint64_t granule = PAGE_SIZE;
+    const uint64_t offset = phys & (granule - 1u);
+    const uint64_t span = (length + offset + granule - 1u) & ~(granule - 1u);
+    IODeviceMemory *memory = IODeviceMemory::withRange(phys - offset, span);
+    if (!memory) return false;
+    region.keep = OSSharedPtr<IOMemoryMap>(memory->map(kIOMapAnywhere | cache), OSNoRetain);
+    memory->release();
+    region.va = region.keep ? static_cast<uintptr_t>(region.keep->getVirtualAddress() + offset) : 0;
+    return region.va != 0;
+}
+uint32_t rd32(uintptr_t base, uint32_t reg) { return *reinterpret_cast<volatile uint32_t *>(base + reg); }
+void wr32(uintptr_t base, uint32_t reg, uint32_t value) {
+    *reinterpret_cast<volatile uint32_t *>(base + reg) = value;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+void cacheClean(const void *p, size_t len) {
+    uint64_t ctr;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    const size_t line = 4u << ((ctr >> 16) & 15);
+    for (uintptr_t a = reinterpret_cast<uintptr_t>(p) & ~(line - 1), end = reinterpret_cast<uintptr_t>(p) + len; a < end; a += line)
+        __asm__ volatile("dc cvac, %0" :: "r"(a) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+void zeroDevice(volatile uint8_t *dst, size_t len) {
+    for (; len && ((uintptr_t)dst & 7); --len) *dst++ = 0;
+    for (; len >= 8; len -= 8, dst += 8) *reinterpret_cast<volatile uint64_t *>(dst) = 0;
+    for (; len; --len) *dst++ = 0;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+void copyToDevice(volatile uint8_t *dst, const void *srcPtr, size_t len) {
+    const uint8_t *src = static_cast<const uint8_t *>(srcPtr);
+    for (; len && ((uintptr_t)dst & 7); --len) *dst++ = *src++;
+    for (; len >= 8; len -= 8, dst += 8, src += 8) {
+        uint64_t word;
+        memcpy(&word, src, sizeof word);
+        *reinterpret_cast<volatile uint64_t *>(dst) = word;
+    }
+    for (; len; --len) *dst++ = *src++;
+}
+uint32_t ioRd(void *ctx, uint32_t reg) { return rd32(reinterpret_cast<uintptr_t>(ctx), reg); }
+void ioWr(void *ctx, uint32_t reg, uint32_t value) { wr32(reinterpret_cast<uintptr_t>(ctx), reg, value); }
+uint32_t smmuRd(void *ctx, unsigned o) { return rd32(reinterpret_cast<uintptr_t>(ctx), o); }
+void smmuWr(void *ctx, unsigned o, uint32_t v) { wr32(reinterpret_cast<uintptr_t>(ctx), o, v); }
+uint64_t nowMs() { uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns / 1000000; }
+void fail(int step) { native_audio_stats[0] = -step; }
+void stage(int step) { native_audio_stats[0] = step; }
+
+struct Audio {
+    Region gccLow, gcc18, gcc1e, gcc23, gccVote, smmu, se;
+    Region txMacro;
+    Region pins[16];
+    unsigned pinCount;
+    Region rcvSwitchPin;
+    Region resetPins[2];
+    GeniI2c bus;
+    QcomCs35l41Controller amps;
+    QcomFuxiAudioRt rt;
+    NativeIOA2SharedState *ioa2;
+    Region low;
+    uint8_t *bufferVa;
+    uint64_t bufferPa;
+    uint64_t dspAddr;
+    ShengAdspChannel *channel;
+    IOLock *lock;
+    IOSimpleLock *ringLock;
+    struct { uint32_t length; uint64_t host; uint8_t data[kMessage]; } ring[kRing];
+    uint32_t ringHead, ringCount, token, handle;
+    volatile uint32_t up;
+    volatile uint32_t wakeSeq;
+    volatile uint32_t sleepRequested, sleepSeq, sleepAcked;
+    volatile uint32_t serving;
+    uint32_t mode;
+    bool running, statusRead, micReady, capturing;
+    bool wantOutput, dmaLatched, fadeInPending, fadeOutPending;
+    uint32_t activeRoute;
+    uint32_t outActiveEpoch;
+    uint32_t inActiveEpoch;
+    uint32_t pacedStreak;
+    uint64_t outAnchorHost, inAnchorHost, lastWriteDoneHost, pacedMinTicks;
+    uint64_t next, done, first, readPos;
+    uint64_t stopAsked;
+    uint32_t inFlight;
+    uint64_t capNext, capDone, capPos;
+    uint32_t capInFlight;
+    FuxiCapStream capStream;
+};
+Audio *gAudioPtr;
+#define gAudio (*gAudioPtr)
+
+void wakeLoop() {
+    if (!gAudioPtr) return;
+    __atomic_fetch_add(&gAudio.wakeSeq, 1u, __ATOMIC_ACQ_REL);
+    thread_wakeup((event_t)&gAudio.ringCount);
+}
+
+void dspState(void *, int up) {
+    __atomic_store_n(&gAudio.up, up ? 1u : 0u, __ATOMIC_RELEASE);
+    wakeLoop();
+}
+void dspReceive(void *, const uint8_t *data, uint32_t length) {
+    const uint64_t rxHost = mach_absolute_time();
+    IOSimpleLockLock(gAudio.ringLock);
+    if (gAudio.ringCount < kRing) {
+        auto &slot = gAudio.ring[(gAudio.ringHead + gAudio.ringCount) % kRing];
+        slot.length = length < kMessage ? length : kMessage;
+        slot.host = rxHost;
+        memcpy(slot.data, data, slot.length);
+        gAudio.ringCount++;
+    }
+    IOSimpleLockUnlock(gAudio.ringLock);
+    thread_wakeup((event_t)&gAudio.ringCount);
+}
+
+bool nextAnswer(ArAnswer &a, uint32_t ms, const uint32_t *seenWake = nullptr, uint64_t *outHost = nullptr) {
+    const uint64_t end = nowMs() + ms;
+    for (;;) {
+        uint8_t data[kMessage];
+        uint32_t length = 0;
+        uint64_t rxHost = 0;
+        IOSimpleLockLock(gAudio.ringLock);
+        if (gAudio.ringCount) {
+            auto &slot = gAudio.ring[gAudio.ringHead];
+            length = slot.length;
+            rxHost = slot.host;
+            memcpy(data, slot.data, length);
+            gAudio.ringHead = (gAudio.ringHead + 1) % kRing;
+            gAudio.ringCount--;
+        }
+        IOSimpleLockUnlock(gAudio.ringLock);
+        if (length) {
+            if (ar_parse(data, length, &a) == ArBad) continue;
+            native_audio_stats[2] = native_audio_stats[2] + 1;
+            native_audio_stats[12] = (int32_t)a.opcode;
+            if (outHost) *outHost = rxHost ? rxHost : mach_absolute_time();
+            return true;
+        }
+        if (seenWake && __atomic_load_n(&gAudio.wakeSeq, __ATOMIC_ACQUIRE) != *seenWake) return false;
+        const uint64_t now = nowMs();
+        if (now >= end) return false;
+        uint64_t deadline;
+        clock_interval_to_deadline((uint32_t)(end - now), kMillisecondScale, &deadline);
+        assert_wait_deadline((event_t)&gAudio.ringCount, THREAD_UNINT, deadline);
+        IOSimpleLockLock(gAudio.ringLock);
+        const bool pending = (gAudio.ringCount != 0u) ||
+            (seenWake && __atomic_load_n(&gAudio.wakeSeq, __ATOMIC_ACQUIRE) != *seenWake);
+        IOSimpleLockUnlock(gAudio.ringLock);
+        if (pending) clear_wait(current_thread(), THREAD_AWAKENED);
+        else (void)thread_block(THREAD_CONTINUE_NULL);
+        if (seenWake && __atomic_load_n(&gAudio.wakeSeq, __ATOMIC_ACQUIRE) != *seenWake) return false;
+    }
+}
+
+bool sendPkt(const uint8_t *packet, uint32_t length) {
+    return length && gAudio.channel && sheng_adsp_send && sheng_adsp_send(gAudio.channel, packet, length) == 0;
+}
+
+void handle(const ArAnswer &a, uint64_t rxHost);
+bool command(uint32_t length, const uint8_t *packet, uint32_t opcode) {
+    if (!sendPkt(packet, length)) return false;
+    ArAnswer a;
+    uint64_t rxHost = 0;
+    const uint64_t end = nowMs() + 2000;
+    while (nowMs() < end) {
+        if (!nextAnswer(a, 2000, nullptr, &rxHost)) break;
+        if (a.opcode == AR_OP_MEM_MAP_DONE && opcode == AR_OP_MEM_MAP) {
+            gAudio.handle = a.handle;
+            native_audio_stats[3] = (int32_t)a.handle;
+            return true;
+        }
+        if (a.opcode == GPR_OP_BASIC_RESULT && a.result_opcode == opcode) {
+            native_audio_stats[1] = (int32_t)a.status;
+            return a.status == 0;
+        }
+        if ((a.opcode == AR_OP_PRM_REQUEST_DONE && opcode == AR_OP_PRM_REQUEST) ||
+            (a.opcode == AR_OP_PRM_RELEASE_DONE && opcode == AR_OP_PRM_RELEASE)) {
+            native_mic_stats[1] = (int32_t)a.status;
+            return a.status == 0;
+        }
+        if (gAudio.serving && (a.opcode == AR_OP_WRITE_DONE || a.opcode == AR_OP_READ_DONE)) {
+            handle(a, rxHost);
+            native_audio_passed = native_audio_passed + 1;
+        }
+    }
+    native_audio_stats[1] = -60;
+    return false;
+}
+
+void recoverBus() {
+    const uintptr_t se = gAudio.se.va;
+    auto waitBit = [se](uint32_t bit) {
+        for (unsigned i = 0; i < 500; ++i) { if (rd32(se, GENI_M_IRQ_STATUS) & bit) return true; IODelay(20); }
+        return false;
+    };
+    wr32(se, GENI_M_CMD_CTRL, GENI_CMD_CTRL_CANCEL);
+    if (!waitBit(GENI_M_CMD_CANCEL)) {
+        wr32(se, GENI_M_CMD_CTRL, GENI_CMD_CTRL_ABORT);
+        (void)waitBit(GENI_M_CMD_ABORT);
+    }
+    wr32(se, GENI_M_IRQ_CLEAR, 0xffffffffu);
+    gAudio.bus.phase = GeniIdle;
+}
+
+int cs35I2cXfer(void *, uint8_t addr, const uint8_t *tx, uint32_t txLen, uint8_t *rx, uint32_t rxLen) {
+    GeniI2c &g = gAudio.bus;
+    g.address = addr;
+    const int started = rxLen ? geni_i2c_start_read_bytes(&g, tx, txLen, rxLen)
+                              : geni_i2c_start_write_bytes(&g, tx, txLen);
+    if (started) return -1;
+    for (int stageLeft = 3; stageLeft > 0; ) {
+        for (unsigned i = 0; i < 1000; ++i) {
+            const int r = geni_i2c_poll(&g);
+            if (r == GeniDone) {
+                if (rx && rxLen) {
+                    for (uint32_t b = 0; b < rxLen && b < 4u; ++b) {
+                        rx[b] = static_cast<uint8_t>((g.rx >> (b * 8u)) & 0xffu);
+                    }
+                }
+                return 0;
+            }
+            if (r == GeniFailed) {
+                native_audio_stats[13] = native_audio_stats[13] + 1;
+                recoverBus();
+                return -1;
+            }
+            IODelay(20);
+        }
+        if (geni_i2c_timeout(&g) != GeniPending) break;
+        --stageLeft;
+    }
+    native_audio_stats[13] = native_audio_stats[13] + 1;
+    recoverBus();
+    return -1;
+}
+
+int cs35GpioSet(void *, uint32_t gpio, bool high) {
+    if (gpio == QCOM_CS35L41_RCV_SWITCH_GPIO && gAudio.rcvSwitchPin.va) {
+        wr32(gAudio.rcvSwitchPin.va, 4, high ? (1u << 1) : 0u);
+        return 0;
+    }
+    if (gpio == QCOM_CS35L41_RST_GPIO_TOP && gAudio.resetPins[0].va) {
+        wr32(gAudio.resetPins[0].va, 4, high ? (1u << 1) : 0u);
+        return 0;
+    }
+    if (gpio == QCOM_CS35L41_RST_GPIO_BOTTOM && gAudio.resetPins[1].va) {
+        wr32(gAudio.resetPins[1].va, 4, high ? (1u << 1) : 0u);
+        return 0;
+    }
+    return -1;
+}
+
+void cs35DelayMs(void *, uint32_t ms) { IOSleep(ms); }
+
+int rtGprSend(void *, const uint8_t *pkt, uint32_t len) {
+    return sendPkt(pkt, len) ? 0 : -1;
+}
+
+void rtWakeLoop(void *) {
+    wakeLoop();
+}
+
+void stopInput();
+bool graphs(uint32_t opcode);
+bool micBringUp();
+
+int rtPcmQuiesce(void *, bool stopPlay, bool stopCap) {
+    if (stopPlay && gAudio.running) {
+        gAudio.running = false;
+        gAudio.stopAsked = 0;
+        graphs(AR_OP_GRAPH_STOP);
+        if (gAudio.ioa2) __atomic_store_n(&gAudio.ioa2->active_route, NATIVE_IOA2_ROUTE_NONE, __ATOMIC_RELEASE);
+        native_audio_stats[14] = native_audio_stats[14] + (1 << 16);
+    }
+    if (stopCap && gAudio.capturing) stopInput();
+    return 0;
+}
+
+int wcdMicSetPath(void *, bool enabled, uint32_t /*channelMask*/) {
+    if (enabled && !gAudio.micReady) {
+        if (!micBringUp()) return -1;
+    }
+    if (!gAudio.micReady || !gAudio.txMacro.va) return enabled ? -1 : 0;
+    const uint32_t cur = rd32(gAudio.txMacro.va, 0x400);
+    wr32(gAudio.txMacro.va, 0x400, enabled ? (cur & ~0x10u) : (cur | 0x10u));
+    __atomic_store_n(&sheng_audio_mic_active, enabled ? 1u : 0u, __ATOMIC_RELEASE);
+    return 0;
+}
+
+bool setupBuffer() {
+    uint64_t pa = kLowBuffer;
+    PE_parse_boot_argn("audio-pa", &pa, sizeof pa);
+    if ((pa & 0xfff) || pa + kBufferBytes > 0x100000000ULL) return false;
+    uint64_t addonBytes = 0, addonPa = 0;
+    const uint8_t *addon = nullptr;
+    if (&native_ram_block_gpu_addon && native_ram_block_gpu_addon(&addon, &addonBytes) && addon)
+        addonPa = kvtophys(reinterpret_cast<uint64_t>(addon));
+    if ((pa < gPhysBase + gPhysSize && gPhysBase < pa + kBufferBytes) ||
+        (addonPa && pa < addonPa + addonBytes && addonPa < pa + kBufferBytes))
+        return false;
+    if (!mapRegion(pa, kBufferBytes, gAudio.low, kIOMapWriteCombineCache)) return false;
+    gAudio.bufferPa = pa;
+    gAudio.dspAddr = pa | (1ULL << 32);
+    gAudio.bufferVa = reinterpret_cast<uint8_t *>(gAudio.low.va);
+    native_audio_pa = pa;
+    zeroDevice(gAudio.bufferVa, kBufferBytes);
+    return true;
+}
+
+bool setupSmmu() {
+    if (!mapRegion(kSmmu, TB_APPS_SMMU_SIZE, gAudio.smmu)) return false;
+    AppsSmmuLock smmuLock;
+    struct smmu_io io = {reinterpret_cast<void *>(gAudio.smmu.va), smmuRd, smmuWr};
+    int32_t result = 0;
+    for (unsigned i = 0; i < sizeof kStreams / sizeof *kStreams; ++i) {
+        struct smmu_plan plan = smmu_plan_bypass(&io, kStreams[i], gAudio.bufferPa, kBufferBytes);
+        const char *e = plan.error ? plan.error : smmu_configure_bypass(&io, &plan, kStreams[i]);
+        if (!e) result |= 1 << i;
+    }
+    native_audio_stats[9] = result;
+    return (result & 1) != 0;
+}
+
+bool setupPins() {
+    auto pin = [](unsigned gpio) -> uintptr_t {
+        if (gAudio.pinCount >= 16 || !mapRegion(kTlmm + tb_tlmm_ctl(gpio), 0x1000, gAudio.pins[gAudio.pinCount])) return 0;
+        return gAudio.pins[gAudio.pinCount++].va;
+    };
+    for (unsigned g : kI2sPins) { uintptr_t p = pin(g); if (!p) return false; wr32(p, 0, (1u << 2) | (3u << 6)); }
+    for (unsigned g : kI2cPins) { uintptr_t p = pin(g); if (!p) return false; wr32(p, 0, (2u << 2) | 3u); }
+    for (unsigned i = 0; i < 2; ++i) {
+        if (!mapRegion(kTlmm + tb_tlmm_ctl(kResetPins[i]), 0x1000, gAudio.resetPins[i])) return false;
+        wr32(gAudio.resetPins[i].va, 4, 0);
+        wr32(gAudio.resetPins[i].va, 0, (1u << 12) | (1u << 9)); // eGPIO enable + output
+    }
+    if (mapRegion(kTlmm + tb_tlmm_ctl(QCOM_CS35L41_RCV_SWITCH_GPIO), 0x1000, gAudio.rcvSwitchPin)) {
+        wr32(gAudio.rcvSwitchPin.va, 4, 0);        // default speaker mode (LOW)
+        wr32(gAudio.rcvSwitchPin.va, 0, 1u << 9);  // GPIO output
+    }
+    IOSleep(2);
+    for (unsigned i = 0; i < 2; ++i) wr32(gAudio.resetPins[i].va, 4, 1u << 1);
+    IOSleep(3);
+    return true;
+}
+
+bool setupClocks() {
+    if (!mapRegion(kGcc, 0x1000, gAudio.gccLow) || !mapRegion(kGcc + 0x18000, 0x1000, gAudio.gcc18) ||
+        !mapRegion(kGcc + 0x1e000, 0x1000, gAudio.gcc1e) || !mapRegion(kGcc + 0x23000, 0x1000, gAudio.gcc23) ||
+        !mapRegion(kGcc + 0x52000, 0x1000, gAudio.gccVote)) return false;
+    auto upd = [](uintptr_t base, uint32_t off, uint32_t bits) -> bool {
+        if (&sm8550_gcc_update32) return sm8550_gcc_update32(reinterpret_cast<volatile uint32_t *>(base + off), 0, bits);
+        wr32(base, off, rd32(base, off) | bits);
+        return true;
+    };
+    if (!upd(gAudio.gccVote.va, TB_GCC_GPLL0_ENABLE & 0xfff, 1u)) return false;
+    for (unsigned i = 0; i < 10000 && !(rd32(gAudio.gccLow.va, TB_GCC_GPLL0_MODE) & (1u << 31)); ++i) IODelay(10);
+    if (!upd(gAudio.gccVote.va, kVote1 & 0xfff, kVote1Bits)) return false;
+    if (!upd(gAudio.gccVote.va, kVote2 & 0xfff, kVote2Bits)) return false;
+    auto halt = [](uint32_t reg) -> uint32_t {
+        const uintptr_t page = (reg >> 12) == 0x18 ? gAudio.gcc18.va : (reg >> 12) == 0x1e ? gAudio.gcc1e.va : gAudio.gcc23.va;
+        return rd32(page, reg & 0xfff);
+    };
+    bool ok = false;
+    for (unsigned i = 0; i < 2000 && !ok; ++i) {
+        ok = true;
+        for (uint32_t reg : kHalts) { const uint32_t v = halt(reg); if ((v & TB_CBCR_CLK_OFF) && !(v & 2u)) ok = false; }
+        if (!ok) IODelay(10);
+    }
+    return ok;
+}
+
+bool setupBus() {
+    if (!mapRegion(kSeQup2Se0, TB_SE_SIZE, gAudio.se)) return false;
+    const uintptr_t se = gAudio.se.va;
+    const uintptr_t rcg = gAudio.gcc1e.va + (kRcgQup2Se0 & 0xfff);
+    unsigned level = 0xff;
+    for (unsigned l = 0; l < TB_DFS_LEVELS && level == 0xff; ++l) {
+        const uint64_t hz = tb_dfs_level_hz(rd32(rcg, TB_RCG_PERF_CFG(l)), rd32(rcg, TB_RCG_PERF_M(l)), rd32(rcg, TB_RCG_PERF_N(l)));
+        if (hz == 19200000ULL) level = l;
+    }
+    const uint32_t proto = (rd32(se, GENI_FW_REVISION) >> 8) & 0xff;
+    native_audio_stats[11] = (int32_t)(proto << 24 | (rd32(se, GENI_CLK_CFG) & 0xffffff));
+    if (proto != GENI_PROTO_I2C) return false;
+    if (!(rd32(se, GENI_CLK_CFG) & 1u) || !rd32(se, GENI_SCL_COUNTERS)) {
+        if (level == 0xff) return false;
+        wr32(se, 0x28, rd32(se, 0x28) | 0x7fu);
+        wr32(se, 0xe30, rd32(se, 0xe30) | 0xfu);
+        wr32(se, 0x24, 0x7fu);
+        wr32(se, 0x20, 1u);
+        wr32(se, 0xe18, 0);
+        wr32(se, 0x7c, level);
+        wr32(se, GENI_CLK_CFG, kClkCfg);
+        wr32(se, GENI_SCL_COUNTERS, kSclCounters);
+    }
+    const GeniIo io = {ioRd, ioWr, reinterpret_cast<void *>(se)};
+    uint32_t config = 0;
+    if (geni_i2c_prepare(&gAudio.bus, &io, 0x40, &config)) return false;
+    native_audio_stats[11] = (int32_t)config;
+    return true;
+}
+
+bool setupAmps() {
+    IOSleep(10);
+    const QcomCs35l41BusOps busOps = {cs35I2cXfer, cs35GpioSet, cs35DelayMs};
+    const int rc = qcom_cs35l41_init(&gAudio.amps, &busOps, nullptr);
+    int32_t found = 0;
+    for (unsigned a = 0; a < QCOM_CS35L41_AMP_COUNT; ++a) {
+        native_audio_amps[a][0] = gAudio.amps.devid[a];
+        native_audio_amps[a][1] = gAudio.amps.revid[a];
+        if (gAudio.amps.devid[a] == CS35L41_CHIP_ID) found |= 1 << a;
+    }
+    native_audio_stats[6] = found;
+    return rc == 0 || found != 0;
+}
+
+void readAmpStatus() {
+    int32_t locked = 0, errors = 0;
+    for (unsigned a = 0; a < QCOM_CS35L41_AMP_COUNT; ++a) {
+        if (!(native_audio_stats[6] & (1 << a))) continue;
+        uint32_t irq1 = 0, irq3 = 0;
+        if (qcom_cs35l41_read_status(&gAudio.amps, a, &irq1, &irq3) == 0) {
+            native_audio_amps[a][2] = irq1;
+            native_audio_amps[a][3] = irq3;
+            if (irq3 & CS35L41_IRQ3_PLL_LOCK) locked |= 1 << a;
+            if (irq1 & CS35L41_IRQ1_ERROR_MASK) errors |= 1 << a;
+        }
+    }
+    native_audio_stats[7] = locked;
+    native_audio_stats[8] = errors;
+}
+
+bool waitUp(uint32_t ms) {
+    const uint64_t end = nowMs() + ms;
+    while (!__atomic_load_n(&gAudio.up, __ATOMIC_ACQUIRE)) {
+        if (nowMs() >= end) return false;
+        IOSleep(10);
+    }
+    return true;
+}
+
+bool dspReady() {
+    uint8_t b[GPR_MAX_PACKET];
+    for (unsigned query = 0; query < 100; ++query) {
+        const GprPacket q = {.dst_domain = GPR_DOMAIN_ADSP, .src_domain = GPR_DOMAIN_APPS, .src_port = kPort,
+                             .dst_port = GPR_PORT_APM, .token = ++gAudio.token, .opcode = GPR_OP_APM_GET_SPF_STATE};
+        if (sendPkt(b, gpr_encode(b, sizeof b, &q, nullptr, 0))) {
+            const uint64_t end = nowMs() + 1000;
+            ArAnswer a;
+            while (nowMs() < end && nextAnswer(a, 1000)) {
+                if (a.opcode == GPR_OP_APM_SPF_STATE) { native_audio_stats[1] = (int32_t)a.status; if (a.status == 1) return true; break; }
+                if (a.opcode == GPR_OP_BASIC_RESULT && a.result_opcode == GPR_OP_APM_GET_SPF_STATE) { native_audio_stats[1] = (int32_t)a.status; break; }
+            }
+        }
+        IOSleep(100);
+    }
+    fail(51);
+    return false;
+}
+
+bool openGraphs() {
+    uint8_t b[GPR_MAX_PACKET];
+    const ArFormat f = {kRate, 16, kChannels};
+    if (!command(ar_open_speaker_device(b, sizeof b, kPort, ++gAudio.token), b, AR_OP_GRAPH_OPEN)) { fail(54); return false; }
+    if (!command(ar_config_speaker_device(b, sizeof b, kPort, ++gAudio.token, &f), b, AR_OP_SET_CFG)) { fail(55); return false; }
+    if (!command(ar_open_playback_stream(b, sizeof b, kPort, ++gAudio.token), b, AR_OP_GRAPH_OPEN)) { fail(56); return false; }
+    if (!command(ar_config_playback_stream(b, sizeof b, kPort, ++gAudio.token, &f), b, AR_OP_SET_CFG)) { fail(57); return false; }
+    if (!command(ar_config_playback_shmem(b, sizeof b, kPort, ++gAudio.token, &f), b, AR_OP_SET_CFG)) { fail(58); return false; }
+    if (!command(ar_map(b, sizeof b, kPort, ++gAudio.token, gAudio.dspAddr, kBufferBytes), b, AR_OP_MEM_MAP)) { fail(53); return false; }
+    return true;
+}
+
+bool graphs(uint32_t opcode) {
+    uint8_t b[GPR_MAX_PACKET];
+    const uint32_t first = opcode == AR_OP_GRAPH_STOP ? AR_SG_PLAY : AR_SG_SPEAKER;
+    const uint32_t second = first == AR_SG_PLAY ? AR_SG_SPEAKER : AR_SG_PLAY;
+    const bool a = command(ar_graph_command(b, sizeof b, kPort, ++gAudio.token, opcode, first), b, opcode);
+    const bool c = command(ar_graph_command(b, sizeof b, kPort, ++gAudio.token, opcode, second), b, opcode);
+    return a && c;
+}
+
+uint64_t framesSinceAnchor(uint64_t anchor, uint64_t now) {
+    if (now <= anchor) return 0;
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(now - anchor, &ns);
+    return (ns / 1000000ULL) * (kRate / 1000ULL) + ((ns % 1000000ULL) * (kRate / 1000ULL)) / 1000000ULL;
+}
+
+void resetOutputSync(bool alreadyRunning) {
+    gAudio.outActiveEpoch = gAudio.ioa2 ? __atomic_load_n(&gAudio.ioa2->output_epoch, __ATOMIC_ACQUIRE) : 0u;
+    const uint64_t anchor = gAudio.ioa2
+        ? ((gAudio.activeRoute == NATIVE_IOA2_ROUTE_RECEIVER)
+           ? __atomic_load_n(&gAudio.ioa2->receiver_anchor_host, __ATOMIC_ACQUIRE)
+           : __atomic_load_n(&gAudio.ioa2->speaker_anchor_host, __ATOMIC_ACQUIRE))
+        : 0ULL;
+    gAudio.outAnchorHost = anchor ? anchor : mach_absolute_time();
+    gAudio.readPos = 0;
+    gAudio.lastWriteDoneHost = 0;
+    gAudio.pacedStreak = alreadyRunning ? 2u : 0u;
+    gAudio.dmaLatched = false;
+    gAudio.fadeInPending = true;
+    gAudio.fadeOutPending = false;
+}
+
+bool submit(uint64_t n, bool silence, bool fadeIn, bool fadeOut) {
+    uint8_t b[GPR_MAX_PACKET];
+    const uint32_t slot = (uint32_t)(n % kSlots);
+    volatile uint8_t *dst = gAudio.bufferVa + slot * kPeriodBytes;
+    int16_t period[kPeriodFrames * kChannels];
+    memset(period, 0, sizeof period);
+
+    const bool voiceIdle = qcom_fuxi_audio_get_voice_phase(&gAudio.rt) == VOICE_PHASE_IDLE;
+    if (!silence || !voiceIdle) {
+        const uint32_t route = gAudio.activeRoute;
+        const int16_t *ring = gAudio.ioa2
+                              ? ((route == NATIVE_IOA2_ROUTE_RECEIVER) ? gAudio.ioa2->receiver_ring : gAudio.ioa2->speaker_ring)
+                              : nullptr;
+        const uint32_t ringCh = (route == NATIVE_IOA2_ROUTE_RECEIVER) ? 1u : kChannels;
+        const uint32_t vol = gAudio.ioa2
+                             ? ((route == NATIVE_IOA2_ROUTE_RECEIVER)
+                                ? __atomic_load_n(&gAudio.ioa2->receiver_volume, __ATOMIC_RELAXED)
+                                : __atomic_load_n(&gAudio.ioa2->speaker_volume, __ATOMIC_RELAXED))
+                             : 0u;
+        const uint32_t volQ15 = gAudio.ioa2 ? native_ioa2_volume_q15(vol) : 0u;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        qcom_fuxi_audio_render_period(&gAudio.rt, ring, ringCh, NATIVE_IOA2_RING_FRAMES,
+                                      gAudio.readPos, volQ15, period, kPeriodFrames);
+        if (!silence && voiceIdle) {
+            if (fadeIn) {
+                for (uint32_t i = 0; i < kPeriodFrames; ++i) {
+                    const int32_t num = static_cast<int32_t>(i);
+                    period[2u * i] = static_cast<int16_t>((static_cast<int32_t>(period[2u * i]) * num) / static_cast<int32_t>(kPeriodFrames));
+                    period[2u * i + 1u] = static_cast<int16_t>((static_cast<int32_t>(period[2u * i + 1u]) * num) / static_cast<int32_t>(kPeriodFrames));
+                }
+            } else if (fadeOut) {
+                for (uint32_t i = 0; i < kPeriodFrames; ++i) {
+                    const int32_t rem = static_cast<int32_t>(kPeriodFrames - 1u - i);
+                    period[2u * i] = static_cast<int16_t>((static_cast<int32_t>(period[2u * i]) * rem) / static_cast<int32_t>(kPeriodFrames));
+                    period[2u * i + 1u] = static_cast<int16_t>((static_cast<int32_t>(period[2u * i + 1u]) * rem) / static_cast<int32_t>(kPeriodFrames));
+                }
+            }
+            if (ring) {
+                const uint32_t startIdx = (uint32_t)(gAudio.readPos % NATIVE_IOA2_RING_FRAMES);
+                const uint32_t head = (NATIVE_IOA2_RING_FRAMES - startIdx < kPeriodFrames)
+                                      ? (NATIVE_IOA2_RING_FRAMES - startIdx) : kPeriodFrames;
+                memset(const_cast<int16_t *>(ring) + startIdx * ringCh, 0, head * ringCh * sizeof(int16_t));
+                if (head < kPeriodFrames)
+                    memset(const_cast<int16_t *>(ring), 0, (kPeriodFrames - head) * ringCh * sizeof(int16_t));
+            }
+            if (gAudio.ioa2) gAudio.readPos += kPeriodFrames;
+        }
+    }
+
+    copyToDevice(dst, period, kPeriodBytes);
+    cacheClean(const_cast<const uint8_t *>(gAudio.bufferVa + slot * kPeriodBytes), kPeriodBytes);
+    if (!sendPkt(b, ar_write(b, sizeof b, kPort, (uint32_t)n, gAudio.dspAddr + slot * kPeriodBytes, gAudio.handle, kPeriodBytes)))
+        return false;
+    native_audio_stats[4] = native_audio_stats[4] + 1;
+    gAudio.inFlight++;
+    return true;
+}
+
+void pumpOutput(bool wantAudio) {
+    if (!gAudio.running) return;
+    if (wantAudio && gAudio.ioa2 &&
+        __atomic_load_n(&gAudio.ioa2->output_epoch, __ATOMIC_ACQUIRE) != gAudio.outActiveEpoch) {
+        resetOutputSync(true);
+    }
+    while (gAudio.running && gAudio.inFlight < kInFlight) {
+        if (!wantAudio) {
+            if (gAudio.fadeOutPending && gAudio.dmaLatched) {
+                if (!submit(gAudio.next, false, false, true)) break;
+                gAudio.fadeOutPending = false;
+                gAudio.dmaLatched = false;
+            } else {
+                if (!submit(gAudio.next, true, false, false)) break;
+            }
+            gAudio.next++;
+            continue;
+        }
+        const uint64_t submitHost = (gAudio.inFlight + 1u == kInFlight && gAudio.lastWriteDoneHost)
+            ? gAudio.lastWriteDoneHost : mach_absolute_time();
+        const uint64_t elapsed = framesSinceAnchor(gAudio.outAnchorHost, submitHost);
+        if (!gAudio.dmaLatched) {
+            if (elapsed < kReadLagFrames || (gAudio.pacedStreak < 2u && elapsed < 19200u)) {
+                if (!submit(gAudio.next, true, false, false)) break;
+                gAudio.next++;
+                continue;
+            }
+            // Latch from frame 0 for fresh streams so short UI clicks/swipes keep their attack.
+            gAudio.readPos = (elapsed <= kReadLagFrames + 960u) ? 0ULL : (elapsed - kReadLagFrames);
+            gAudio.dmaLatched = true;
+            gAudio.fadeInPending = true;
+        } else if (elapsed > kReadLagFrames) {
+            // Bounded drift resync: recover cleanly after any transient >40 ms DSP/CPU stall.
+            const uint64_t targetPos = elapsed - kReadLagFrames;
+            const uint64_t drift = (targetPos >= gAudio.readPos)
+                ? (targetPos - gAudio.readPos) : (gAudio.readPos - targetPos);
+            if (drift > 1920ULL) {
+                gAudio.readPos = targetPos;
+                gAudio.fadeInPending = true;
+            }
+        }
+        if (!submit(gAudio.next, false, gAudio.fadeInPending, false)) break;
+        gAudio.fadeInPending = false;
+        gAudio.fadeOutPending = true;
+        gAudio.next++;
+        native_ioa2_on_output_dma(gAudio.activeRoute, gAudio.readPos + (kReadLagFrames - kPeriodFrames), submitHost);
+    }
+}
+
+void startOutput(uint32_t route) {
+    if (gAudio.running) {
+        if (route != gAudio.activeRoute) {
+            gAudio.activeRoute = route;
+            (void)qcom_cs35l41_set_route(&gAudio.amps,
+                route == NATIVE_IOA2_ROUTE_RECEIVER ? QCOM_CS35L41_ROUTE_EARPIECE_HANDSET : QCOM_CS35L41_ROUTE_SPEAKER_STEREO);
+            if (gAudio.ioa2) __atomic_store_n(&gAudio.ioa2->active_route, route, __ATOMIC_RELEASE);
+            resetOutputSync(true);
+        }
+        pumpOutput(true);
+        return;
+    }
+    gAudio.activeRoute = route;
+    (void)qcom_cs35l41_set_route(&gAudio.amps,
+        route == NATIVE_IOA2_ROUTE_RECEIVER ? QCOM_CS35L41_ROUTE_EARPIECE_HANDSET : QCOM_CS35L41_ROUTE_SPEAKER_STEREO);
+    if (!graphs(AR_OP_GRAPH_PREPARE) || !graphs(AR_OP_GRAPH_START)) {
+        (void)qcom_cs35l41_set_route(&gAudio.amps, QCOM_CS35L41_ROUTE_OFF);
+        return;
+    }
+    gAudio.next = gAudio.done = gAudio.first = 0;
+    gAudio.inFlight = 0;
+    gAudio.statusRead = false;
+    gAudio.running = true;
+    resetOutputSync(false);
+    if (gAudio.ioa2) __atomic_store_n(&gAudio.ioa2->active_route, route, __ATOMIC_RELEASE);
+    pumpOutput(true);
+    native_audio_stats[14] = native_audio_stats[14] + 1;
+}
+
+void stopOutput() {
+    if (!gAudio.running) return;
+    gAudio.running = false;
+    graphs(AR_OP_GRAPH_STOP);
+    (void)qcom_cs35l41_set_route(&gAudio.amps, QCOM_CS35L41_ROUTE_OFF);
+    if (gAudio.ioa2) __atomic_store_n(&gAudio.ioa2->active_route, NATIVE_IOA2_ROUTE_NONE, __ATOMIC_RELEASE);
+    native_audio_stats[14] = native_audio_stats[14] + (1 << 16);
+}
+
+uint32_t nextToken() {
+    if (++gAudio.token == 0u) gAudio.token = 1u;
+    return gAudio.token;
+}
+
+void resetInputSync() {
+    gAudio.inActiveEpoch = gAudio.ioa2 ? __atomic_load_n(&gAudio.ioa2->input_epoch, __ATOMIC_ACQUIRE) : 0u;
+    const uint64_t anchor = gAudio.ioa2 ? __atomic_load_n(&gAudio.ioa2->mic_anchor_host, __ATOMIC_ACQUIRE) : 0ULL;
+    const uint64_t now = mach_absolute_time();
+    gAudio.inAnchorHost = anchor ? anchor : now;
+    if (gAudio.ioa2 && gAudio.ioa2->mic_ring) {
+        memset(gAudio.ioa2->mic_ring, 0, NATIVE_IOA2_RING_FRAMES * sizeof(int16_t));
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+    }
+    gAudio.capPos = framesSinceAnchor(gAudio.inAnchorHost, now);
+}
+
+bool askCapture(uint64_t n) {
+    (void)n;
+    uint8_t b[GPR_MAX_PACKET];
+    const uint32_t tok = nextToken();
+    uint32_t slot = 0;
+    if (!fuxi_cap_reserve(&gAudio.capStream, tok, &slot)) return false;
+    if (!sendPkt(b, ar_read(b, sizeof b, kPort, tok, gAudio.dspAddr + kCapOffset + slot * kCapBytes, gAudio.handle, kCapBytes))) {
+        fuxi_cap_cancel(&gAudio.capStream, slot);
+        gAudio.capInFlight = gAudio.capStream.pending;
+        return false;
+    }
+    gAudio.capInFlight = gAudio.capStream.pending;
+    return true;
+}
+
+void startInput() {
+    if (gAudio.capturing || !gAudio.micReady) return;
+    fuxi_cap_retire(&gAudio.capStream);
+    gAudio.capInFlight = 0;
+    uint8_t b[GPR_MAX_PACKET];
+    for (uint32_t sg : kMicUp) command(ar_graph_command(b, sizeof b, kPort, nextToken(), AR_OP_GRAPH_PREPARE, sg), b, AR_OP_GRAPH_PREPARE);
+    for (uint32_t sg : kMicUp)
+        if (!command(ar_graph_command(b, sizeof b, kPort, nextToken(), AR_OP_GRAPH_START, sg), b, AR_OP_GRAPH_START)) return;
+    if (!fuxi_cap_begin(&gAudio.capStream, gAudio.dspAddr + kCapOffset, kCapBytes, kCapSlots, gAudio.handle, AR_IID_CAP_SHMEM))
+        return;
+    gAudio.capNext = gAudio.capDone = 0;
+    gAudio.capInFlight = 0;
+    resetInputSync();
+    gAudio.capturing = true;
+    __atomic_store_n(&sheng_audio_mic_active, 1u, __ATOMIC_RELEASE);
+    while (gAudio.capInFlight < kInFlight && askCapture(gAudio.capNext)) gAudio.capNext++;
+    native_audio_stats[14] = native_audio_stats[14] + (1 << 8);
+}
+
+void stopInput() {
+    if (!gAudio.capturing) return;
+    gAudio.capturing = false;
+    fuxi_cap_retire(&gAudio.capStream);
+    gAudio.capInFlight = 0;
+    if (!gAudio.rt.mic_hw_enabled) __atomic_store_n(&sheng_audio_mic_active, 0u, __ATOMIC_RELEASE);
+    uint8_t b[GPR_MAX_PACKET];
+    for (uint32_t sg : kMicDown) command(ar_graph_command(b, sizeof b, kPort, nextToken(), AR_OP_GRAPH_STOP, sg), b, AR_OP_GRAPH_STOP);
+    native_audio_stats[14] = native_audio_stats[14] + (1 << 24);
+}
+
+void captured(const ArAnswer &a, uint64_t rxHost) {
+    uint32_t slot = 0;
+    const int res = fuxi_cap_complete(&gAudio.capStream, &a, &slot);
+    native_mic_capture[6] = (int32_t)gAudio.capStream.rejected;
+    if (res == 0) return;
+    gAudio.capInFlight = gAudio.capStream.pending;
+    if (res < 0) {
+        native_audio_stats[1] = (int32_t)a.status;
+        if (gAudio.capturing) while (gAudio.capInFlight < kInFlight && askCapture(gAudio.capNext)) gAudio.capNext++;
+        return;
+    }
+    const uint32_t offset = a.offset;
+    const uint32_t bytes = a.data_bytes;
+    const volatile int16_t *src = reinterpret_cast<const volatile int16_t *>(gAudio.bufferVa + kCapOffset + slot * kCapBytes + offset);
+    const uint32_t count = bytes / 2u;
+    const uint32_t take = count < kPeriodFrames ? count : kPeriodFrames;
+    int16_t samples[kPeriodFrames];
+    for (uint32_t i = 0; i < take; ++i) samples[i] = src[i];
+    native_mic_capture[4] = (int32_t)bytes;
+    native_mic_capture[5] = fuxi_cap_peak_i16(samples, take);
+    if (gAudio.ioa2 && gAudio.ioa2->mic_ring && take) {
+        if (__atomic_load_n(&gAudio.ioa2->input_epoch, __ATOMIC_ACQUIRE) != gAudio.inActiveEpoch) {
+            resetInputSync();
+        }
+        const uint64_t elapsed = framesSinceAnchor(gAudio.inAnchorHost, rxHost);
+        int didResync = 0;
+        const uint64_t t = fuxi_cap_resync(gAudio.ioa2->mic_ring, NATIVE_IOA2_RING_FRAMES,
+                                           gAudio.capPos, elapsed, take, FUXI_CAP_DRIFT_MAX_FRAMES, &didResync);
+        (void)didResync;
+        for (uint32_t i = 0; i < take; ++i)
+            gAudio.ioa2->mic_ring[(t + i) % NATIVE_IOA2_RING_FRAMES] = samples[i];
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        gAudio.capPos = t + take;
+        native_ioa2_on_input_dma(gAudio.capPos, rxHost);
+    }
+    gAudio.capDone++;
+    native_mic_capture[3] = native_mic_capture[3] + 1;
+    if (gAudio.capturing) while (gAudio.capInFlight < kInFlight && askCapture(gAudio.capNext)) gAudio.capNext++;
+}
+
+void handle(const ArAnswer &a, uint64_t rxHost) {
+    if (a.opcode == AR_OP_WRITE_DONE) {
+        native_audio_stats[5] = native_audio_stats[5] + 1;
+        if (a.status) native_audio_stats[1] = (int32_t)a.status;
+        if (gAudio.inFlight) gAudio.inFlight--;
+        gAudio.done++;
+        if (gAudio.lastWriteDoneHost != 0 && rxHost >= gAudio.lastWriteDoneHost &&
+            (rxHost - gAudio.lastWriteDoneHost) >= gAudio.pacedMinTicks) {
+            if (gAudio.pacedStreak < 8u) gAudio.pacedStreak++;
+        } else if (gAudio.lastWriteDoneHost != 0) {
+            gAudio.pacedStreak = 0;
+        }
+        gAudio.lastWriteDoneHost = rxHost;
+        if (gAudio.running) {
+            pumpOutput(gAudio.wantOutput);
+        }
+    } else if (a.opcode == AR_OP_READ_DONE) {
+        captured(a, rxHost);
+    } else if (a.opcode == GPR_OP_BASIC_RESULT && a.status) {
+        native_audio_stats[1] = (int32_t)a.status;
+    }
+}
+
+void onEndpointActive(void *, uint32_t epMask, bool running) {
+    (void)qcom_fuxi_audio_post_endpoint_active(&gAudio.rt, epMask, running);
+}
+
+// ---- WCD9385 TX SoundWire Microphone Bring-up ----
+struct Swr { Region r; uint8_t id; };
+Swr gSwr;
+void micStage(int s) { native_mic_stats[0] = s; }
+void micFail(int s) { native_mic_stats[0] = -s; }
+void capStage(int s) { native_mic_capture[0] = s; }
+uint32_t swrPack(uint8_t data, uint8_t dev, uint8_t id, uint16_t reg) {
+    return reg | ((uint32_t)id << 16) | ((uint32_t)dev << 20) | ((uint32_t)data << 24);
+}
+uint8_t nextSwrId() { gSwr.id = gSwr.id < 14 ? gSwr.id + 1 : 0; return gSwr.id; }
+bool swrWrite(uint8_t dev, uint16_t reg, uint8_t value) {
+    for (unsigned i = 0; i < 100 && ((rd32(gSwr.r.va, 0x5050) >> 8) & 0x1f) >= 8; ++i) IODelay(50);
+    wr32(gSwr.r.va, 0x5020, swrPack(value, dev, nextSwrId(), reg));
+    return true;
+}
+bool swrRead(uint8_t dev, uint16_t reg, uint8_t *value) {
+    const uint8_t id = nextSwrId();
+    wr32(gSwr.r.va, 0x5024, swrPack(1, dev, id, reg));
+    for (unsigned i = 0; i < 200; ++i) {
+        if ((rd32(gSwr.r.va, 0x5050) >> 16) & 0x1f) {
+            const uint32_t v = rd32(gSwr.r.va, 0x5040);
+            if (((v >> 8) & 0xf) == id) { *value = (uint8_t)v; return true; }
+            wr32(gSwr.r.va, 0x308, 1);
+            break;
+        }
+        IODelay(50);
+    }
+    native_mic_stats[14] = native_mic_stats[14] + 1;
+    return false;
+}
+bool swrUpdate(uint8_t dev, uint16_t reg, uint8_t mask, uint8_t value) {
+    uint8_t v = 0;
+    if (!swrRead(dev, reg, &v)) return false;
+    return swrWrite(dev, reg, (uint8_t)((v & ~mask) | (value & mask)));
+}
+
+bool micRail() {
+    constexpr size_t kDbSize = 0x20000;
+    struct CmdDbCopy { uint8_t *bytes = static_cast<uint8_t *>(IOMallocData(kDbSize)); ~CmdDbCopy() { if (bytes) IOFreeData(bytes, kDbSize); } } copy;
+    uint8_t *const db = copy.bytes;
+    if (!db) return false;
+    Region dbw, rsc;
+    if (!mapRegion(0x81c60000ULL, kDbSize, dbw)) return false;
+    for (size_t i = 0; i < kDbSize; i += 4) { const uint32_t w = rd32(dbw.va, (uint32_t)i); memcpy(db + i, &w, 4); }
+    QcomRpmhResource res;
+    if (qcom_cmd_db_find(db, kDbSize, "ldob15", &res)) return false;
+    native_mic_stats[2] = 1;
+    if (!mapRegion(0x17a20000ULL, 0x10000, rsc)) return false;
+    const QcomRscLayout layout = qcom_rsc_layout(rd32(rsc.va, 0));
+    AppsSmmuLock tcsOwner;
+    auto sendRpmh = [&](uint32_t address, uint32_t value) {
+        QcomRpmhWrite writes[16];
+        const unsigned n = qcom_rpmh_active_request(&layout, 2, &address, &value, 1, writes, 16);
+        for (unsigned i = 0; i < n; ++i) wr32(rsc.va, 0xd00 + writes[i].offset, writes[i].value);
+        IOSleep(2);
+        const unsigned m = qcom_rpmh_finish(&layout, 2, writes, 16);
+        for (unsigned i = 0; i < m; ++i) wr32(rsc.va, 0xd00 + writes[i].offset, writes[i].value);
+    };
+    sendRpmh(res.address + 8, 7);
+    sendRpmh(res.address, 1800);
+    sendRpmh(res.address + 4, 1);
+    native_mic_stats[2] = 3;
+    QcomRpmhResource bob;
+    if (!qcom_cmd_db_find(db, kDbSize, "bobb1", &bob)) {
+        sendRpmh(bob.address + 8, 6);
+        sendRpmh(bob.address, 3300);
+        sendRpmh(bob.address + 4, 1);
+        native_mic_stats[2] = 7;
+    }
+    return true;
+}
+
+bool micPrm() {
+    uint8_t b[GPR_MAX_PACKET];
+    uint32_t statuses = 0;
+    auto run = [&](uint32_t n) {
+        native_mic_stats[1] = -1;
+        const bool done = command(n, b, AR_OP_PRM_REQUEST);
+        return done ? 0u : native_mic_stats[1] == -1 ? 0xffu : ((uint32_t)native_mic_stats[1] & 0xffu ? (uint32_t)native_mic_stats[1] & 0xffu : 0xfeu);
+    };
+    statuses |= run(ar_prm_vote(b, sizeof b, AR_PRM_IID, ++gAudio.token, AR_HW_MACRO, 1));
+    statuses |= run(ar_prm_vote(b, sizeof b, AR_PRM_IID, ++gAudio.token, AR_HW_DCODEC, 1)) << 8;
+    static const struct { uint32_t hz, attribute; } clocks[] = {{19200000, 1}, {9600000, 1}, {19200000, 0}};
+    uint32_t taken = 0, clock = 0;
+    for (unsigned i = 0; i < 3 && !taken; ++i) {
+        clock = run(ar_prm_clock_attr(b, sizeof b, AR_PRM_IID, ++gAudio.token, AR_CLK_TX_CORE_MCLK, clocks[i].hz, clocks[i].attribute));
+        if (!clock) taken = i + 1;
+    }
+    statuses |= (clock << 16) | (taken << 24);
+    native_mic_stats[1] = (int32_t)statuses;
+    return (statuses & 0xffffu) == 0;
+}
+
+bool micStream(uint8_t dev, uintptr_t tx, uintptr_t m) {
+    capStage(1);
+    bool ok = swrUpdate(dev, 0x3103, 0x0e, 0x0e) && swrUpdate(dev, 0x3103, 0x80, 0x80);
+    IOSleep(1);
+    ok = ok && swrUpdate(dev, 0x3103, 0x40, 0x40);
+    IOSleep(1);
+    ok = ok && swrUpdate(dev, 0x312a, 0x10, 0) && swrUpdate(dev, 0x3029, 0xf0, 0x80) && swrUpdate(dev, 0x3001, 0x80, 0x80) &&
+         swrUpdate(dev, 0x3001, 0x40, 0x40);
+    IOSleep(10);
+    ok = ok && swrUpdate(dev, 0x3001, 0x40, 0) && swrUpdate(dev, 0x345b, 0x02, 0x02) && swrUpdate(dev, 0x31e1, 0xff, 0x14) &&
+         swrUpdate(dev, 0x31df, 0x1f, 0x08);
+    static const uint8_t fb[5] = {0x55, 0x44, 0x11, 0, 0};
+    for (unsigned i = 0; i < 5 && ok; ++i) ok = swrWrite(dev, (uint16_t)(0x34d0 + i), fb[i]);
+    for (uint16_t r : (const uint16_t[]){0x306b, 0x306e, 0x3071, 0x3074}) ok = ok && swrUpdate(dev, r, 0xe0, 0xe0);
+    ok = ok && swrUpdate(dev, 0x308f, 0x01, 0);
+    if (!ok) { capStage(-1); return false; }
+    capStage(2);
+    ok = swrUpdate(dev, 0x3022, 0x3f, 0x23) && swrUpdate(dev, 0x3409, 0xf0, 0xf0) && swrUpdate(dev, 0x3408, 0x10, 0x10) &&
+         swrUpdate(dev, 0x3417, 0x01, 0x01) && swrUpdate(dev, 0x3022, 0xc0, 0x40) && swrUpdate(dev, 0x345a, 0x01, 0x01) &&
+         swrUpdate(dev, 0x3408, 0x18, 0x18) && swrUpdate(dev, 0x3457, 0x03, 0x02) && swrUpdate(dev, 0x300f, 0x40, 0x40) &&
+         swrUpdate(dev, 0x3410, 0x0f, 0x03) && swrUpdate(dev, 0x3409, 0x10, 0x10) && swrUpdate(dev, 0x300f, 0x40, 0) &&
+         swrUpdate(dev, 0x300e, 0x1f, 16);
+    if (!ok) { capStage(-2); return false; }
+    capStage(3);
+    for (uint16_t bank = 0; bank <= 0x10 && ok; bank += 0x10)
+        ok = swrWrite(dev, (uint16_t)(0x122 + bank), 1) && swrWrite(dev, (uint16_t)(0x123 + bank), 0) && swrWrite(dev, (uint16_t)(0x124 + bank), 0) &&
+             swrWrite(dev, (uint16_t)(0x125 + bank), 0) && swrWrite(dev, (uint16_t)(0x126 + bank), 0xff) && swrWrite(dev, (uint16_t)(0x128 + bank), 2);
+    ok = ok && swrWrite(dev, 0x102, 0) && swrWrite(dev, 0x103, 0) && swrWrite(dev, 0x105, 0x01);
+    for (uint16_t bank = 0; bank <= 0x10 && ok; bank += 0x10) ok = swrWrite(dev, (uint16_t)(0x120 + bank), 0x01);
+    if (!ok) { capStage(-3); return false; }
+    for (uint32_t bank = 0; bank < 2; ++bank) {
+        wr32(m, 0x1224 + 0x40 * bank, 0x01u | (0x01u << 24));
+        wr32(m, 0x1228 + 0x40 * bank, 0x02);
+        wr32(m, 0x1234 + 0x40 * bank, 0xf0);
+    }
+    wr32(m, 0x122c, 0);
+    capStage(4);
+    wr32(tx, 0x100, (rd32(tx, 0x100) & ~0xfu) | 1);
+    wr32(tx, 0x104, (rd32(tx, 0x104) & ~3u) | 1);
+    wr32(tx, 0x404, (rd32(tx, 0x404) & ~((3u << 5) | (3u << 1))) | (2u << 5));
+    wr32(tx, 0x400, (rd32(tx, 0x400) & ~0x3fu) | 4 | 0x10);
+    wr32(tx, 0x400, rd32(tx, 0x400) | 0x20);
+    capStage(5);
+    uint8_t b[GPR_MAX_PACKET];
+    const ArFormat f = {kRate, 16, 1};
+    if (!command(ar_open_mic_device(b, sizeof b, kPort, ++gAudio.token), b, AR_OP_GRAPH_OPEN)) { capStage(-6); return false; }
+    if (!command(ar_config_mic_device(b, sizeof b, kPort, ++gAudio.token, &f, 1), b, AR_OP_SET_CFG)) { capStage(-7); return false; }
+    if (!command(ar_open_capture_stream(b, sizeof b, kPort, ++gAudio.token), b, AR_OP_GRAPH_OPEN)) { capStage(-8); return false; }
+    if (!command(ar_config_capture_stream(b, sizeof b, kPort, ++gAudio.token, &f), b, AR_OP_SET_CFG)) { capStage(-9); return false; }
+    capStage(6);
+    IOSleep(300);
+    wr32(tx, 0x400, rd32(tx, 0x400) & ~0x10u);
+    capStage(7);
+    gAudio.micReady = true;
+    return true;
+}
+
+bool micBringUp() {
+    const uint64_t t0 = nowMs();
+    micStage(1);
+    if (!micRail()) { micFail(1); return false; }
+    Region reset;
+    if (!mapRegion(kTlmm + tb_tlmm_ctl(kWcdResetPin), 0x1000, reset)) { micFail(2); return false; }
+    wr32(reset.va, 4, 0);
+    wr32(reset.va, 0, (1u << 9) | (7u << 6));
+    IOSleep(20);
+    wr32(reset.va, 4, 1u << 1);
+    IOSleep(20);
+    micStage(3);
+    if (!micPrm()) { micFail(3); return false; }
+    micStage(4);
+    Region lpi, slew;
+    if (!mapRegion(kLpassTlmm, 0xf000, lpi) || !mapRegion(kLpassSlew & ~0xfffULL, 0x1000, slew)) { micFail(4); return false; }
+    static const struct { unsigned pin, slew; uint32_t pull; } pins[] = {{0, 0, 0}, {1, 2, 2}, {2, 4, 2}, {14, 6, 2}};
+    uint32_t sv = rd32(slew.va, (uint32_t)(kLpassSlew & 0xfff));
+    for (auto &p : pins) {
+        wr32(lpi.va, p.pin * 0x1000, (1u << 2) | p.pull);
+        sv = (sv & ~(3u << p.slew)) | (1u << p.slew);
+    }
+    wr32(slew.va, (uint32_t)(kLpassSlew & 0xfff), sv);
+    micStage(5);
+    Region va;
+    if (!mapRegion(kVaMacro, 0x1000, va) || (!gAudio.txMacro.va && !mapRegion(kTxMacro, 0x1000, gAudio.txMacro))) { micFail(5); return false; }
+    Region &tx = gAudio.txMacro;
+    wr32(va.va, 0x0, rd32(va.va, 0x0) | 1);
+    wr32(va.va, 0x4, rd32(va.va, 0x4) | 3);
+    wr32(va.va, 0x4, (rd32(va.va, 0x4) & ~2u) | 1);
+    wr32(va.va, 0x80, rd32(va.va, 0x80) | 2);
+    for (uint32_t r = 0xd0; r <= 0xd8; r += 4) wr32(va.va, r, (rd32(va.va, r) & ~0xeeu) | 0xccu);
+    wr32(va.va, 0x8, rd32(va.va, 0x8) | 2);
+    wr32(va.va, 0x8, rd32(va.va, 0x8) | 1);
+    wr32(va.va, 0x8, rd32(va.va, 0x8) & ~2u);
+    wr32(tx.va, 0x90, rd32(tx.va, 0x90) | 1);
+    wr32(tx.va, 0x0, rd32(tx.va, 0x0) | 1);
+    wr32(tx.va, 0x4, rd32(tx.va, 0x4) | 1);
+    wr32(tx.va, 0x8, rd32(tx.va, 0x8) | 2);
+    wr32(tx.va, 0x8, rd32(tx.va, 0x8) | 1);
+    wr32(tx.va, 0x8, rd32(tx.va, 0x8) & ~2u);
+    native_mic_stats[10] = (int32_t)rd32(tx.va, 0x0);
+    native_mic_stats[11] = (int32_t)rd32(va.va, 0x0);
+    micStage(6);
+    if (!mapRegion(kSwrTx, 0x10000, gSwr.r)) { micFail(6); return false; }
+    const uintptr_t m = gSwr.r.va;
+    native_mic_stats[3] = (int32_t)rd32(m, 0x00);
+    if ((rd32(m, 0x00) >> 24) != 2) { micFail(7); return false; }
+    wr32(m, 0x008, 1);
+    IOSleep(1);
+    wr32(m, 0x101c, (1u << 3) | 7u);
+    wr32(m, 0x500, 1);
+    wr32(m, 0x1048, (rd32(m, 0x1048) & ~(0x1fu << 17)) | (0x1fu << 17));
+    wr32(m, 0x018, 1);
+    wr32(m, 0x5060, 1);
+    wr32(m, 0x314, 7u | (1u << 31));
+    wr32(m, 0x004, 1);
+    wr32(m, 0x004, 2);
+    wr32(m, 0x5008, 0xffffffffu);
+    wr32(m, 0x5004, 0x1ffff);
+    wr32(m, 0x004, 3);
+    for (unsigned i = 0; i < 500 && !(rd32(m, 0x5064) & 1); ++i) IOSleep(1);
+    native_mic_stats[4] = (int32_t)rd32(m, 0x5064);
+    native_mic_stats[13] = (int32_t)rd32(m, 0x100);
+    micStage(7);
+    uint32_t slaves = 0;
+    for (unsigned i = 0; i < 200 && !((slaves = rd32(m, 0x1090)) & 0x3fffcu); ++i) IOSleep(5);
+    native_mic_stats[5] = (int32_t)slaves;
+    if (!(slaves & 0x3fffcu)) { micFail(8); return false; }
+    unsigned dev = 1;
+    while (dev < 11 && ((slaves >> (2 * dev)) & 3) == 0) ++dev;
+    micStage(8);
+    uint8_t efuse = 0, id0 = 0, id1 = 0;
+    if (swrRead((uint8_t)dev, 0x34b0, &efuse)) native_mic_stats[8] = efuse;
+    if (swrRead((uint8_t)dev, 0x50, &id0) && swrRead((uint8_t)dev, 0x51, &id1)) native_mic_stats[9] = id0 | (id1 << 8);
+    native_mic_stats[15] = (int32_t)(nowMs() - t0);
+    micStage(9);
+    return micStream((uint8_t)dev, tx.va, m);
+}
+
+// ---- Shared FastRPC GLINK channel (audiopd + QcomQshSensors) ----
+struct __attribute__((packed)) RpcMsg { uint32_t pid, tid; uint64_t ctx; uint32_t handle, sc; uint64_t addr, size; };
+struct __attribute__((packed)) RpcRsp { uint64_t ctx; int32_t ret; uint32_t flags, version; };
+constexpr uint64_t kRpcPa = 0xd0010000ULL, kRpcSid = 5;
+constexpr uint16_t kRpcStreams[] = {0x1005, 0x1085, 0x1065};
+volatile int32_t gRpcUp, gRpcRx, gRpcRet = 0x7fffffff;
+ShengAdspChannel *gSharedRpcCh = nullptr;
+void (*gSensorRpcRx)(void *, const uint8_t *, uint32_t) = nullptr;
+
+void rpcState(void *, int up) { __atomic_store_n(&gRpcUp, up, __ATOMIC_RELEASE); }
+void rpcReceive(void *ctx, const uint8_t *data, uint32_t length) {
+    __atomic_fetch_add(&gRpcRx, 1, __ATOMIC_RELAXED);
+    auto sfn = __atomic_load_n(&gSensorRpcRx, __ATOMIC_ACQUIRE);
+    if (sfn) sfn(ctx, data, length);
+    if (length >= sizeof(RpcRsp)) {
+        RpcRsp r;
+        memcpy(&r, data, sizeof r);
+        if (r.ctx == 0x3a3) __atomic_store_n(&gRpcRet, r.ret, __ATOMIC_RELEASE);
+    }
+}
+
+void startAudioPd() {
+    static const ShengAdspClient client = {rpcState, rpcReceive};
+    native_audio_stats[10] = 1;
+    ShengAdspChannel *ch = nullptr;
+    for (int i = 0; i < 300 && !ch; ++i) {
+        ch = sheng_adsp_channel ? sheng_adsp_channel("fastrpcglink-apps-dsp", 2048, 24, 0, &client, nullptr) : nullptr;
+        if (!ch) IOSleep(100);
+    }
+    if (!ch) {
+        IOLog("[fuxi-audio] startAudioPd: fastrpcglink channel unavailable\n");
+        native_audio_stats[10] = -1;
+        return;
+    }
+    native_audio_stats[10] = 2;
+    for (int i = 0; i < 300 && !__atomic_load_n(&gRpcUp, __ATOMIC_ACQUIRE); ++i) IOSleep(100);
+    if (!__atomic_load_n(&gRpcUp, __ATOMIC_ACQUIRE)) {
+        IOLog("[fuxi-audio] startAudioPd: fastrpcglink up timeout\n");
+        native_audio_stats[10] = -2;
+        return;
+    }
+    native_audio_stats[10] = 3;
+    {
+        AppsSmmuLock smmuLock;
+        native_audio_stats[10] = 4;
+        struct smmu_io io = {reinterpret_cast<void *>(gAudio.smmu.va), smmuRd, smmuWr};
+        for (unsigned i = 0; i < sizeof kRpcStreams / sizeof *kRpcStreams; ++i) {
+            struct smmu_plan plan = smmu_plan_bypass(&io, kRpcStreams[i], kRpcPa, 4096);
+            (void)(plan.error ? plan.error : smmu_configure_bypass(&io, &plan, kRpcStreams[i]));
+        }
+    }
+    native_audio_stats[10] = 5;
+    IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(kRpcPa, 4096, kIODirectionInOut);
+    IOMemoryMap *map = md ? md->map(kIOMapWriteCombineCache) : nullptr;
+    if (map) {
+        volatile uint64_t *w = reinterpret_cast<volatile uint64_t *>(map->getVirtualAddress());
+        for (unsigned i = 0; i < 512; ++i) w[i] = 0;
+        const uint64_t base = kRpcPa | (kRpcSid << 32);
+        const uint32_t pid = 1002;
+        w[0] = base + 128; w[1] = 12; w[2] = base + 160; w[3] = 8; w[4] = base + 192; w[5] = 16;
+        w[6] = 1ull; w[7] = 1ull; w[8] = 1ull;
+        w[9] = base; w[10] = 4096;
+        w[16] = (uint64_t)pid | ((uint64_t)8 << 32);
+        w[17] = 0;
+        w[20] = 0x0064706f69647561ull; // "audiopd\0"
+        __asm__ volatile("dsb sy" ::: "memory");
+        RpcMsg msg = {pid, pid, 0x3a3, 1, (8u << 24) | (3u << 16), base, 4096};
+        native_audio_stats[10] = 6;
+        (void)sheng_adsp_send(ch, &msg, sizeof msg);
+        for (int i = 0; i < 30 && __atomic_load_n(&gRpcRet, __ATOMIC_ACQUIRE) == 0x7fffffff; ++i) IOSleep(100);
+        native_audio_stats[10] = 7;
+        IOLog("[fuxi-audio] startAudioPd: ret=%d rx=%d\n",
+              __atomic_load_n(&gRpcRet, __ATOMIC_ACQUIRE), __atomic_load_n(&gRpcRx, __ATOMIC_ACQUIRE));
+        map->release();
+    }
+    if (md) md->release();
+    __atomic_store_n(&gSharedRpcCh, ch, __ATOMIC_RELEASE);
+    native_audio_stats[10] = 8;
+}
+
+bool publishPureKernelAudio() {
+    NativeIOA2Config cfg;
+    native_ioa2_config_init_defaults(&cfg);
+    // Only apply 19.2 MHz ZTS startup slew when running on raw 19.2 MHz CNTVCT_EL0.
+    // With timebase-hz=24000000 (exact 500 ticks/frame @ 48 kHz), slew introduces +17.5% rate error.
+    mach_timebase_info_data_t tb = {};
+    clock_timebase_info(&tb);
+    const uint64_t tbHz = (tb.numer != 0u) ? ((1000000000ULL * tb.denom) / tb.numer) : 24000000ULL;
+    if (tbHz < 22000000ULL) {
+        native_ioa2_config_set_slew_19_2mhz(&cfg);
+    }
+    cfg.out_safety_frames = 192u;
+    cfg.out_latency_frames = kReadLagFrames + kInFlight * kPeriodFrames;
+    cfg.in_latency_frames = FUXI_CAP_IN_LATENCY_FRAMES;   // 960 frames (20 ms)
+    cfg.in_safety_frames = FUXI_CAP_IN_SAFETY_FRAMES;     // 1920 frames (40 ms) -> 60 ms total
+    cfg.initial_route = NATIVE_IOA2_ROUTE_SPEAKER;
+    cfg.endpoint_mask = NATIVE_IOA2_EP_SPEAKER | NATIVE_IOA2_EP_RECEIVER |
+                        (gAudio.micReady ? NATIVE_IOA2_EP_MIC : 0u);
+    cfg.speaker_channels = kChannels;
+    cfg.receiver_channels = 1u;
+    cfg.mic_channels = 1u;
+    cfg.manufacturer = "Apple";
+    cfg.service_counters = native_audio_service;
+    cfg.on_endpoint_active = onEndpointActive;
+    cfg.on_endpoint_active_ctx = nullptr;
+    if (const QcomPmicHapticsActuatorOps *hapOps = qcom_pmic_haptics_actuator_ops()) {
+        cfg.enable_actuator = true;
+        cfg.publish_ahs_ready = true;
+        cfg.actuator_ops = reinterpret_cast<const NativeIOA2ActuatorOps *>(hapOps);
+    }
+    nanoseconds_to_absolutetime(7000000ULL, &gAudio.pacedMinTicks);
+    const int rc = native_ioa2_audio_publish(&cfg);
+    if (rc != 0) {
+        IOLog("[fuxi-audio] native_ioa2_audio_publish failed rc=%d\n", rc);
+        return false;
+    }
+    gAudio.ioa2 = native_ioa2_audio_state();
+    IOLog("[fuxi-audio] published IOA2 tbHz=%llu slew=%u safety=%u lag=%u in_lat=%u in_safe=%u\n",
+          (unsigned long long)tbHz, (unsigned)cfg.enable_zts_slew,
+          (unsigned)cfg.out_safety_frames, (unsigned)kReadLagFrames,
+          (unsigned)cfg.in_latency_frames, (unsigned)cfg.in_safety_frames);
+    return gAudio.ioa2 != nullptr;
+}
+
+void serve() {
+    for (;;) {
+        const uint32_t seenWake = __atomic_load_n(&gAudio.wakeSeq, __ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&gAudio.sleepRequested, __ATOMIC_ACQUIRE)) {
+            if (gAudio.running) stopOutput();
+            if (gAudio.capturing) stopInput();
+            const uint32_t seq = __atomic_load_n(&gAudio.sleepSeq, __ATOMIC_ACQUIRE);
+            __atomic_store_n(&gAudio.sleepAcked, seq, __ATOMIC_RELEASE);
+            IOSleep(50);
+            continue;
+        }
+        if (gAudio.ioa2) {
+            const bool spk = __atomic_load_n(&gAudio.ioa2->speaker_running, __ATOMIC_ACQUIRE) != 0;
+            const bool rcv = __atomic_load_n(&gAudio.ioa2->receiver_running, __ATOMIC_ACQUIRE) != 0;
+            const bool mic = __atomic_load_n(&gAudio.ioa2->mic_running, __ATOMIC_ACQUIRE) != 0;
+            QcomFuxiAudioPlan plan;
+            (void)qcom_fuxi_audio_step(&gAudio.rt, spk, rcv, mic, &plan);
+            gAudio.wantOutput = plan.want_pcm_output;
+            if (plan.want_pcm_output) {
+                const uint32_t wantRoute = (plan.pcm_output_route == QCOM_CS35L41_ROUTE_EARPIECE_HANDSET)
+                                           ? NATIVE_IOA2_ROUTE_RECEIVER
+                                           : NATIVE_IOA2_ROUTE_SPEAKER;
+                gAudio.stopAsked = 0;
+                startOutput(wantRoute);
+            } else if (plan.voice_vcpm_active) {
+                gAudio.stopAsked = 0;
+                if (gAudio.running) pumpOutput(false);
+            } else if (gAudio.running && !gAudio.stopAsked) {
+                gAudio.stopAsked = nowMs();
+                if (!gAudio.statusRead && gAudio.done - gAudio.first >= 10u) {
+                    readAmpStatus();
+                    gAudio.statusRead = true;
+                }
+                pumpOutput(false);
+            } else if (gAudio.running && nowMs() - gAudio.stopAsked >= kKeepMs) {
+                gAudio.stopAsked = 0;
+                if (!gAudio.statusRead) {
+                    readAmpStatus();
+                    gAudio.statusRead = true;
+                }
+                stopOutput();
+            } else if (gAudio.running) {
+                pumpOutput(false);
+            }
+            if (plan.want_pcm_input) {
+                if (!gAudio.capturing) {
+                    startInput();
+                } else if (gAudio.ioa2 &&
+                           __atomic_load_n(&gAudio.ioa2->input_epoch, __ATOMIC_ACQUIRE) != gAudio.inActiveEpoch) {
+                    resetInputSync();
+                }
+            } else if (gAudio.capturing) {
+                stopInput();
+            }
+            native_ioa2_audio_tick();
+        }
+        ArAnswer a;
+        uint64_t rxHost = 0;
+        if (nextAnswer(a, (gAudio.running || gAudio.capturing) ? 10 : 1000, &seenWake, &rxHost)) {
+            handle(a, rxHost);
+            while (nextAnswer(a, 0, &seenWake, &rxHost)) handle(a, rxHost);
+        }
+    }
+}
+
+void audioThread(void *, wait_result_t) {
+    thread_set_thread_name(current_thread(), "fuxi-audio");
+    const uint64_t start = nowMs();
+    stage(10);
+    if (!setupBuffer()) { fail(10); return; }
+    if (!setupSmmu()) { fail(11); return; }
+    stage(20);
+    if (!setupPins()) { fail(20); return; }
+    stage(30);
+    if (!setupClocks()) { fail(30); return; }
+    if (!setupBus()) { fail(31); return; }
+    stage(40);
+    if (!setupAmps()) { fail(40); return; }
+    const QcomFuxiAudioTransportOps rtOps = {
+        rtGprSend, wcdMicSetPath, rtWakeLoop, rtPcmQuiesce, nullptr, nullptr
+    };
+    (void)qcom_fuxi_audio_rt_init(&gAudio.rt, &gAudio.amps, &rtOps, nullptr, kPort);
+    (void)qcom_fuxi_audio_rt_set_external_pcm_graphs(&gAudio.rt, true);
+    stage(50);
+    static const ShengAdspClient client = {dspState, dspReceive};
+    gAudio.channel = sheng_adsp_channel ? sheng_adsp_channel("adsp_apps", kIntentSize, kIntentCount, 0, &client, nullptr) : nullptr;
+    if (!gAudio.channel) { fail(50); return; }
+    startAudioPd();
+    if (!waitUp(60000)) { fail(51); return; }
+    stage(51);
+    if (!dspReady()) return;
+    stage(52);
+    if (!openGraphs()) return;
+    stage(56);
+    if (gAudio.mode & 4) micBringUp();
+    if (!publishPureKernelAudio()) { fail(58); return; }
+    __atomic_store_n(&gAudio.serving, 1u, __ATOMIC_RELEASE);
+    native_audio_stats[15] = (int32_t)(nowMs() - start);
+    stage(60);
+    IOLog("[fuxi-audio] pure-kernel NativeIOA2Audio ready in %d ms (amps=0x%x mic=%d)\n",
+          native_audio_stats[15], (unsigned)native_audio_stats[6], gAudio.micReady ? 1 : 0);
+    serve();
+}
+
+// ---- QcomSdx70Baseband Voice Call Callbacks -> QcomFuxiAudioRt VCPM (thread-safe queue) ----
+void voiceOnLocalRingback(void *, uint64_t, unsigned sub, bool active) {
+    if (!gAudioPtr) return;
+    (void)qcom_fuxi_audio_post_voice_local_ringback(&gAudio.rt, sub, active);
+}
+void voiceOnEarlyMedia(void *, uint64_t, unsigned sub, uint32_t, bool active) {
+    if (!gAudioPtr) return;
+    (void)qcom_fuxi_audio_post_voice_early_media(&gAudio.rt, sub, active);
+}
+void voiceOnCallGrant(void *, uint64_t, unsigned sub, uint32_t) {
+    if (!gAudioPtr) return;
+    (void)qcom_fuxi_audio_post_voice_call_grant(&gAudio.rt, sub);
+}
+void voiceOnCallEnd(void *) {
+    if (!gAudioPtr) return;
+    (void)qcom_fuxi_audio_post_voice_call_end(&gAudio.rt);
+}
+const struct qcom_sdx70_voice_callbacks kVoiceCallbacks = {
+    .context = nullptr,
+    .on_local_ringback = voiceOnLocalRingback,
+    .on_early_media = voiceOnEarlyMedia,
+    .on_call_grant = voiceOnCallGrant,
+    .on_call_end = voiceOnCallEnd,
+};
+
+}  // namespace
+
+extern "C" const struct qcom_sdx70_voice_callbacks *fuxi_audio_voice_callbacks(void) {
+    return &kVoiceCallbacks;
+}
+
+extern "C" void sheng_audio_sleep_quiesce(void) {
+    if (!gAudioPtr || !__atomic_load_n(&gAudio.serving, __ATOMIC_ACQUIRE)) return;
+    const uint32_t already = __atomic_exchange_n(&gAudio.sleepRequested, 1u, __ATOMIC_ACQ_REL);
+    const uint32_t seq = already ? __atomic_load_n(&gAudio.sleepSeq, __ATOMIC_ACQUIRE)
+                                 : __atomic_add_fetch(&gAudio.sleepSeq, 1u, __ATOMIC_ACQ_REL);
+    wakeLoop();
+    for (unsigned i = 0; i < 100u; ++i) {
+        if ((int32_t)(__atomic_load_n(&gAudio.sleepAcked, __ATOMIC_ACQUIRE) - seq) >= 0) break;
+        IOSleep(5);
+    }
+}
+
+// FastRPC GLINK sharing exports (both legacy fuxi_fastrpc_* and QcomQshSensors qcom_qsh_fastrpc_* names).
+extern "C" ShengAdspChannel *fuxi_fastrpc_channel(void) {
+    return __atomic_load_n(&gSharedRpcCh, __ATOMIC_ACQUIRE);
+}
+extern "C" void fuxi_fastrpc_set_sensor_rx(void (*fn)(void *, const uint8_t *, uint32_t)) {
+    __atomic_store_n(&gSensorRpcRx, fn, __ATOMIC_RELEASE);
+}
+extern "C" void *qcom_qsh_fastrpc_channel(void) {
+    return fuxi_fastrpc_channel();
+}
+extern "C" int qcom_qsh_fastrpc_send(void *ch, const void *data, uint32_t length) {
+    return (ch && sheng_adsp_send) ? sheng_adsp_send(static_cast<ShengAdspChannel *>(ch), data, length) : -1;
+}
+extern "C" void qcom_qsh_fastrpc_set_rx(void (*fn)(void *, const uint8_t *, uint32_t)) {
+    fuxi_fastrpc_set_sensor_rx(fn);
+}
+
+extern "C" void sheng_audio_probe(void) {
+    unsigned mode = 12;
+    PE_parse_boot_argn("audio", &mode, sizeof mode);
+    if (!mode || mode > 15 || native_audio_stats[0]) return;
+    if (!gAudioPtr) gAudioPtr = static_cast<Audio *>(IOMallocZeroData(sizeof(Audio)));
+    if (!gAudioPtr) { fail(2); return; }
+    gAudio.mode = mode;
+    native_audio_stats[0] = 1;
+    if (!&sheng_adsp_channel || !&sheng_adsp_send) { fail(1); return; }
+    gAudio.lock = IOLockAlloc();
+    gAudio.ringLock = IOSimpleLockAlloc();
+    if (!gAudio.lock || !gAudio.ringLock) { fail(2); return; }
+    thread_t thread = nullptr;
+    if (kernel_thread_start_priority(audioThread, nullptr, MAXPRI_KERNEL, &thread) != KERN_SUCCESS) { fail(3); return; }
+    thread_deallocate(thread);
+}

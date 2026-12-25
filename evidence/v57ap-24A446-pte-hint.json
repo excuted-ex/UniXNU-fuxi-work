@@ -1,0 +1,106 @@
+{
+  "breakpoint": {
+    "source_kernel_sha256": "ed43d1fcd004ccf382d0111cf92b253fcd984fde5d206deb7c6f0df4fe09618a",
+    "captures": {
+      "saved-brk-kind": {
+        "capture": "amfi-policy-saved-brk-kind",
+        "boot_sha256": "ed354defca610df9d9a98f3f3d882f8c166c441686076a482617f111d8175e12",
+        "android_origin_s": 18.115,
+        "android_recovered": true
+      },
+      "saved-brk-partition0": {
+        "capture": "amfi-policy-saved-brk-partition0",
+        "boot_sha256": "11049ba4634068c7e64bb109938986c768f9eb3889d9011538aaa4a4958fec7b",
+        "android_origin_s": 23.641,
+        "android_recovered": true
+      },
+      "saved-brk-partition1": {
+        "capture": "amfi-policy-saved-brk-partition1",
+        "boot_sha256": "28a924711b38e5ded3b6a2498bb9ccc91324dff5b604fd6a8b9e9296ab2028b3",
+        "android_origin_s": 22.596,
+        "android_recovered": true
+      },
+      "saved-brk-exact": {
+        "capture": "amfi-policy-saved-brk-exact",
+        "boot_sha256": "d3ca80b0f850380db830350ec64aa8f8fa562bda02856b0d1e7ecca095e37977",
+        "android_origin_s": 23.091,
+        "android_recovered": true
+      }
+    },
+    "samples": [
+      {
+        "test": "kind",
+        "code": 1,
+        "residual_s": 0.023
+      },
+      {
+        "test": "partition0",
+        "code": 12,
+        "residual_s": 0.049
+      },
+      {
+        "test": "partition1",
+        "code": 10,
+        "residual_s": 0.004
+      },
+      {
+        "test": "exact",
+        "code": 11,
+        "residual_s": -0.001
+      }
+    ],
+    "adt_sha256": "b8eea28671e346adb7e1d42b8b8d61c9a860a1b79c246de45d6ea67cf03a5f4b",
+    "fd_sha256": "2f8b63f078d69cf95283607f032ad4c1ccbd3091712420020b901e12cb58f2d3",
+    "saved_esr_ec": "0x3c",
+    "saved_brk_immediate": "0xbffc",
+    "saved_pc": "0xfffffff00b4414c8",
+    "owner": "com.apple.kernel",
+    "nearest_native_symbol": "_arm_vm_page_granular_helper.cold.6",
+    "symbol_offset": "0xc",
+    "native_symbol_va": "0xfffffff007be54bc",
+    "native_pc": "0xfffffff007be54c8",
+    "section": "__TEXT_EXEC,__text",
+    "assertion": {
+      "file": "arm_vm_init.c",
+      "line": 1107,
+      "expression": "!kva_active || (ppte[i] == ARM_PTE_EMPTY) || ((ppte[i] & ARM_PTE_HINT) == (ptmp & ARM_PTE_HINT))"
+    }
+  },
+  "validation": {
+    "boot_arg": "use_contiguous_hint=0",
+    "previous_saved_pc": "0xfffffff00b4414c8",
+    "previous_assertion": {
+      "file": "arm_vm_init.c",
+      "line": 1107,
+      "expression": "!kva_active || (ppte[i] == ARM_PTE_EMPTY) || ((ppte[i] & ARM_PTE_HINT) == (ptmp & ARM_PTE_HINT))"
+    },
+    "source_kernel_sha256": "ed43d1fcd004ccf382d0111cf92b253fcd984fde5d206deb7c6f0df4fe09618a",
+    "captures": {
+      "preflight": {
+        "capture": "pte-hint-preflight",
+        "boot_sha256": "a393d4a5784ec18177c860e6f6c6c2cfd4b22fe12bb28c4aa6d0d216d6c6132c",
+        "android_origin_s": 17.129,
+        "android_recovered": true
+      },
+      "bsd-1": {
+        "capture": "pte-hint-bsd-1",
+        "boot_sha256": "62aa43c6d493583518d6c2621a9a61412ce343610c0ae840ef5d4bf34a5bb88f",
+        "android_origin_s": 17.574,
+        "android_recovered": true
+      },
+      "bsd-6": {
+        "capture": "pte-hint-bsd-6",
+        "boot_sha256": "ba6abaaed793710d8c0c1e1726b844d5e611d4499aafbb91374a5368ee8e13b3",
+        "android_origin_s": 22.626,
+        "android_recovered": true
+      }
+    },
+    "adt_sha256": "1babeb761a2cc30ef87d2a368cb774236af1e948803cf6e24cf8cdd56d8fc705",
+    "fd_sha256": "d5ed71023f8473885651eb6287d5ad496c2efc1500f9bcc30e151f97cae9992d",
+    "observed_command_line": "-v serial=3 cpus=1 use_contiguous_hint=0",
+    "paired_delta_s": 5.052,
+    "first_endpoint": "bsd_init",
+    "reached_bsd_init": true,
+    "previous_breakpoint_first": false
+  }
+}

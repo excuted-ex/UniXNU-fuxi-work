@@ -1,0 +1,80 @@
+name: symbolicate
+
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: "OS profile"
+        type: choice
+        options: ["ios-27.0.1-24A446-v57ap"]
+        default: "ios-27.0.1-24A446-v57ap"
+      addresses:
+        description: "Unslid dyld_shared_cache hex addresses (space or comma separated)"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  symbolicate:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: UniXNU-fuxi
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          path: UniXNU
+      - name: tools
+        run: |
+          brew install blacktop/tap/ipsw
+      - name: symbolicate dyld_shared_cache addresses
+        working-directory: UniXNU-fuxi
+        env:
+          OS_PROFILE: ${{ inputs.os }}
+          ADDRESSES: ${{ inputs.addresses }}
+        run: |
+          set -o pipefail
+          python3 -u - <<'PY' 2>&1 | tee /tmp/v57ap-symbolicate.txt
+          import os, plistlib, re, subprocess, sys, tempfile
+          from pathlib import Path
+
+          root = Path.cwd()
+          unixnu = (root / '../UniXNU').resolve()
+          sys.path.insert(0, str(unixnu / 'scripts'))
+          from unixnu.cli import parser as cli_parser
+          from unixnu.config import Context
+          from unixnu.ipsw import Ipsw
+
+          addrs = [a.strip() for a in re.split(r'[\s,]+', os.environ['ADDRESSES']) if a.strip()]
+          cli = cli_parser().parse_args(['build', 'kernel', '--os', os.environ['OS_PROFILE'], '-D', str(root)])
+          src = Ipsw(Context(cli))
+
+          with tempfile.TemporaryDirectory(prefix='fuxi-sym-') as td:
+              sysos_dmg = src.disk_image('Cryptex1,SystemOS')
+              mp = Path(td) / 'sysos'
+              mp.mkdir()
+              att = plistlib.loads(subprocess.check_output([
+                  'hdiutil', 'attach', '-readonly', '-nobrowse', '-noverify', '-noautofsck',
+                  '-mountpoint', str(mp), '-plist', str(sysos_dmg),
+              ]))
+              dev = next((e['dev-entry'] for e in att['system-entities']
+                          if re.fullmatch(r'/dev/disk\d+', e.get('dev-entry', ''))),
+                         att['system-entities'][0]['dev-entry'])
+              try:
+                  dsc = str(next(mp.rglob('dyld_shared_cache_arm64e')))
+                  for addr in addrs:
+                      r = subprocess.run(['ipsw', 'dyld', 'a2s', dsc, addr], text=True, capture_output=True)
+                      print(f'{addr}: {(r.stdout or r.stderr).strip()}', flush=True)
+              finally:
+                  subprocess.run(['hdiutil', 'detach', '-force', dev], check=False)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v57ap-symbolicate
+          path: /tmp/v57ap-symbolicate.txt
+          retention-days: 3

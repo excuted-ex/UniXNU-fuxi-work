@@ -1,0 +1,30 @@
+Let VideoToolbox's paravirtualized codec user client past the sandbox kobject filter (fuxi round 72).
+
+diff --git a/osfmk/device/iokit_rpc.c b/osfmk/device/iokit_rpc.c
+--- a/osfmk/device/iokit_rpc.c	2026-12-06 17:51:10
++++ b/osfmk/device/iokit_rpc.c	2026-12-06 17:51:10
+@@ -128,18 +128,22 @@
+ /* io_connect_map_memory_into_task (2863) and io_connect_unmap_memory_from_task (2864) on the native GPU driver's user client:
+  * allowed past the sandbox's kobject filter (ipc_kobject_server_internal). Any other routine or object: false. */
+ extern boolean_t native_adreno_connect_granted(io_object_t obj);
++extern boolean_t native_vt_connect_granted(io_object_t obj) __attribute__((weak_import));
+ boolean_t native_kobj_map_grant(ipc_port_t port, mach_msg_id_t msgh_id);
+ boolean_t
+ native_kobj_map_grant(ipc_port_t port, mach_msg_id_t msgh_id)
+ {
+-	if ((msgh_id != 2863 && msgh_id != 2864) || !IP_VALID(port) || ip_type(port) != IKOT_IOKIT_CONNECT) {
++	if (!IP_VALID(port) || ip_type(port) != IKOT_IOKIT_CONNECT) {
+ 		return FALSE;
+ 	}
+ 	io_object_t obj = iokit_lookup_connect_port(port);
+ 	if (!obj) {
+ 		return FALSE;
+ 	}
+-	boolean_t granted = native_adreno_connect_granted(obj);
++	/* fuxi: VideoToolbox's paravirtualized codec user client (QcomIris VtParavirt.cpp), every routine: WebKit and the media
++	 * daemons drive it from sandboxes whose kobject filters were written for Apple's own hardware decoder. */
++	boolean_t granted = (native_vt_connect_granted && native_vt_connect_granted(obj))
++	    || ((msgh_id == 2863 || msgh_id == 2864) && native_adreno_connect_granted(obj));
+ 	iokit_remove_connect_reference(obj);
+ 	return granted;
+ }

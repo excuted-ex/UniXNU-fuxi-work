@@ -1,0 +1,64 @@
+{
+  "build": "24A446",
+  "board": "V57AP / fuxi",
+  "images": {
+    "kernelcache.decompressed": {
+      "sha256": "349c4692a6a85df0d396681f28d2d48dc04b95c6d60df0f94d84501e3d0c57e3",
+      "amfi_uuid": "0be19fcb-8532-3eab-a1d5-2a9f88dd28f2"
+    },
+    "kernel.macho": {
+      "sha256": "ed43d1fcd004ccf382d0111cf92b253fcd984fde5d206deb7c6f0df4fe09618a",
+      "amfi_uuid": "0be19fcb-8532-3eab-a1d5-2a9f88dd28f2"
+    }
+  },
+  "matched_nub_path": {
+    "static_only": true,
+    "method_target_owner": "com.apple.driver.ApplePMGR",
+    "operand_width_bits": 32,
+    "explicit_set_mask": "0x00000004",
+    "zero_based_bit": 2,
+    "operation": "On a successful service cast, pass the returned word OR 4 to the second PMGR method; then log 'AMFI: [ApplePMGRNub] latched BPR'.",
+    "other_bits": "Preserved in that operand. This sequence does not individually test them.",
+    "scope": "One direct call to each of the two identified stubs within AMFI text. Hardware semantics and other clients not established."
+  },
+  "comparison": {
+    "androidboot.verifiedbootstate=orange": "ABL reports Android AVB unlocked boot. No BPR bit mapping established.",
+    "androidboot.vbmeta.device_state=unlocked": "Bootloader lock state. Does not establish a BPR read, latch, or reset operation.",
+    "androidboot.flash.locked": "Absent on the measured temporary boot.",
+    "DFU/Recovery": "Apple documents these boot modes as BPR inputs. No equivalence or bit positions derived from the AVB fields.",
+    "board_mapping_added": false
+  },
+  "hardware_captures": {
+    "amfi-avb-control-rootfs-root-service-wait-1": {
+      "boot_sha256": "8e91067517d5fee65562ce53e140fabd9d7da5a790c6f3958062b8966ff28881",
+      "android_origin_s": 17.668,
+      "android_recovered": true
+    },
+    "amfi-avb-control-rootwait-link-exact-0": {
+      "boot_sha256": "516ba546acd650185a2093365ce0e7be9d5dd1a67eadc6472eaf5dca3bf062b2",
+      "android_origin_s": 47.619,
+      "android_recovered": true
+    },
+    "amfi-avb-control-rootwait-link-exact-1": {
+      "boot_sha256": "dcdc8832ab6aef6a84418ee739afd03fba8795368e7f78546cb01d9ed7fa62ce",
+      "android_origin_s": 52.646,
+      "android_recovered": true
+    }
+  },
+  "runtime": {
+    "kind": "matched baseline observer images, separate boots; no AVB data injected into XNU",
+    "estimated_wait_to_panic_s": 29.951,
+    "exact_caller_pair_delta_s": 5.027,
+    "panic": "AMFI: No PMGR?",
+    "file": "ConfigurationSettings.cpp",
+    "line": 392,
+    "service_wait_result": "NULL in earlier calibrated result probe; exact panic caller retested here",
+    "runtime_bpr_value": null
+  },
+  "references": [
+    "evidence/fuxi-abl-verified-boot.json",
+    "evidence/v57ap-24A446-profile-wait-panic.json",
+    "https://source.android.com/docs/security/features/verifiedboot/boot-flow",
+    "https://support.apple.com/guide/security/secb3000f149/web"
+  ]
+}

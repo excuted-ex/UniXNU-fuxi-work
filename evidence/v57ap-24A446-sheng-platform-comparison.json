@@ -1,0 +1,52 @@
+{
+  "build": "24A446",
+  "images": {
+    "fuxi": {
+      "kernel_sha256": "ed43d1fcd004ccf382d0111cf92b253fcd984fde5d206deb7c6f0df4fe09618a",
+      "amfi_uuid": "0be19fcb-8532-3eab-a1d5-2a9f88dd28f2",
+      "amfi_text_size": 173896,
+      "amfi_text_sha256": "10db0d044c02e4bbcc5c53bb01827ccb20709ff2f0571ec6bf5f7245028bb630",
+      "wait_function_length": 988,
+      "wait_function_sha256": "38e93efb7e034c0e8bfd972b48f85694949b9218663855aace7fa633ea5209bd"
+    },
+    "iPhone18,3": {
+      "kernel_sha256": "349c4692a6a85df0d396681f28d2d48dc04b95c6d60df0f94d84501e3d0c57e3",
+      "amfi_uuid": "0be19fcb-8532-3eab-a1d5-2a9f88dd28f2",
+      "amfi_text_size": 173896,
+      "amfi_text_sha256": "10db0d044c02e4bbcc5c53bb01827ccb20709ff2f0571ec6bf5f7245028bb630",
+      "wait_function_length": 988,
+      "wait_function_sha256": "38e93efb7e034c0e8bfd972b48f85694949b9218663855aace7fa633ea5209bd"
+    },
+    "iPad17,3": {
+      "kernel_sha256": "38e6d9fa5f789b8228f4617ef4c6d2a3fd8ab564abdc9b62920f1db53fc1780a",
+      "amfi_uuid": "0be19fcb-8532-3eab-a1d5-2a9f88dd28f2",
+      "amfi_text_size": 173896,
+      "amfi_text_sha256": "a26763724a99c349519243e23c430a205f3c8b8bf6bcc0caeaf7dcdc70ac94d5",
+      "wait_function_length": 988,
+      "wait_function_sha256": "3dce4335b74ca412ccf72344b8923dafc37b10ae3d52400c7f8af16bf881c5db"
+    }
+  },
+  "ipad_to_iphone_wait_function_differing_encodings_by_opcode": {
+    "adrp": 29,
+    "ldrb": 1,
+    "add": 24,
+    "ldr": 3,
+    "str": 1
+  },
+  "scope": "All branch encodings in the identified function are identical. Differing encodings have the same opcodes and registers. This does not prove identical runtime data, resolved imports, callees, or a taken virtual platform path.",
+  "upstream_board": "https://github.com/UniXNU/UniXNU-sheng/blob/main/board.toml",
+  "upstream_description": "Board profile targets iPad17,3. The board configuration describes reporting a virtual platform because the hardware lacks Apple PMGR and SEP.",
+  "android_avf_read_only_check": {
+    "board": "fuxi",
+    "vm_cli_visible": true,
+    "vm_info_reported": [
+      "VMs are not supported.",
+      "Hypervisor version not set.",
+      "/dev/kvm does not exist."
+    ],
+    "virtmgr_error": "Device doesn't support protected or non-protected VMs",
+    "scope": "Installed Android only. Independent of the Sheng native-boot board description."
+  },
+  "amfi_hardware_result_this_run": null,
+  "new_image_booted": false
+}

@@ -1,0 +1,101 @@
+{
+  "applied": {
+    "adt.chosen.string.osenvironment": "main",
+    "adt.chosen.u32.security-domain": 1
+  },
+  "ipsw_identity": {
+    "product": "iPhone18,3",
+    "board_id": "0x08",
+    "chip_id": "0x8150",
+    "security_domain": "0x01",
+    "variant": "Customer Erase Install (IPSW)",
+    "components": {
+      "OS": {
+        "path": "043-70219-666.dmg.aea",
+        "bytes": 8992587776,
+        "entry_keys": [
+          "Digest",
+          "Info",
+          "Trusted"
+        ],
+        "info_keys": [
+          "HashMethod",
+          "IsFTAB",
+          "IsLoadedByiBoot",
+          "IsLoadedByiBootStage1",
+          "IsiBootEANFirmware",
+          "IsiBootNonEssentialFirmware",
+          "Path",
+          "Personalize",
+          "RestoreRequestRules"
+        ]
+      },
+      "Cryptex1,SystemOS": {
+        "path": "043-69319-711.dmg.aea",
+        "bytes": 2348810240,
+        "entry_keys": [
+          "Digest",
+          "Info"
+        ],
+        "info_keys": [
+          "HashMethod",
+          "IsFTAB",
+          "IsLoadedByiBoot",
+          "IsLoadedByiBootStage1",
+          "IsiBootEANFirmware",
+          "IsiBootNonEssentialFirmware",
+          "Path",
+          "Personalize",
+          "RestoreRequestRules"
+        ]
+      }
+    },
+    "volume_metadata_candidates": [
+      "Firmware/043-68511-762.dmg.aea.root_hash",
+      "Firmware/043-69297-793.dmg.root_hash",
+      "Firmware/043-69319-711.dmg.aea.root_hash",
+      "Firmware/043-69885-761.dmg.aea.root_hash",
+      "Firmware/043-70219-666.dmg.aea.root_hash"
+    ]
+  },
+  "iphone_adapted_profile": "ios-27.0.1-24A446-v57ap",
+  "xnu_version": "12377.121.6",
+  "xnu_revision": "ac9718fb1af618d5ce8678d0dc6e8a58f252216f",
+  "same_source_pins": 6,
+  "same_os_patch_series": true,
+  "prelink_settings_unchanged": true,
+  "prelink_roots": 30,
+  "ipad_only_prelink_roots_absent_in_iphone": [
+    "com.apple.iokit.IOHIDEventDriver"
+  ],
+  "chosen_fields_pending_runtime_identity": [
+    "certificate-production-status",
+    "certificate-security-mode",
+    "effective-production-status-ap",
+    "effective-security-mode-sep"
+  ],
+  "pending_root_fields": [
+    "root.os_volume_uuid",
+    "root.os_image_sha256",
+    "root.systemos_volume_uuid",
+    "root.systemos_image_sha256",
+    "payload.adt.root_match_volume_uuid"
+  ],
+  "previous_boot_adt_sha256": "aa76350847e9d85baaa48618cc448fa191d5ed3956c35007622027c323d28686",
+  "generated_adt_sha256": "36a7885aa466590690f807b0243fc599e2b45ce759201558165a560b58013fdb",
+  "ci_archive_sha256": "21d684e8893aac500525c2e07f439d325307492268f9e2178ece5183c0b5286a",
+  "hardware_retested": false,
+  "wsl_prelink_regression": "pass",
+  "identical_kernel_sha256": "ed43d1fcd004ccf382d0111cf92b253fcd984fde5d206deb7c6f0df4fe09618a",
+  "archive_compatibility_negative_tests": [
+    "changed osenvironment",
+    "changed xnu_version"
+  ],
+  "retained_fuxi_settings": {
+    "kernel_crypto_bootstrap": "source",
+    "early_security_init": "The iPad wrapper address belongs to J820AP and is not an iPhone address.",
+    "prelink": "V57AP kernelcache, reviewed symbol fixture, own regression baseline and RELEASE/LTO reference",
+    "compatible": "iPhone V57AP identity and string list",
+    "root": "Raw OS/SystemOS window digests and APFS volume UUIDs require verified iPhone image inputs."
+  }
+}

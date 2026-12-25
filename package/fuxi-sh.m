@@ -1,0 +1,1752 @@
+// SPDX-License-Identifier: MIT
+// Xiaomi 13 (fuxi) iOS 27 interactive/non-interactive diagnostic shell & live log toolkit.
+// Stock iOS 27 rootfs has no /bin/sh, ls, ps, dmesg, or log command; Dropbear invokes
+// /usr/libexec/fuxi-sh for interactive sessions and `ssh root@ip "<cmd>"` (-c).
+// Compiles cleanly on both host macOS and arm64e-apple-ios27.0 (iphoneos SDK).
+
+#import <Foundation/Foundation.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <ctype.h>
+#include <dirent.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <limits.h>
+#include <mach/mach_time.h>
+#include <math.h>
+#include <poll.h>
+#include <pwd.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <sys/time.h>
+#include <sys/types.h>
+#include <sys/utsname.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+// Resolve IOKit symbols at runtime via dlopen so fuxi-sh compiles and links
+// cleanly against iPhoneOS SDKs that omit public IOKit.framework TBDs.
+typedef mach_port_t fx_io_object_t;
+typedef fx_io_object_t fx_io_registry_entry_t;
+typedef fx_io_object_t fx_io_iterator_t;
+#define FX_IO_REG_PLANE_SERVICE "IOService"
+#define FX_IO_REG_PLANE_DT      "IODeviceTree"
+#define FX_IO_ITER_RECURSE      0x00000001u
+
+typedef struct {
+    fx_io_registry_entry_t (*GetRootEntry)(mach_port_t mainPort);
+    kern_return_t (*CreateIterator)(fx_io_registry_entry_t entry, const char plane[128], uint32_t options, fx_io_iterator_t *iterator);
+    fx_io_object_t (*IteratorNext)(fx_io_iterator_t iterator);
+    kern_return_t (*ObjectRelease)(fx_io_object_t object);
+    kern_return_t (*GetName)(fx_io_registry_entry_t entry, char name[128]);
+    kern_return_t (*GetClass)(fx_io_object_t object, char className[128]);
+    kern_return_t (*CreateCFProperties)(fx_io_registry_entry_t entry, CFMutableDictionaryRef *properties, CFAllocatorRef allocator, uint32_t options);
+} fx_iokit_api;
+
+static bool loadIOKit(fx_iokit_api *api) {
+    static bool loaded = false;
+    static fx_iokit_api cached = {0};
+    if (!loaded) {
+        void *h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY | RTLD_LOCAL);
+        if (!h) h = RTLD_DEFAULT;
+        cached.GetRootEntry = (fx_io_registry_entry_t (*)(mach_port_t))dlsym(h, "IORegistryGetRootEntry");
+        cached.CreateIterator = (kern_return_t (*)(fx_io_registry_entry_t, const char[128], uint32_t, fx_io_iterator_t *))dlsym(h, "IORegistryEntryCreateIterator");
+        cached.IteratorNext = (fx_io_object_t (*)(fx_io_iterator_t))dlsym(h, "IOIteratorNext");
+        cached.ObjectRelease = (kern_return_t (*)(fx_io_object_t))dlsym(h, "IOObjectRelease");
+        cached.GetName = (kern_return_t (*)(fx_io_registry_entry_t, char[128]))dlsym(h, "IORegistryEntryGetName");
+        cached.GetClass = (kern_return_t (*)(fx_io_object_t, char[128]))dlsym(h, "IOObjectGetClass");
+        cached.CreateCFProperties = (kern_return_t (*)(fx_io_registry_entry_t, CFMutableDictionaryRef *, CFAllocatorRef, uint32_t))dlsym(h, "IORegistryEntryCreateCFProperties");
+        loaded = true;
+    }
+    *api = cached;
+    return cached.GetRootEntry && cached.CreateIterator && cached.IteratorNext &&
+           cached.ObjectRelease && cached.GetName && cached.GetClass && cached.CreateCFProperties;
+}
+
+// Minimal proc_pidinfo layout (matching Darwin sys/proc_info.h PROC_PIDTASKINFO).
+#define FX_PROC_PIDTASKINFO 4
+struct fx_proc_taskinfo {
+    uint64_t pti_virtual_size;
+    uint64_t pti_resident_size;
+    uint64_t pti_total_user;
+    uint64_t pti_total_system;
+    uint64_t pti_threads_user;
+    uint64_t pti_threads_system;
+    int32_t  pti_policy;
+    int32_t  pti_faults;
+    int32_t  pti_pageins;
+    int32_t  pti_cow_faults;
+    int32_t  pti_messages_sent;
+    int32_t  pti_messages_received;
+    int32_t  pti_syscalls_mach;
+    int32_t  pti_syscalls_unix;
+    int32_t  pti_csw;
+    int32_t  pti_threadnum;
+    int32_t  pti_numrunning;
+    int32_t  pti_priority;
+};
+typedef int (*fx_proc_pidinfo_fn)(int pid, int flavor, uint64_t arg, void *buffer, int buffersize);
+
+// LoggingSupport os_activity_stream layout (mirrors package/fuxi-logdump.m).
+typedef struct fx_stream_entry {
+    uint32_t type;
+    int32_t  pid;
+    uint64_t proc_id;
+    uint64_t word16;
+    uint64_t word24;
+    uint64_t word32;
+    uint64_t word40;
+    uint64_t word48;
+    uint64_t word56;
+    uint8_t  rest[];
+} fx_stream_entry;
+typedef bool (^fx_stream_block)(fx_stream_entry *entry, int error);
+
+static volatile sig_atomic_t gStopFlag = 0;
+static volatile sig_atomic_t gStopSig = 0;
+static volatile sig_atomic_t gStreamError = 0;
+static int gLastStatus = 0;
+static int gShouldExit = 0;
+static int gExitCode = 0;
+
+static void onSignal(int sig) {
+    gStopSig = sig;
+    gStopFlag = 1;
+}
+
+static bool plausiblePtr(uint64_t p) {
+    return p >= 0x100000000ULL && p < 0x1000000000ULL;
+}
+
+static const char *streamImagePath(const fx_stream_entry *e, size_t *messageOffset) {
+    static const size_t offsets[] = {28, 20, 40, 32};
+    for (unsigned i = 0; i < 4; ++i) {
+        uint64_t p = 0;
+        memcpy(&p, (const uint8_t *)e + offsets[i], 8);
+        if (plausiblePtr(p) && *(const char *)(uintptr_t)p == '/') {
+            *messageOffset = offsets[i] + 24;
+            return (const char *)(uintptr_t)p;
+        }
+    }
+    return NULL;
+}
+
+static bool containsInsensitive(const char *haystack, const char *needle) {
+    if (!haystack || !needle || !*needle) return true;
+    size_t nlen = strlen(needle);
+    for (const char *p = haystack; *p; ++p) {
+        size_t i = 0;
+        while (i < nlen && p[i] &&
+               tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
+            ++i;
+        }
+        if (i == nlen) return true;
+    }
+    return false;
+}
+
+static int parseIntArg(const char *s, int fallback) {
+    if (!s || !*s) return fallback;
+    char *end = NULL;
+    long v = strtol(s, &end, 10);
+    if (end == s || *end != '\0') return fallback;
+    if (v < INT_MIN) return INT_MIN;
+    if (v > INT_MAX) return INT_MAX;
+    return (int)v;
+}
+
+// ---------------------------------------------------------------------------
+// Builtin: help
+// ---------------------------------------------------------------------------
+static int cmdHelp(int argc, char **argv) {
+    (void)argc; (void)argv;
+    puts(
+        "fuxi-sh built-in commands:\n"
+        "  dmesg [-n N]                Dump kern.msgbuf (last N lines if -n)\n"
+        "  logstream [-d] [-t S] [flt] Live os_activity_stream (-d INFO/DEBUG, -t timeout)\n"
+        "  ps                          List processes (PID, PPID, THR, RSS, CPU, NAME)\n"
+        "  sysctl <key...>             Read sysctl value(s) via sysctlbyname\n"
+        "  ioreg [-t] [-p] [filter]    Walk IOService (-t IODeviceTree, -p props)\n"
+        "  kill [-SIG] <pid...>        Send signal (default SIGTERM) to PIDs\n"
+        "  killall [-SIG] <name>       Send signal to processes matching name\n"
+        "  ls [-la] [path...]          List directory entries\n"
+        "  cat [file...]               Print file(s) or stdin\n"
+        "  head [-n N] [file...]       First N lines (default 20)\n"
+        "  tail [-n N] [file...]       Last N lines (default 20)\n"
+        "  grep [-inv] <pat> [file...] Substring search\n"
+        "  find [dir] [substr]         Recursive path search\n"
+        "  stat <path...>              File metadata\n"
+        "  rm [-rf] <path...>          Remove files/directories\n"
+        "  mkdir [-p] <path...>        Create directories\n"
+        "  cp <src> <dst>              Copy file\n"
+        "  mv <src> <dst>              Rename/move file\n"
+        "  chmod <octal> <path...>     Change mode\n"
+        "  hexdump <file> [off] [len]  Hex + ASCII dump\n"
+        "  pwd | cd [dir] | echo [-n] | env | export K=V | id | uname [-a]\n"
+        "  uptime | df [path] | help | exit [code]\n"
+        "Supports quotes, ';', '&&', '||', '|', '>', '>>', and external exec."
+    );
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Builtin: dmesg
+// ---------------------------------------------------------------------------
+static int cmdDmesg(int argc, char **argv) {
+    int lastLines = 0;
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "-n") == 0 && i + 1 < argc) {
+            lastLines = parseIntArg(argv[++i], 0);
+        } else if (strncmp(argv[i], "-n", 2) == 0 && argv[i][2]) {
+            lastLines = parseIntArg(argv[i] + 2, 0);
+        }
+    }
+    size_t sz = 0;
+    if (sysctlbyname("kern.msgbuf", NULL, &sz, NULL, 0) != 0 || sz == 0) {
+        fprintf(stderr, "dmesg: sysctl kern.msgbuf failed: %s\n", strerror(errno));
+        return 1;
+    }
+    size_t alloc = sz + 16384;
+    char *buf = (char *)calloc(1, alloc);
+    if (!buf) return 1;
+    size_t got = alloc - 1;
+    if (sysctlbyname("kern.msgbuf", buf, &got, NULL, 0) != 0) {
+        fprintf(stderr, "dmesg: read kern.msgbuf failed: %s\n", strerror(errno));
+        free(buf);
+        return 1;
+    }
+    // Strip embedded NULs (msgbuf ring padding) into a contiguous view.
+    size_t w = 0;
+    for (size_t r = 0; r < got; ++r) {
+        if (buf[r] != '\0') buf[w++] = buf[r];
+    }
+    buf[w] = '\0';
+
+    const char *start = buf;
+    if (lastLines > 0 && w > 0) {
+        int lines = 0;
+        size_t pos = w;
+        if (pos > 0 && buf[pos - 1] == '\n') pos--;
+        while (pos > 0) {
+            pos--;
+            if (buf[pos] == '\n') {
+                lines++;
+                if (lines >= lastLines) {
+                    start = buf + pos + 1;
+                    break;
+                }
+            }
+        }
+    }
+    fwrite(start, 1, w - (size_t)(start - buf), stdout);
+    if (w > 0 && buf[w - 1] != '\n') putchar('\n');
+    fflush(stdout);
+    int rc = ferror(stdout) ? 1 : 0;
+    free(buf);
+    return rc;
+}
+
+// ---------------------------------------------------------------------------
+// Builtin: logstream
+// ---------------------------------------------------------------------------
+static bool parsePositiveSeconds(const char *s, double *out) {
+    if (!s || !*s) return false;
+    errno = 0;
+    char *end = NULL;
+    double v = strtod(s, &end);
+    if (errno != 0 || end == s || *end != '\0' || !isfinite(v) || v <= 0.0) {
+        return false;
+    }
+    *out = v;
+    return true;
+}
+
+static int cmdLogstream(int argc, char **argv) {
+    uint32_t flags = 0;
+    double timeoutSec = 0.0;
+    int firstFilter = 1;
+    while (firstFilter < argc && argv[firstFilter][0] == '-') {
+        const char *arg = argv[firstFilter];
+        if (strcmp(arg, "-d") == 0 || strcmp(arg, "-a") == 0) {
+            flags = 0x100u | 0x20u; // OS_ACTIVITY_STREAM_INFO | OS_ACTIVITY_STREAM_DEBUG
+            firstFilter++;
+        } else if (strcmp(arg, "-t") == 0 || strcmp(arg, "--timeout") == 0) {
+            if (firstFilter + 1 >= argc || !parsePositiveSeconds(argv[firstFilter + 1], &timeoutSec)) {
+                fprintf(stderr, "logstream: invalid timeout '%s'\n",
+                        firstFilter + 1 < argc ? argv[firstFilter + 1] : "");
+                return 2;
+            }
+            firstFilter += 2;
+        } else if (strncmp(arg, "-t", 2) == 0 && arg[2] != '\0') {
+            if (!parsePositiveSeconds(arg + 2, &timeoutSec)) {
+                fprintf(stderr, "logstream: invalid timeout '%s'\n", arg + 2);
+                return 2;
+            }
+            firstFilter++;
+        } else if (strncmp(arg, "--timeout=", 10) == 0) {
+            if (!parsePositiveSeconds(arg + 10, &timeoutSec)) {
+                fprintf(stderr, "logstream: invalid timeout '%s'\n", arg + 10);
+                return 2;
+            }
+            firstFilter++;
+        } else if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0) {
+            fprintf(stderr, "usage: logstream [-d] [-t seconds] [--] [filter...]\n");
+            return 0;
+        } else if (strcmp(arg, "--") == 0) {
+            firstFilter++;
+            break;
+        } else {
+            break;
+        }
+    }
+    int filterCount = argc - firstFilter;
+    char **filters = argv + firstFilter;
+
+    struct stat outSt;
+    bool outStatOk = (fstat(STDOUT_FILENO, &outSt) == 0);
+    if (!outStatOk) {
+        gShouldExit = 1;
+        gExitCode = 128 + SIGPIPE;
+        return gExitCode;
+    }
+    bool isPipeOrSock = S_ISFIFO(outSt.st_mode) || S_ISSOCK(outSt.st_mode);
+    bool isTty = (isatty(STDOUT_FILENO) == 1);
+    bool watchStdout = isPipeOrSock || isTty;
+    bool isRegFile = S_ISREG(outSt.st_mode);
+    pid_t origPpid = getppid();
+
+    if (watchStdout) {
+        struct pollfd pfd = { .fd = STDOUT_FILENO, .events = POLLHUP | POLLERR, .revents = 0 };
+        int pr = poll(&pfd, 1, 0);
+        if (pr > 0 && (pfd.revents & (POLLHUP | POLLERR | POLLNVAL))) {
+            gShouldExit = 1;
+            gExitCode = 128 + SIGPIPE;
+            return gExitCode;
+        }
+    }
+
+    void *ls = dlopen("/System/Library/PrivateFrameworks/LoggingSupport.framework/LoggingSupport", RTLD_NOW);
+    if (!ls) {
+        fprintf(stderr, "logstream: dlopen LoggingSupport failed: %s\n", dlerror());
+        return 1;
+    }
+    void *(*forPid)(pid_t, uint32_t, fx_stream_block) =
+        (void *(*)(pid_t, uint32_t, fx_stream_block))dlsym(ls, "os_activity_stream_for_pid");
+    void (*resume)(void *) = (void (*)(void *))dlsym(ls, "os_activity_stream_resume");
+    void (*cancel)(void *) = (void (*)(void *))dlsym(ls, "os_activity_stream_cancel");
+    char *(*formatted)(void *) = (char *(*)(void *))dlsym(ls, "os_log_copy_formatted_message");
+    if (!forPid || !resume || !formatted) {
+        fprintf(stderr, "logstream: missing LoggingSupport symbols\n");
+        return 1;
+    }
+
+    // Copy filter strings into ARC-owned NSData buffers so any late callback
+    // during teardown cannot read freed argv/token memory.
+    NSMutableArray<NSData *> *copiedFilters =
+        [NSMutableArray arrayWithCapacity:(NSUInteger)(filterCount > 0 ? filterCount : 0)];
+    for (int i = 0; i < filterCount; ++i) {
+        [copiedFilters addObject:[NSData dataWithBytes:filters[i] length:strlen(filters[i]) + 1]];
+    }
+    NSArray<NSData *> *filterList = [copiedFilters copy];
+
+    __atomic_store_n(&gStopFlag, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&gStopSig, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&gStreamError, 0, __ATOMIC_RELEASE);
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = onSignal;
+    sigemptyset(&sa.sa_mask);
+    struct sigaction oldInt, oldTerm, oldHup, oldPipe;
+    sigaction(SIGINT, &sa, &oldInt);
+    sigaction(SIGTERM, &sa, &oldTerm);
+    sigaction(SIGHUP, &sa, &oldHup);
+    sigaction(SIGPIPE, &sa, &oldPipe);
+
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    struct timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+
+    void *stream = forPid(-1, flags, ^bool(fx_stream_entry *entry, int error) {
+        if (__atomic_load_n(&gStopFlag, __ATOMIC_ACQUIRE)) return false;
+        if (error != 0) {
+            if (!entry) {
+                __atomic_store_n(&gStreamError, error, __ATOMIC_RELEASE);
+                __atomic_store_n(&gStopFlag, 1, __ATOMIC_RELEASE);
+                return false;
+            }
+            return true;
+        }
+        if (!entry) return true;
+        if (entry->type != 0x400 && entry->type != 0x480) return true;
+        size_t msgOff = 0;
+        const char *path = streamImagePath(entry, &msgOff);
+        if (!path) return true;
+        const char *name = strrchr(path, '/');
+        name = name ? name + 1 : path;
+        char *text = formatted((uint8_t *)entry + msgOff);
+        if (!text) return true;
+
+        bool match = (filterCount == 0);
+        for (int i = 0; i < filterCount && !match; ++i) {
+            const char *flt = (const char *)filterList[i].bytes;
+            if (containsInsensitive(name, flt) ||
+                containsInsensitive(path, flt) ||
+                containsInsensitive(text, flt)) {
+                match = true;
+            }
+        }
+        bool stop = false;
+        if (match) {
+            struct timespec tn;
+            clock_gettime(CLOCK_MONOTONIC, &tn);
+            double dt = (double)(tn.tv_sec - t0.tv_sec) + (double)(tn.tv_nsec - t0.tv_nsec) / 1e9;
+            if (fprintf(stdout, "%9.3f %s[%d] %s\n", dt, name, entry->pid, text) < 0 ||
+                fflush(stdout) != 0 ||
+                ferror(stdout)) {
+                stop = true;
+                __atomic_store_n(&gStopFlag, 1, __ATOMIC_RELEASE);
+            }
+        }
+        free(text);
+        return !stop && !__atomic_load_n(&gStopFlag, __ATOMIC_ACQUIRE);
+    });
+    if (!stream) {
+        fprintf(stderr, "logstream: os_activity_stream_for_pid failed\n");
+        sigaction(SIGINT, &oldInt, NULL);
+        sigaction(SIGTERM, &oldTerm, NULL);
+        sigaction(SIGHUP, &oldHup, NULL);
+        sigaction(SIGPIPE, &oldPipe, NULL);
+        return 1;
+    }
+    if (timeoutSec > 0.0) {
+        fprintf(stderr, "logstream: streaming (flags=0x%x, filters=%d, timeout=%gs)... Ctrl-C to stop\n",
+                flags, filterCount, timeoutSec);
+    } else {
+        fprintf(stderr, "logstream: streaming (flags=0x%x, filters=%d)... Ctrl-C to stop\n",
+                flags, filterCount);
+    }
+    fflush(stderr);
+    resume(stream);
+
+    bool timedOut = false;
+    bool stdoutClosed = false;
+    bool orphaned = false;
+
+    while (!__atomic_load_n(&gStopFlag, __ATOMIC_ACQUIRE)) {
+        if (ferror(stdout)) {
+            stdoutClosed = true;
+            __atomic_store_n(&gStopFlag, 1, __ATOMIC_RELEASE);
+            break;
+        }
+        if (!isRegFile && origPpid > 1 && getppid() == 1) {
+            orphaned = true;
+            __atomic_store_n(&gStopFlag, 1, __ATOMIC_RELEASE);
+            break;
+        }
+        int waitMs = 100;
+        if (timeoutSec > 0.0) {
+            struct timespec tn;
+            clock_gettime(CLOCK_MONOTONIC, &tn);
+            double elapsed = (double)(tn.tv_sec - t0.tv_sec) + (double)(tn.tv_nsec - t0.tv_nsec) / 1e9;
+            double rem = timeoutSec - elapsed;
+            if (rem <= 0.0) {
+                timedOut = true;
+                __atomic_store_n(&gStopFlag, 1, __ATOMIC_RELEASE);
+                break;
+            }
+            int remMs = (int)(rem * 1000.0);
+            if (remMs < 1) remMs = 1;
+            if (remMs < waitMs) waitMs = remMs;
+        }
+        if (watchStdout) {
+            struct pollfd pfd = { .fd = STDOUT_FILENO, .events = POLLHUP | POLLERR, .revents = 0 };
+            int pr = poll(&pfd, 1, waitMs);
+            if (pr > 0 && (pfd.revents & (POLLHUP | POLLERR | POLLNVAL))) {
+                stdoutClosed = true;
+                __atomic_store_n(&gStopFlag, 1, __ATOMIC_RELEASE);
+                break;
+            }
+            if (pr < 0 && errno != EINTR) {
+                stdoutClosed = true;
+                __atomic_store_n(&gStopFlag, 1, __ATOMIC_RELEASE);
+                break;
+            }
+        } else {
+            poll(NULL, 0, waitMs);
+        }
+    }
+
+    if (ferror(stdout)) stdoutClosed = true;
+    if (cancel) cancel(stream);
+    sigaction(SIGINT, &oldInt, NULL);
+    sigaction(SIGTERM, &oldTerm, NULL);
+    sigaction(SIGHUP, &oldHup, NULL);
+    sigaction(SIGPIPE, &oldPipe, NULL);
+
+    sig_atomic_t stopSig = __atomic_load_n(&gStopSig, __ATOMIC_ACQUIRE);
+    sig_atomic_t streamErr = __atomic_load_n(&gStreamError, __ATOMIC_ACQUIRE);
+
+    if (stopSig == SIGPIPE || stdoutClosed) {
+        gShouldExit = 1;
+        gExitCode = 128 + SIGPIPE;
+        return gExitCode;
+    }
+    if (stopSig == SIGHUP || orphaned) {
+        gShouldExit = 1;
+        gExitCode = 128 + SIGHUP;
+        return gExitCode;
+    }
+    if (streamErr != 0 && !timedOut) {
+        fprintf(stderr, "logstream: stream ended with error %d (%s)\n",
+                (int)streamErr, strerror((int)streamErr));
+        return 1;
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Builtin: ps
+// ---------------------------------------------------------------------------
+static int cmpKinfoPid(const void *a, const void *b) {
+    const struct kinfo_proc *pa = (const struct kinfo_proc *)a;
+    const struct kinfo_proc *pb = (const struct kinfo_proc *)b;
+    if (pa->kp_proc.p_pid < pb->kp_proc.p_pid) return -1;
+    if (pa->kp_proc.p_pid > pb->kp_proc.p_pid) return 1;
+    return 0;
+}
+
+static int cmdPs(int argc, char **argv) {
+    (void)argc; (void)argv;
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
+    size_t sz = 0;
+    if (sysctl(mib, 4, NULL, &sz, NULL, 0) != 0) {
+        fprintf(stderr, "ps: sysctl size failed: %s\n", strerror(errno));
+        return 1;
+    }
+    sz += sz / 4 + 4096;
+    struct kinfo_proc *procs = (struct kinfo_proc *)malloc(sz);
+    if (!procs) return 1;
+    if (sysctl(mib, 4, procs, &sz, NULL, 0) != 0) {
+        fprintf(stderr, "ps: sysctl read failed: %s\n", strerror(errno));
+        free(procs);
+        return 1;
+    }
+    size_t count = sz / sizeof(struct kinfo_proc);
+    qsort(procs, count, sizeof(struct kinfo_proc), cmpKinfoPid);
+
+    fx_proc_pidinfo_fn pidinfoFn = (fx_proc_pidinfo_fn)dlsym(RTLD_DEFAULT, "proc_pidinfo");
+    mach_timebase_info_data_t tb = {0, 0};
+    mach_timebase_info(&tb);
+    printf("%6s %6s %4s %7s %9s %s\n", "PID", "PPID", "THR", "RSS_MB", "CPU_MS", "NAME");
+    for (size_t i = 0; i < count; ++i) {
+        pid_t pid = procs[i].kp_proc.p_pid;
+        pid_t ppid = procs[i].kp_eproc.e_ppid;
+        int thr = -1;
+        double rssMb = 0.0;
+        uint64_t cpuMs = 0;
+        if (pidinfoFn && pid > 0) {
+            struct fx_proc_taskinfo ti;
+            memset(&ti, 0, sizeof(ti));
+            int got = pidinfoFn((int)pid, FX_PROC_PIDTASKINFO, 0, &ti, (int)sizeof(ti));
+            if (got == (int)sizeof(ti)) {
+                thr = ti.pti_threadnum;
+                rssMb = (double)ti.pti_resident_size / (1024.0 * 1024.0);
+                // proc_taskinfo reports Mach absolute time ticks; convert to milliseconds
+                // via mach_timebase_info (e.g. 24 MHz => 125/3 ns/tick, 19.2 MHz => 625/12 ns/tick).
+                uint64_t totalMach = ti.pti_total_user + ti.pti_total_system;
+                if (tb.denom > 0) {
+                    cpuMs = (uint64_t)(((__uint128_t)totalMach * tb.numer) / tb.denom / 1000000ULL);
+                } else {
+                    cpuMs = totalMach / 1000000ULL;
+                }
+            }
+        }
+        char comm[sizeof(procs[i].kp_proc.p_comm) + 1];
+        memcpy(comm, procs[i].kp_proc.p_comm, sizeof(procs[i].kp_proc.p_comm));
+        comm[sizeof(procs[i].kp_proc.p_comm)] = '\0';
+        if (thr >= 0) {
+            printf("%6d %6d %4d %7.1f %9llu %s\n", pid, ppid, thr, rssMb, (unsigned long long)cpuMs, comm);
+        } else {
+            printf("%6d %6d %4s %7s %9s %s\n", pid, ppid, "-", "-", "-", comm);
+        }
+    }
+    free(procs);
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Builtin: sysctl
+// ---------------------------------------------------------------------------
+static int cmdSysctl(int argc, char **argv) {
+    if (argc < 2) {
+        fprintf(stderr, "usage: sysctl <key...>\n");
+        return 1;
+    }
+    int rc = 0;
+    for (int i = 1; i < argc; ++i) {
+        const char *key = argv[i];
+        size_t sz = 0;
+        if (sysctlbyname(key, NULL, &sz, NULL, 0) != 0) {
+            fprintf(stderr, "sysctl: %s: %s\n", key, strerror(errno));
+            rc = 1;
+            continue;
+        }
+        if (sz == 0) {
+            printf("%s: (empty)\n", key);
+            continue;
+        }
+        size_t alloc = sz + 2;
+        unsigned char *buf = (unsigned char *)calloc(1, alloc);
+        if (!buf) return 1;
+        size_t got = sz;
+        if (sysctlbyname(key, buf, &got, NULL, 0) != 0) {
+            fprintf(stderr, "sysctl: %s: %s\n", key, strerror(errno));
+            free(buf);
+            rc = 1;
+            continue;
+        }
+        bool isPrintableStr = (got >= 1 && buf[got - 1] == '\0');
+        if (isPrintableStr) {
+            for (size_t k = 0; k + 1 < got; ++k) {
+                unsigned char c = buf[k];
+                if (c < 0x20 && c != '\n' && c != '\t' && c != '\r') {
+                    isPrintableStr = false;
+                    break;
+                }
+            }
+        }
+        if (isPrintableStr) {
+            printf("%s: %s\n", key, (const char *)buf);
+        } else if (got == 4) {
+            int32_t v = 0;
+            memcpy(&v, buf, 4);
+            printf("%s: %d (0x%08x)\n", key, v, (uint32_t)v);
+        } else if (got == 8) {
+            int64_t v = 0;
+            memcpy(&v, buf, 8);
+            printf("%s: %lld (0x%016llx)\n", key, (long long)v, (unsigned long long)v);
+        } else {
+            printf("%s: [%zu bytes]", key, got);
+            size_t show = got < 64 ? got : 64;
+            for (size_t k = 0; k < show; ++k) printf(" %02x", buf[k]);
+            if (got > show) printf(" ...");
+            putchar('\n');
+        }
+        free(buf);
+    }
+    return rc;
+}
+
+// ---------------------------------------------------------------------------
+// Builtin: ioreg
+// ---------------------------------------------------------------------------
+static void ioregWalk(const fx_iokit_api *io, fx_io_registry_entry_t entry, const char *plane,
+                      const char *filter, bool showProps, int depth) {
+    if (depth > 32 || ferror(stdout)) return;
+    char name[128] = {0};
+    char cls[128] = {0};
+    io->GetName(entry, name);
+    io->GetClass(entry, cls);
+    bool match = !filter || !*filter ||
+                 containsInsensitive(name, filter) ||
+                 containsInsensitive(cls, filter);
+    if (match) {
+        if (!filter || !*filter) {
+            for (int i = 0; i < depth; ++i) fputs("  ", stdout);
+        }
+        printf("+-o %s  <class %s>\n", name[0] ? name : "(unnamed)", cls[0] ? cls : "?");
+        if (showProps) {
+            CFMutableDictionaryRef props = NULL;
+            if (io->CreateCFProperties(entry, &props, kCFAllocatorDefault, 0) == 0 && props) {
+                @autoreleasepool {
+                    NSDictionary *dict = CFBridgingRelease(props);
+                    for (id k in [[dict allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+                        id v = dict[k];
+                        NSString *desc = [NSString stringWithFormat:@"%@", v];
+                        desc = [desc stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+                        if ((!filter || !*filter) && desc.length > 512) {
+                            desc = [[desc substringToIndex:509] stringByAppendingString:@"..."];
+                        } else if (desc.length > 8192) {
+                            desc = [[desc substringToIndex:8189] stringByAppendingString:@"..."];
+                        }
+                        if (!filter || !*filter) {
+                            for (int i = 0; i < depth + 1; ++i) fputs("  ", stdout);
+                        } else {
+                            fputs("    ", stdout);
+                        }
+                        printf("\"%s\" = %s\n", [k description].UTF8String, desc.UTF8String);
+                    }
+                }
+            }
+        }
+    }
+    fx_io_iterator_t iter = 0;
+    if (io->CreateIterator(entry, plane, 0, &iter) == 0 && iter) {
+        fx_io_object_t child;
+        while ((child = io->IteratorNext(iter)) != 0) {
+            ioregWalk(io, child, plane, filter, showProps, depth + 1);
+            io->ObjectRelease(child);
+        }
+        io->ObjectRelease(iter);
+    }
+}
+
+static int cmdIoreg(int argc, char **argv) {
+    fx_iokit_api io = {0};
+    if (!loadIOKit(&io)) {
+        fprintf(stderr, "ioreg: unable to load IOKit symbols\n");
+        return 1;
+    }
+    const char *plane = FX_IO_REG_PLANE_SERVICE;
+    const char *filter = NULL;
+    bool showProps = false;
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "-t") == 0) plane = FX_IO_REG_PLANE_DT;
+        else if (strcmp(argv[i], "-p") == 0) showProps = true;
+        else if (strcmp(argv[i], "-l") == 0) showProps = true;
+        else filter = argv[i];
+    }
+    if (filter && !showProps) {
+        // When filtering for a specific node, show its properties by default.
+        showProps = true;
+    }
+    fx_io_registry_entry_t root = io.GetRootEntry(MACH_PORT_NULL);
+    if (!root) {
+        fprintf(stderr, "ioreg: IORegistryGetRootEntry failed\n");
+        return 1;
+    }
+    ioregWalk(&io, root, plane, filter, showProps, 0);
+    io.ObjectRelease(root);
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Builtins: kill / killall
+// ---------------------------------------------------------------------------
+static int parseSignal(const char *arg) {
+    const char *s = arg + 1;
+    if (strcmp(s, "KILL") == 0 || strcmp(s, "9") == 0) return SIGKILL;
+    if (strcmp(s, "TERM") == 0 || strcmp(s, "15") == 0) return SIGTERM;
+    if (strcmp(s, "HUP") == 0 || strcmp(s, "1") == 0) return SIGHUP;
+    if (strcmp(s, "INT") == 0 || strcmp(s, "2") == 0) return SIGINT;
+    if (strcmp(s, "STOP") == 0) return SIGSTOP;
+    if (strcmp(s, "CONT") == 0) return SIGCONT;
+    if (strcmp(s, "USR1") == 0) return SIGUSR1;
+    if (strcmp(s, "USR2") == 0) return SIGUSR2;
+    int v = parseIntArg(s, -1);
+    return (v >= 0 && v < 64) ? v : -1;
+}
+
+static int cmdKill(int argc, char **argv) {
+    int sig = SIGTERM;
+    int i = 1;
+    if (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
+        int s = parseSignal(argv[i]);
+        if (s < 0) {
+            fprintf(stderr, "kill: invalid signal %s\n", argv[i]);
+            return 1;
+        }
+        sig = s;
+        i++;
+    }
+    if (i >= argc) {
+        fprintf(stderr, "usage: kill [-9|-15|-SIG] <pid...>\n");
+        return 1;
+    }
+    int rc = 0;
+    for (; i < argc; ++i) {
+        int pid = parseIntArg(argv[i], -1);
+        if (pid <= 0) {
+            fprintf(stderr, "kill: invalid pid %s\n", argv[i]);
+            rc = 1;
+            continue;
+        }
+        if (kill((pid_t)pid, sig) != 0) {
+            fprintf(stderr, "kill(%d, %d): %s\n", pid, sig, strerror(errno));
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+static int cmdKillall(int argc, char **argv) {
+    int sig = SIGTERM;
+    int i = 1;
+    if (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
+        int s = parseSignal(argv[i]);
+        if (s < 0) {
+            fprintf(stderr, "killall: invalid signal %s\n", argv[i]);
+            return 1;
+        }
+        sig = s;
+        i++;
+    }
+    if (i >= argc) {
+        fprintf(stderr, "usage: killall [-9|-15|-SIG] <name>\n");
+        return 1;
+    }
+    const char *target = argv[i];
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
+    size_t sz = 0;
+    if (sysctl(mib, 4, NULL, &sz, NULL, 0) != 0) return 1;
+    sz += sz / 4 + 4096;
+    struct kinfo_proc *procs = (struct kinfo_proc *)malloc(sz);
+    if (!procs) return 1;
+    if (sysctl(mib, 4, procs, &sz, NULL, 0) != 0) { free(procs); return 1; }
+    size_t count = sz / sizeof(struct kinfo_proc);
+    int killed = 0;
+    for (size_t k = 0; k < count; ++k) {
+        pid_t pid = procs[k].kp_proc.p_pid;
+        if (pid <= 1 || pid == getpid()) continue;
+        char comm[sizeof(procs[k].kp_proc.p_comm) + 1];
+        memcpy(comm, procs[k].kp_proc.p_comm, sizeof(procs[k].kp_proc.p_comm));
+        comm[sizeof(procs[k].kp_proc.p_comm)] = '\0';
+        if (strcmp(comm, target) == 0) {
+            if (kill(pid, sig) == 0) {
+                printf("killed %s[%d]\n", comm, pid);
+                killed++;
+            } else {
+                fprintf(stderr, "kill(%d): %s\n", pid, strerror(errno));
+            }
+        }
+    }
+    free(procs);
+    if (!killed) {
+        fprintf(stderr, "killall: no matching process '%s'\n", target);
+        return 1;
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Filesystem builtins
+// ---------------------------------------------------------------------------
+static void formatMode(mode_t m, char out[11]) {
+    out[0] = S_ISDIR(m) ? 'd' : S_ISLNK(m) ? 'l' : S_ISCHR(m) ? 'c' :
+             S_ISBLK(m) ? 'b' : S_ISFIFO(m) ? 'p' : S_ISSOCK(m) ? 's' : '-';
+    out[1] = (m & S_IRUSR) ? 'r' : '-';
+    out[2] = (m & S_IWUSR) ? 'w' : '-';
+    out[3] = (m & S_IXUSR) ? 'x' : '-';
+    out[4] = (m & S_IRGRP) ? 'r' : '-';
+    out[5] = (m & S_IWGRP) ? 'w' : '-';
+    out[6] = (m & S_IXGRP) ? 'x' : '-';
+    out[7] = (m & S_IROTH) ? 'r' : '-';
+    out[8] = (m & S_IWOTH) ? 'w' : '-';
+    out[9] = (m & S_IXOTH) ? 'x' : '-';
+    out[10] = '\0';
+}
+
+static void printLsEntry(const char *fullPath, const char *name, bool longFmt) {
+    if (!longFmt) {
+        puts(name);
+        return;
+    }
+    struct stat st;
+    if (lstat(fullPath, &st) != 0) {
+        printf("? %s (%s)\n", name, strerror(errno));
+        return;
+    }
+    char mode[11];
+    formatMode(st.st_mode, mode);
+    char tbuf[32];
+    struct tm tm;
+    localtime_r(&st.st_mtime, &tm);
+    strftime(tbuf, sizeof(tbuf), "%Y-%m-%d %H:%M", &tm);
+    if (S_ISLNK(st.st_mode)) {
+        char target[PATH_MAX];
+        ssize_t n = readlink(fullPath, target, sizeof(target) - 1);
+        if (n >= 0) {
+            target[n] = '\0';
+            printf("%s %3u %5u %5u %10lld %s %s -> %s\n",
+                   mode, (unsigned)st.st_nlink, st.st_uid, st.st_gid,
+                   (long long)st.st_size, tbuf, name, target);
+            return;
+        }
+    }
+    printf("%s %3u %5u %5u %10lld %s %s\n",
+           mode, (unsigned)st.st_nlink, st.st_uid, st.st_gid,
+           (long long)st.st_size, tbuf, name);
+}
+
+static int cmpStrPtr(const void *a, const void *b) {
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static int cmdLs(int argc, char **argv) {
+    bool showAll = false, longFmt = false;
+    int i = 1;
+    while (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
+        for (const char *p = argv[i] + 1; *p; ++p) {
+            if (*p == 'a') showAll = true;
+            else if (*p == 'l') longFmt = true;
+        }
+        i++;
+    }
+    const char *defaultPath = ".";
+    char *const *paths = (i < argc) ? (argv + i) : (char *const *)&defaultPath;
+    int npaths = (i < argc) ? (argc - i) : 1;
+    int rc = 0;
+    for (int p = 0; p < npaths; ++p) {
+        const char *path = paths[p];
+        struct stat st;
+        if (lstat(path, &st) != 0) {
+            fprintf(stderr, "ls: %s: %s\n", path, strerror(errno));
+            rc = 1;
+            continue;
+        }
+        if (!S_ISDIR(st.st_mode)) {
+            printLsEntry(path, path, longFmt);
+            continue;
+        }
+        if (npaths > 1) printf("%s:\n", path);
+        DIR *d = opendir(path);
+        if (!d) {
+            fprintf(stderr, "ls: %s: %s\n", path, strerror(errno));
+            rc = 1;
+            continue;
+        }
+        char **names = NULL;
+        size_t cap = 0, cnt = 0;
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            if (!showAll && de->d_name[0] == '.') continue;
+            if (cnt == cap) {
+                cap = cap ? cap * 2 : 64;
+                names = (char **)realloc(names, cap * sizeof(char *));
+            }
+            names[cnt++] = strdup(de->d_name);
+        }
+        closedir(d);
+        if (cnt > 1) qsort(names, cnt, sizeof(char *), cmpStrPtr);
+        for (size_t k = 0; k < cnt; ++k) {
+            char full[PATH_MAX];
+            snprintf(full, sizeof(full), "%s/%s", path, names[k]);
+            printLsEntry(full, names[k], longFmt);
+            free(names[k]);
+        }
+        free(names);
+    }
+    return rc;
+}
+
+static int cmdCat(int argc, char **argv) {
+    char buf[16384];
+    if (argc < 2) {
+        size_t n;
+        while ((n = fread(buf, 1, sizeof(buf), stdin)) > 0) {
+            fwrite(buf, 1, n, stdout);
+            if (ferror(stdout)) return 1;
+        }
+        return 0;
+    }
+    int rc = 0;
+    for (int i = 1; i < argc; ++i) {
+        FILE *f = (strcmp(argv[i], "-") == 0) ? stdin : fopen(argv[i], "rb");
+        if (!f) {
+            fprintf(stderr, "cat: %s: %s\n", argv[i], strerror(errno));
+            rc = 1;
+            continue;
+        }
+        size_t n;
+        while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+            fwrite(buf, 1, n, stdout);
+            if (ferror(stdout)) { rc = 1; break; }
+        }
+        if (f != stdin) fclose(f);
+        if (ferror(stdout)) break;
+    }
+    return rc;
+}
+
+static int cmdHead(int argc, char **argv) {
+    int n = 20, i = 1;
+    if (i < argc && strcmp(argv[i], "-n") == 0 && i + 1 < argc) {
+        n = parseIntArg(argv[i + 1], 20);
+        i += 2;
+    } else if (i < argc && strncmp(argv[i], "-n", 2) == 0 && argv[i][2]) {
+        n = parseIntArg(argv[i] + 2, 20);
+        i++;
+    }
+    if (n < 0) n = 0;
+    char *line = NULL;
+    size_t cap = 0;
+    int rc = 0;
+    int files = argc - i;
+    for (int k = 0; k < (files ? files : 1); ++k) {
+        FILE *f = files ? fopen(argv[i + k], "r") : stdin;
+        if (!f) {
+            fprintf(stderr, "head: %s: %s\n", argv[i + k], strerror(errno));
+            rc = 1;
+            continue;
+        }
+        int seen = 0;
+        ssize_t len;
+        while (seen < n && (len = getline(&line, &cap, f)) > 0) {
+            fwrite(line, 1, (size_t)len, stdout);
+            if (ferror(stdout)) { rc = 1; break; }
+            seen++;
+        }
+        if (f != stdin) fclose(f);
+        if (ferror(stdout)) break;
+    }
+    free(line);
+    return rc;
+}
+
+static int cmdTail(int argc, char **argv) {
+    int n = 20, i = 1;
+    if (i < argc && strcmp(argv[i], "-n") == 0 && i + 1 < argc) {
+        n = parseIntArg(argv[i + 1], 20);
+        i += 2;
+    } else if (i < argc && strncmp(argv[i], "-n", 2) == 0 && argv[i][2]) {
+        n = parseIntArg(argv[i] + 2, 20);
+        i++;
+    }
+    if (n <= 0) return 0;
+    char **ring = (char **)calloc((size_t)n, sizeof(char *));
+    if (!ring) return 1;
+    int rc = 0;
+    int files = argc - i;
+    for (int k = 0; k < (files ? files : 1); ++k) {
+        FILE *f = files ? fopen(argv[i + k], "r") : stdin;
+        if (!f) {
+            fprintf(stderr, "tail: %s: %s\n", argv[i + k], strerror(errno));
+            rc = 1;
+            continue;
+        }
+        char *line = NULL;
+        size_t cap = 0;
+        size_t total = 0;
+        while (getline(&line, &cap, f) > 0) {
+            size_t slot = total % (size_t)n;
+            free(ring[slot]);
+            ring[slot] = strdup(line);
+            total++;
+        }
+        free(line);
+        if (f != stdin) fclose(f);
+        size_t count = total < (size_t)n ? total : (size_t)n;
+        size_t start = total < (size_t)n ? 0 : (total % (size_t)n);
+        for (size_t j = 0; j < count; ++j) {
+            size_t slot = (start + j) % (size_t)n;
+            if (ring[slot]) {
+                if (!ferror(stdout)) fputs(ring[slot], stdout);
+                free(ring[slot]);
+                ring[slot] = NULL;
+            }
+        }
+        if (ferror(stdout)) { rc = 1; break; }
+    }
+    free(ring);
+    return rc;
+}
+
+static int cmdGrep(int argc, char **argv) {
+    bool ignoreCase = false, showLineNum = false, invert = false;
+    int i = 1;
+    while (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
+        for (const char *p = argv[i] + 1; *p; ++p) {
+            if (*p == 'i') ignoreCase = true;
+            else if (*p == 'n') showLineNum = true;
+            else if (*p == 'v') invert = true;
+        }
+        i++;
+    }
+    if (i >= argc) {
+        fprintf(stderr, "usage: grep [-inv] <pattern> [file...]\n");
+        return 2;
+    }
+    const char *pat = argv[i++];
+    int files = argc - i;
+    int matches = 0;
+    char *line = NULL;
+    size_t cap = 0;
+    for (int k = 0; k < (files ? files : 1); ++k) {
+        const char *fname = files ? argv[i + k] : NULL;
+        FILE *f = fname ? fopen(fname, "r") : stdin;
+        if (!f) {
+            fprintf(stderr, "grep: %s: %s\n", fname, strerror(errno));
+            continue;
+        }
+        size_t lno = 0;
+        ssize_t len;
+        while ((len = getline(&line, &cap, f)) > 0) {
+            lno++;
+            bool hit = ignoreCase ? containsInsensitive(line, pat) : (strstr(line, pat) != NULL);
+            if (invert) hit = !hit;
+            if (hit) {
+                matches++;
+                if (files > 1) printf("%s:", fname);
+                if (showLineNum) printf("%zu:", lno);
+                fwrite(line, 1, (size_t)len, stdout);
+                if (ferror(stdout)) break;
+            }
+        }
+        if (f != stdin) fclose(f);
+        if (ferror(stdout)) break;
+    }
+    free(line);
+    return matches > 0 ? 0 : 1;
+}
+
+static void findWalk(const char *dir, const char *substr, int depth) {
+    if (depth > 32 || ferror(stdout)) return;
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL && !ferror(stdout)) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        char full[PATH_MAX];
+        if (strcmp(dir, "/") == 0) snprintf(full, sizeof(full), "/%s", de->d_name);
+        else snprintf(full, sizeof(full), "%s/%s", dir, de->d_name);
+        if (!substr || containsInsensitive(full, substr)) puts(full);
+        struct stat st;
+        if (lstat(full, &st) == 0 && S_ISDIR(st.st_mode)) {
+            findWalk(full, substr, depth + 1);
+        }
+    }
+    closedir(d);
+}
+
+static int cmdFind(int argc, char **argv) {
+    const char *dir = argc >= 2 ? argv[1] : ".";
+    const char *substr = argc >= 3 ? argv[2] : NULL;
+    if (!substr || containsInsensitive(dir, substr)) puts(dir);
+    findWalk(dir, substr, 0);
+    return 0;
+}
+
+static int cmdStat(int argc, char **argv) {
+    if (argc < 2) { fprintf(stderr, "usage: stat <path...>\n"); return 1; }
+    int rc = 0;
+    for (int i = 1; i < argc; ++i) {
+        struct stat st;
+        if (lstat(argv[i], &st) != 0) {
+            fprintf(stderr, "stat: %s: %s\n", argv[i], strerror(errno));
+            rc = 1;
+            continue;
+        }
+        char mode[11];
+        formatMode(st.st_mode, mode);
+        printf("  File: %s\n  Size: %lld  Mode: %s (%04o)  Uid: %u  Gid: %u  Links: %u  Mtime: %ld\n",
+               argv[i], (long long)st.st_size, mode, (unsigned)(st.st_mode & 07777),
+               st.st_uid, st.st_gid, (unsigned)st.st_nlink, (long)st.st_mtime);
+    }
+    return rc;
+}
+
+static int rmRecursive(const char *path, bool force) {
+    struct stat st;
+    if (lstat(path, &st) != 0) {
+        if (force && errno == ENOENT) return 0;
+        fprintf(stderr, "rm: %s: %s\n", path, strerror(errno));
+        return 1;
+    }
+    if (S_ISDIR(st.st_mode)) {
+        DIR *d = opendir(path);
+        if (!d) {
+            fprintf(stderr, "rm: %s: %s\n", path, strerror(errno));
+            return 1;
+        }
+        int rc = 0;
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+            char child[PATH_MAX];
+            snprintf(child, sizeof(child), "%s/%s", path, de->d_name);
+            rc |= rmRecursive(child, force);
+        }
+        closedir(d);
+        if (rmdir(path) != 0) {
+            fprintf(stderr, "rm: %s: %s\n", path, strerror(errno));
+            return 1;
+        }
+        return rc;
+    }
+    if (unlink(path) != 0) {
+        if (force && errno == ENOENT) return 0;
+        fprintf(stderr, "rm: %s: %s\n", path, strerror(errno));
+        return 1;
+    }
+    return 0;
+}
+
+static int cmdRm(int argc, char **argv) {
+    bool rec = false, force = false;
+    int i = 1;
+    while (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
+        for (const char *p = argv[i] + 1; *p; ++p) {
+            if (*p == 'r' || *p == 'R') rec = true;
+            else if (*p == 'f') force = true;
+        }
+        i++;
+    }
+    if (i >= argc) { fprintf(stderr, "usage: rm [-rf] <path...>\n"); return 1; }
+    int rc = 0;
+    for (; i < argc; ++i) {
+        if (rec) {
+            rc |= rmRecursive(argv[i], force);
+        } else if (unlink(argv[i]) != 0) {
+            if (!(force && errno == ENOENT)) {
+                fprintf(stderr, "rm: %s: %s\n", argv[i], strerror(errno));
+                rc = 1;
+            }
+        }
+    }
+    return rc;
+}
+
+static int mkdirP(const char *path) {
+    char tmp[PATH_MAX];
+    if (strlcpy(tmp, path, sizeof(tmp)) >= sizeof(tmp)) return -1;
+    for (char *p = tmp + 1; *p; ++p) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return -1;
+            *p = '/';
+        }
+    }
+    if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return -1;
+    return 0;
+}
+
+static int cmdMkdir(int argc, char **argv) {
+    bool parents = false;
+    int i = 1;
+    while (i < argc && strcmp(argv[i], "-p") == 0) { parents = true; i++; }
+    if (i >= argc) { fprintf(stderr, "usage: mkdir [-p] <path...>\n"); return 1; }
+    int rc = 0;
+    for (; i < argc; ++i) {
+        int r = parents ? mkdirP(argv[i]) : mkdir(argv[i], 0755);
+        if (r != 0) {
+            fprintf(stderr, "mkdir: %s: %s\n", argv[i], strerror(errno));
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+static int cmdCp(int argc, char **argv) {
+    if (argc != 3) { fprintf(stderr, "usage: cp <src> <dst>\n"); return 1; }
+    int in = open(argv[1], O_RDONLY);
+    if (in < 0) { fprintf(stderr, "cp: %s: %s\n", argv[1], strerror(errno)); return 1; }
+    struct stat st;
+    fstat(in, &st);
+    int out = open(argv[2], O_WRONLY | O_CREAT | O_TRUNC, st.st_mode & 0777);
+    if (out < 0) {
+        fprintf(stderr, "cp: %s: %s\n", argv[2], strerror(errno));
+        close(in);
+        return 1;
+    }
+    char buf[32768];
+    ssize_t n;
+    int rc = 0;
+    while ((n = read(in, buf, sizeof(buf))) > 0) {
+        ssize_t off = 0;
+        while (off < n) {
+            ssize_t w = write(out, buf + off, (size_t)(n - off));
+            if (w <= 0) { fprintf(stderr, "cp: write failed: %s\n", strerror(errno)); rc = 1; break; }
+            off += w;
+        }
+        if (rc) break;
+    }
+    close(in);
+    close(out);
+    return rc;
+}
+
+static int cmdMv(int argc, char **argv) {
+    if (argc != 3) { fprintf(stderr, "usage: mv <src> <dst>\n"); return 1; }
+    if (rename(argv[1], argv[2]) != 0) {
+        fprintf(stderr, "mv: %s -> %s: %s\n", argv[1], argv[2], strerror(errno));
+        return 1;
+    }
+    return 0;
+}
+
+static int cmdChmod(int argc, char **argv) {
+    if (argc < 3) { fprintf(stderr, "usage: chmod <octal> <path...>\n"); return 1; }
+    char *end = NULL;
+    long mode = strtol(argv[1], &end, 8);
+    if (end == argv[1] || *end != '\0' || mode < 0 || mode > 07777) {
+        fprintf(stderr, "chmod: invalid octal mode '%s'\n", argv[1]);
+        return 1;
+    }
+    int rc = 0;
+    for (int i = 2; i < argc; ++i) {
+        if (chmod(argv[i], (mode_t)mode) != 0) {
+            fprintf(stderr, "chmod: %s: %s\n", argv[i], strerror(errno));
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+static int cmdHexdump(int argc, char **argv) {
+    if (argc < 2) { fprintf(stderr, "usage: hexdump <file> [offset] [len]\n"); return 1; }
+    unsigned long long off = (argc >= 3) ? strtoull(argv[2], NULL, 0) : 0ULL;
+    unsigned long long len = (argc >= 4) ? strtoull(argv[3], NULL, 0) : 256ULL;
+    int fd = open(argv[1], O_RDONLY);
+    if (fd < 0) { fprintf(stderr, "hexdump: %s: %s\n", argv[1], strerror(errno)); return 1; }
+    if (lseek(fd, (off_t)off, SEEK_SET) < 0) {
+        fprintf(stderr, "hexdump: seek failed: %s\n", strerror(errno));
+        close(fd);
+        return 1;
+    }
+    unsigned char buf[16];
+    unsigned long long done = 0;
+    while (done < len) {
+        size_t want = (size_t)((len - done) < 16 ? (len - done) : 16);
+        ssize_t n = read(fd, buf, want);
+        if (n <= 0) break;
+        printf("%08llx  ", off + done);
+        for (int i = 0; i < 16; ++i) {
+            if (i == 8) putchar(' ');
+            if (i < n) printf("%02x ", buf[i]);
+            else fputs("   ", stdout);
+        }
+        fputs(" |", stdout);
+        for (int i = 0; i < n; ++i) {
+            putchar((buf[i] >= 0x20 && buf[i] <= 0x7e) ? buf[i] : '.');
+        }
+        puts("|");
+        if (ferror(stdout)) break;
+        done += (unsigned long long)n;
+    }
+    close(fd);
+    return 0;
+}
+
+static int cmdPwd(int argc, char **argv) {
+    (void)argc; (void)argv;
+    char cwd[PATH_MAX];
+    if (!getcwd(cwd, sizeof(cwd))) { fprintf(stderr, "pwd: %s\n", strerror(errno)); return 1; }
+    puts(cwd);
+    return 0;
+}
+
+static int cmdCd(int argc, char **argv) {
+    const char *dir = (argc >= 2) ? argv[1] : getenv("HOME");
+    if (!dir || !*dir) dir = "/";
+    if (chdir(dir) != 0) { fprintf(stderr, "cd: %s: %s\n", dir, strerror(errno)); return 1; }
+    char cwd[PATH_MAX];
+    if (getcwd(cwd, sizeof(cwd))) setenv("PWD", cwd, 1);
+    return 0;
+}
+
+static int cmdEcho(int argc, char **argv) {
+    bool nl = true;
+    int i = 1;
+    if (i < argc && strcmp(argv[i], "-n") == 0) { nl = false; i++; }
+    for (; i < argc; ++i) {
+        fputs(argv[i], stdout);
+        if (i + 1 < argc) putchar(' ');
+    }
+    if (nl) putchar('\n');
+    return 0;
+}
+
+extern char **environ;
+static int cmdEnv(int argc, char **argv) {
+    (void)argc; (void)argv;
+    for (char **e = environ; e && *e; ++e) puts(*e);
+    return 0;
+}
+
+static int cmdExport(int argc, char **argv) {
+    for (int i = 1; i < argc; ++i) {
+        char *eq = strchr(argv[i], '=');
+        if (!eq || eq == argv[i]) continue;
+        *eq = '\0';
+        setenv(argv[i], eq + 1, 1);
+        *eq = '=';
+    }
+    return 0;
+}
+
+static int cmdId(int argc, char **argv) {
+    (void)argc; (void)argv;
+    uid_t uid = getuid(), euid = geteuid();
+    gid_t gid = getgid(), egid = getegid();
+    struct passwd *pw = getpwuid(uid);
+    struct group *gr = getgrgid(gid);
+    printf("uid=%u(%s) gid=%u(%s) euid=%u egid=%u\n",
+           uid, pw ? pw->pw_name : "?", gid, gr ? gr->gr_name : "?", euid, egid);
+    return 0;
+}
+
+static int cmdUname(int argc, char **argv) {
+    struct utsname u;
+    if (uname(&u) != 0) return 1;
+    if (argc >= 2 && strcmp(argv[1], "-a") == 0) {
+        printf("%s %s %s %s %s\n", u.sysname, u.nodename, u.release, u.version, u.machine);
+    } else if (argc >= 2 && strcmp(argv[1], "-r") == 0) {
+        puts(u.release);
+    } else if (argc >= 2 && strcmp(argv[1], "-m") == 0) {
+        puts(u.machine);
+    } else {
+        puts(u.sysname);
+    }
+    return 0;
+}
+
+static int cmdUptime(int argc, char **argv) {
+    (void)argc; (void)argv;
+    struct timeval boottime;
+    size_t sz = sizeof(boottime);
+    if (sysctlbyname("kern.boottime", &boottime, &sz, NULL, 0) != 0) {
+        fprintf(stderr, "uptime: kern.boottime failed: %s\n", strerror(errno));
+        return 1;
+    }
+    time_t now = time(NULL);
+    long up = (long)(now - boottime.tv_sec);
+    if (up < 0) up = 0;
+    printf("up %ldd %02ld:%02ld:%02ld\n", up / 86400, (up % 86400) / 3600, (up % 3600) / 60, up % 60);
+    return 0;
+}
+
+static int cmdDf(int argc, char **argv) {
+    printf("%-12s %-10s %10s %10s %10s %s\n", "FS", "TYPE", "SIZE_MB", "USED_MB", "AVAIL_MB", "MOUNT");
+    if (argc >= 2) {
+        for (int i = 1; i < argc; ++i) {
+            struct statfs s;
+            if (statfs(argv[i], &s) != 0) { fprintf(stderr, "df: %s: %s\n", argv[i], strerror(errno)); continue; }
+            double bs = (double)s.f_bsize / (1024.0 * 1024.0);
+            double tot = (double)s.f_blocks * bs;
+            double avail = (double)s.f_bavail * bs;
+            double used = tot - (double)s.f_bfree * bs;
+            printf("%-12s %-10s %10.1f %10.1f %10.1f %s\n",
+                   s.f_mntfromname, s.f_fstypename, tot, used, avail, s.f_mntonname);
+        }
+        return 0;
+    }
+    struct statfs *mnts = NULL;
+    int n = getmntinfo(&mnts, MNT_NOWAIT);
+    for (int i = 0; i < n; ++i) {
+        double bs = (double)mnts[i].f_bsize / (1024.0 * 1024.0);
+        double tot = (double)mnts[i].f_blocks * bs;
+        double avail = (double)mnts[i].f_bavail * bs;
+        double used = tot - (double)mnts[i].f_bfree * bs;
+        printf("%-12s %-10s %10.1f %10.1f %10.1f %s\n",
+               mnts[i].f_mntfromname, mnts[i].f_fstypename, tot, used, avail, mnts[i].f_mntonname);
+    }
+    return 0;
+}
+
+static int cmdExit(int argc, char **argv) {
+    gShouldExit = 1;
+    gExitCode = (argc >= 2) ? parseIntArg(argv[1], gLastStatus) : gLastStatus;
+    return gExitCode;
+}
+
+// ---------------------------------------------------------------------------
+// Command dispatch, tokenizer, redirection, pipes, and chaining
+// ---------------------------------------------------------------------------
+typedef int (*builtin_fn)(int argc, char **argv);
+typedef struct { const char *name; builtin_fn fn; } builtin_entry;
+
+static const builtin_entry kBuiltins[] = {
+    {"help",      cmdHelp},
+    {"dmesg",     cmdDmesg},
+    {"logstream", cmdLogstream},
+    {"ps",        cmdPs},
+    {"sysctl",    cmdSysctl},
+    {"ioreg",     cmdIoreg},
+    {"kill",      cmdKill},
+    {"killall",   cmdKillall},
+    {"ls",        cmdLs},
+    {"cat",       cmdCat},
+    {"head",      cmdHead},
+    {"tail",      cmdTail},
+    {"grep",      cmdGrep},
+    {"find",      cmdFind},
+    {"stat",      cmdStat},
+    {"rm",        cmdRm},
+    {"mkdir",     cmdMkdir},
+    {"cp",        cmdCp},
+    {"mv",        cmdMv},
+    {"chmod",     cmdChmod},
+    {"hexdump",   cmdHexdump},
+    {"pwd",       cmdPwd},
+    {"cd",        cmdCd},
+    {"echo",      cmdEcho},
+    {"env",       cmdEnv},
+    {"export",    cmdExport},
+    {"id",        cmdId},
+    {"uname",     cmdUname},
+    {"uptime",    cmdUptime},
+    {"df",        cmdDf},
+    {"exit",      cmdExit},
+    {NULL,        NULL},
+};
+
+static builtin_fn findBuiltin(const char *name) {
+    for (int i = 0; kBuiltins[i].name; ++i) {
+        if (strcmp(name, kBuiltins[i].name) == 0) return kBuiltins[i].fn;
+    }
+    return NULL;
+}
+
+enum TokKind { TOK_WORD, TOK_SEMI, TOK_AND, TOK_OR, TOK_PIPE, TOK_REDIR_OUT, TOK_REDIR_APP, TOK_REDIR_IN, TOK_END };
+typedef struct { enum TokKind kind; char *text; } Token;
+
+static Token *tokenize(const char *src, size_t *outCount) {
+    size_t cap = 32, count = 0;
+    Token *toks = (Token *)malloc(cap * sizeof(Token));
+    const char *p = src;
+    while (*p) {
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (!*p || *p == '#') break;
+        if (count + 2 >= cap) {
+            cap *= 2;
+            toks = (Token *)realloc(toks, cap * sizeof(Token));
+        }
+        if (p[0] == '&' && p[1] == '&') { toks[count++] = (Token){TOK_AND, NULL}; p += 2; continue; }
+        if (p[0] == '|' && p[1] == '|') { toks[count++] = (Token){TOK_OR, NULL}; p += 2; continue; }
+        if (p[0] == '>' && p[1] == '>') { toks[count++] = (Token){TOK_REDIR_APP, NULL}; p += 2; continue; }
+        if (*p == ';') { toks[count++] = (Token){TOK_SEMI, NULL}; p++; continue; }
+        if (*p == '|') { toks[count++] = (Token){TOK_PIPE, NULL}; p++; continue; }
+        if (*p == '>') { toks[count++] = (Token){TOK_REDIR_OUT, NULL}; p++; continue; }
+        if (*p == '<') { toks[count++] = (Token){TOK_REDIR_IN, NULL}; p++; continue; }
+
+        size_t wcap = 64, wlen = 0;
+        char *w = (char *)malloc(wcap);
+        while (*p && !isspace((unsigned char)*p) &&
+               *p != ';' && *p != '|' && *p != '>' && *p != '<' &&
+               !(p[0] == '&' && p[1] == '&')) {
+            if (*p == '\'' || *p == '"') {
+                char q = *p++;
+                while (*p && *p != q) {
+                    if (q == '"' && *p == '\\' && p[1]) p++;
+                    if (wlen + 2 >= wcap) { wcap *= 2; w = (char *)realloc(w, wcap); }
+                    w[wlen++] = *p++;
+                }
+                if (*p == q) p++;
+            } else if (*p == '\\' && p[1]) {
+                p++;
+                if (wlen + 2 >= wcap) { wcap *= 2; w = (char *)realloc(w, wcap); }
+                w[wlen++] = *p++;
+            } else {
+                if (wlen + 2 >= wcap) { wcap *= 2; w = (char *)realloc(w, wcap); }
+                w[wlen++] = *p++;
+            }
+        }
+        w[wlen] = '\0';
+        toks[count++] = (Token){TOK_WORD, w};
+    }
+    toks[count++] = (Token){TOK_END, NULL};
+    *outCount = count;
+    return toks;
+}
+
+static void freeTokens(Token *toks, size_t count) {
+    for (size_t i = 0; i < count; ++i) free(toks[i].text);
+    free(toks);
+}
+
+static int runSimple(Token *toks, size_t start, size_t end, bool inSubprocess) {
+    char *argv[256];
+    int argc = 0;
+    const char *redirOut = NULL, *redirIn = NULL;
+    bool append = false;
+    for (size_t i = start; i < end; ++i) {
+        if ((toks[i].kind == TOK_REDIR_OUT || toks[i].kind == TOK_REDIR_APP) && i + 1 < end && toks[i + 1].kind == TOK_WORD) {
+            redirOut = toks[i + 1].text;
+            append = (toks[i].kind == TOK_REDIR_APP);
+            i++;
+        } else if (toks[i].kind == TOK_REDIR_IN && i + 1 < end && toks[i + 1].kind == TOK_WORD) {
+            redirIn = toks[i + 1].text;
+            i++;
+        } else if (toks[i].kind == TOK_WORD && argc < 255) {
+            argv[argc++] = toks[i].text;
+        }
+    }
+    argv[argc] = NULL;
+    if (argc == 0) return 0;
+
+    int savedIn = -1, savedOut = -1;
+    if (redirIn) {
+        int fd = open(redirIn, O_RDONLY);
+        if (fd < 0) { fprintf(stderr, "fuxi-sh: %s: %s\n", redirIn, strerror(errno)); return 1; }
+        if (!inSubprocess) savedIn = dup(STDIN_FILENO);
+        dup2(fd, STDIN_FILENO);
+        close(fd);
+    }
+    if (redirOut) {
+        int flags = O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC);
+        int fd = open(redirOut, flags, 0644);
+        if (fd < 0) {
+            fprintf(stderr, "fuxi-sh: %s: %s\n", redirOut, strerror(errno));
+            if (savedIn >= 0) { dup2(savedIn, STDIN_FILENO); close(savedIn); }
+            return 1;
+        }
+        if (!inSubprocess) savedOut = dup(STDOUT_FILENO);
+        dup2(fd, STDOUT_FILENO);
+        close(fd);
+    }
+
+    int rc = 0;
+    builtin_fn fn = findBuiltin(argv[0]);
+    if (fn) {
+        rc = fn(argc, argv);
+        fflush(stdout);
+        fflush(stderr);
+    } else {
+        if (inSubprocess) {
+            execvp(argv[0], argv);
+            fprintf(stderr, "fuxi-sh: %s: %s\n", argv[0], strerror(errno));
+            _exit(127);
+        }
+        pid_t pid = fork();
+        if (pid < 0) {
+            fprintf(stderr, "fuxi-sh: fork failed: %s\n", strerror(errno));
+            rc = 1;
+        } else if (pid == 0) {
+            execvp(argv[0], argv);
+            fprintf(stderr, "fuxi-sh: %s: %s\n", argv[0], strerror(errno));
+            _exit(127);
+        } else {
+            int status = 0;
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+            rc = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+        }
+    }
+
+    if (savedOut >= 0) { dup2(savedOut, STDOUT_FILENO); close(savedOut); }
+    if (savedIn >= 0) { dup2(savedIn, STDIN_FILENO); close(savedIn); }
+    return rc;
+}
+
+static int runPipeline(Token *toks, size_t start, size_t end) {
+    size_t segStarts[32], segEnds[32];
+    int nsegs = 0;
+    size_t s = start;
+    for (size_t i = start; i <= end; ++i) {
+        if (i == end || toks[i].kind == TOK_PIPE) {
+            if (nsegs < 32) {
+                segStarts[nsegs] = s;
+                segEnds[nsegs] = i;
+                nsegs++;
+            }
+            s = i + 1;
+        }
+    }
+    if (nsegs == 1) return runSimple(toks, segStarts[0], segEnds[0], false);
+
+    int prevRead = -1;
+    pid_t pids[32];
+    for (int k = 0; k < nsegs; ++k) {
+        int pfd[2] = {-1, -1};
+        if (k + 1 < nsegs && pipe(pfd) != 0) {
+            if (prevRead >= 0) close(prevRead);
+            return 1;
+        }
+        pid_t pid = fork();
+        if (pid < 0) {
+            if (prevRead >= 0) close(prevRead);
+            if (pfd[0] >= 0) { close(pfd[0]); close(pfd[1]); }
+            return 1;
+        }
+        if (pid == 0) {
+            if (prevRead >= 0) { dup2(prevRead, STDIN_FILENO); close(prevRead); }
+            if (pfd[1] >= 0) { dup2(pfd[1], STDOUT_FILENO); close(pfd[0]); close(pfd[1]); }
+            int rc = runSimple(toks, segStarts[k], segEnds[k], true);
+            fflush(stdout);
+            fflush(stderr);
+            _exit(rc);
+        }
+        pids[k] = pid;
+        if (prevRead >= 0) close(prevRead);
+        if (pfd[1] >= 0) close(pfd[1]);
+        prevRead = pfd[0];
+    }
+    int lastRc = 0;
+    for (int k = 0; k < nsegs; ++k) {
+        int status = 0;
+        while (waitpid(pids[k], &status, 0) < 0 && errno == EINTR) {}
+        if (k + 1 == nsegs) {
+            lastRc = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+        }
+    }
+    return lastRc;
+}
+
+static int evalLine(const char *line) {
+    size_t count = 0;
+    Token *toks = tokenize(line, &count);
+    size_t pos = 0;
+    int status = 0;
+    bool skipNext = false;
+    while (pos < count && toks[pos].kind != TOK_END && !gShouldExit) {
+        size_t end = pos;
+        while (end < count && toks[end].kind != TOK_END &&
+               toks[end].kind != TOK_SEMI &&
+               toks[end].kind != TOK_AND &&
+               toks[end].kind != TOK_OR) {
+            end++;
+        }
+        enum TokKind op = (end < count) ? toks[end].kind : TOK_END;
+        if (!skipNext && end > pos) {
+            status = runPipeline(toks, pos, end);
+            gLastStatus = status;
+        }
+        if (op == TOK_AND) skipNext = (status != 0);
+        else if (op == TOK_OR) skipNext = (status == 0);
+        else skipNext = false;
+        pos = (end < count) ? end + 1 : count;
+    }
+    freeTokens(toks, count);
+    return gLastStatus;
+}
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        if (!getenv("PATH")) {
+            setenv("PATH", "/usr/libexec:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", 1);
+        }
+        if (argc >= 3 && strcmp(argv[1], "-c") == 0) {
+            return evalLine(argv[2]);
+        }
+        if (argc >= 2 && strcmp(argv[1], "-c") != 0 && argv[1][0] != '-') {
+            FILE *f = fopen(argv[1], "r");
+            if (!f) {
+                fprintf(stderr, "fuxi-sh: %s: %s\n", argv[1], strerror(errno));
+                return 1;
+            }
+            char *line = NULL;
+            size_t cap = 0;
+            while (!gShouldExit && getline(&line, &cap, f) > 0) {
+                evalLine(line);
+            }
+            free(line);
+            fclose(f);
+            return gShouldExit ? gExitCode : gLastStatus;
+        }
+        bool interactive = isatty(STDIN_FILENO);
+        char *line = NULL;
+        size_t cap = 0;
+        while (!gShouldExit) {
+            if (interactive) {
+                fputs("fuxi# ", stdout);
+                fflush(stdout);
+            }
+            if (getline(&line, &cap, stdin) < 0) {
+                if (interactive) putchar('\n');
+                break;
+            }
+            evalLine(line);
+        }
+        free(line);
+        return gShouldExit ? gExitCode : gLastStatus;
+    }
+}

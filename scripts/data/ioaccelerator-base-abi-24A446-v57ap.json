@@ -1,0 +1,13 @@
+{
+  "kernelcache_sha256": "349c4692a6a85df0d396681f28d2d48dc04b95c6d60df0f94d84501e3d0c57e3",
+  "collection_slide": "0x1f000000000",
+  "metaclass": "0xfffffe000b976c78",
+  "instance_bytes": 136,
+  "virtual_entries": 168,
+  "operational_overrides": [],
+  "metadata_overrides": [0, 1, 7],
+  "protected_compatible_constructor_aliases": ["0xfffffe000a04bc50", "0xfffffe000a04bc88"],
+  "nondeleting_destructor": "0xfffffe000a04bcc0",
+  "get_meta_class": "0xfffffe000a04bd30",
+  "evidence": "V57AP (iPhone18,3, iOS 27.0.1 24A446) IOGPUFamily static initializer constructs IOAcceleratorES::gMetaClass at 0xfffffe000b976c78 with size 0x88 (136 bytes). Compatible protected constructors at 0xfffffe000a04bc50 and 0xfffffe000a04bc88, nondeleting destructor at 0xfffffe000a04bcc0, getMetaClass at 0xfffffe000a04bd30; 168 IOService vtable slots with metadata-only overrides [0, 1, 7]."
+}

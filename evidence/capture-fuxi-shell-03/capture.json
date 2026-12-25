@@ -1,0 +1,23 @@
+{
+  "mode": "shell",
+  "image_sha256": "e810827a6c43c04a723486e5e39e414b4a0372b6067b062fb661ec947c5db4aa",
+  "product": "< waiting for 81e65ab9 >\nproduct: fuxi\nFinished. Total time: 0.005s",
+  "boot": "Sending 'boot.img' (36868 KB)                      OKAY [  0.801s]\nBooting                                            OKAY [  0.161s]\nFinished. Total time: 0.992s",
+  "android_before": "87885c13-6c7c-4674-9fe6-542834fe5f4c",
+  "usb_base": "0xa8348000",
+  "payload_addr": "0xa8380000",
+  "x0": "0xa8380000",
+  "x1": "0x53484c4c",
+  "usb_elapsed": 3.6090000001713634,
+  "shell": "UEFI Interactive Shell v2.2",
+  "descriptors": 30,
+  "text_sha256": "e5b3d94045741599710756bd3aa8f5cbfea144774e82e642e42100bc0a2f0690",
+  "total": "Total Memory:             32 MB (33,554,432 Bytes)",
+  "used": 3449,
+  "stage": 50,
+  "shell_status": 0,
+  "android_after": "80df2222-69e3-4a18-ac9c-f6264542b0e5",
+  "fd_sha256": "9c152f3c3f1e5b628770dafd7ea25d6dd8cb9e693012f0aec8344d38ab857811",
+  "usb_payload_sha256": "83dfff5f3815df1afd2b22f5546503ce5e470bb80636a8221a33915bcc41ea2c",
+  "android_boot_completed": true
+}

@@ -1,0 +1,1495 @@
+{
+ "kernelcache_sha256": "349c4692a6a85df0d396681f28d2d48dc04b95c6d60df0f94d84501e3d0c57e3",
+ "collection_slide": "0x1f000000000",
+ "class_name": "AppleUSBXHCI",
+ "kext": "com.apple.driver.usb.AppleUSBXHCI",
+ "vtable": "0xfffffe00083f0e30",
+ "instance_size": "0xf88",
+ "base_slots": 168,
+ "pure_target": "0xfffffe000b43aad8",
+ "slots": [
+  [
+   "0xfffffe000a786474",
+   "0x3771"
+  ],
+  [
+   "0xfffffe000a78647c",
+   "0x56b7"
+  ],
+  [
+   "0xfffffe000b268584",
+   "0xbaa2"
+  ],
+  [
+   "0xfffffe000b268578",
+   "0x3607"
+  ],
+  [
+   "0xfffffe000b268548",
+   "0x2e4a"
+  ],
+  [
+   "0xfffffe000b268518",
+   "0x3a87"
+  ],
+  [
+   "0xfffffe000b268390",
+   "0x89a9"
+  ],
+  [
+   "0xfffffe000a7864dc",
+   "0xfffc"
+  ],
+  [
+   "0xfffffe000b26522c",
+   "0xfc74"
+  ],
+  [
+   "0xfffffe000b268300",
+   "0x5635"
+  ],
+  [
+   "0xfffffe000b2682d0",
+   "0xbe60"
+  ],
+  [
+   "0xfffffe000b268178",
+   "0x32e5"
+  ],
+  [
+   "0xfffffe000b2c11a0",
+   "0x9209"
+  ],
+  [
+   "0xfffffe000b26816c",
+   "0x4a6a"
+  ],
+  [
+   "0xfffffe000a789c20",
+   "0xedc5"
+  ],
+  [
+   "0xfffffe000b2e2268",
+   "0x5c68"
+  ],
+  [
+   "0xfffffe000b2e2088",
+   "0x6a10"
+  ],
+  [
+   "0xfffffe000b2e1ea8",
+   "0x7a2a"
+  ],
+  [
+   "0xfffffe000b2e1de4",
+   "0xaf75"
+  ],
+  [
+   "0xfffffe000b2e1d20",
+   "0x137e"
+  ],
+  [
+   "0xfffffe000b2e1c04",
+   "0x655"
+  ],
+  [
+   "0xfffffe000a786558",
+   "0x43aa"
+  ],
+  [
+   "0xfffffe000b2e17a4",
+   "0x12e9"
+  ],
+  [
+   "0xfffffe000b2e1578",
+   "0x4578"
+  ],
+  [
+   "0xfffffe000b2e14f0",
+   "0x4275"
+  ],
+  [
+   "0xfffffe000b2e1468",
+   "0xff53"
+  ],
+  [
+   "0xfffffe000b2e13b0",
+   "0x1814"
+  ],
+  [
+   "0xfffffe000b2e12f0",
+   "0x122e"
+  ],
+  [
+   "0xfffffe000b2e11d4",
+   "0x13f6"
+  ],
+  [
+   "0xfffffe000b2e10b8",
+   "0x1d35"
+  ],
+  [
+   "0xfffffe000b2e0fb8",
+   "0xacb1"
+  ],
+  [
+   "0xfffffe000b2e0f3c",
+   "0x7eb0"
+  ],
+  [
+   "0xfffffe000b2e0ec0",
+   "0x1262"
+  ],
+  [
+   "0xfffffe000b2e0dc0",
+   "0x82eb"
+  ],
+  [
+   "0xfffffe000b2e0d40",
+   "0x164e"
+  ],
+  [
+   "0xfffffe000b2e0cc0",
+   "0x37a5"
+  ],
+  [
+   "0xfffffe000b2e0ae0",
+   "0xb659"
+  ],
+  [
+   "0xfffffe000b2e0900",
+   "0x6c51"
+  ],
+  [
+   "0xfffffe000b2e0720",
+   "0xa20f"
+  ],
+  [
+   "0xfffffe000b2e05f8",
+   "0xb3b6"
+  ],
+  [
+   "0xfffffe000b2e04d0",
+   "0x6bcb"
+  ],
+  [
+   "0xfffffe000b2e03a8",
+   "0x5a20"
+  ],
+  [
+   "0xfffffe000b2e0228",
+   "0x5062"
+  ],
+  [
+   "0xfffffe000b2f8224",
+   "0xd7"
+  ],
+  [
+   "0xfffffe000a60de78",
+   "0x7c85"
+  ],
+  [
+   "0xfffffe000b2dfeb4",
+   "0x8a26"
+  ],
+  [
+   "0xfffffe000b2dfcfc",
+   "0x3539"
+  ],
+  [
+   "0xfffffe000b2dfc9c",
+   "0x688b"
+  ],
+  [
+   "0xfffffe000b2dfa84",
+   "0x1e60"
+  ],
+  [
+   "0xfffffe000b2df8cc",
+   "0x1955"
+  ],
+  [
+   "0xfffffe000b2df86c",
+   "0x689"
+  ],
+  [
+   "0xfffffe000b2df694",
+   "0xc256"
+  ],
+  [
+   "0xfffffe000b2df4bc",
+   "0xa383"
+  ],
+  [
+   "0xfffffe000b2df2c4",
+   "0xf021"
+  ],
+  [
+   "0xfffffe000b2df10c",
+   "0x1f0a"
+  ],
+  [
+   "0xfffffe000b2dece0",
+   "0xb4bb"
+  ],
+  [
+   "0xfffffe000b2deb24",
+   "0x8ffc"
+  ],
+  [
+   "0xfffffe000b2de98c",
+   "0xb5b9"
+  ],
+  [
+   "0xfffffe000b2de7d0",
+   "0x8764"
+  ],
+  [
+   "0xfffffe000b2de6c4",
+   "0x5d96"
+  ],
+  [
+   "0xfffffe000b2ddb94",
+   "0x80d9"
+  ],
+  [
+   "0xfffffe000b2dda70",
+   "0xc9c"
+  ],
+  [
+   "0xfffffe000b2dd950",
+   "0x5d0a"
+  ],
+  [
+   "0xfffffe000b2dd754",
+   "0xcbcc"
+  ],
+  [
+   "0xfffffe000b2dd674",
+   "0x617d"
+  ],
+  [
+   "0xfffffe000b2dd578",
+   "0x848a"
+  ],
+  [
+   "0xfffffe000b2dd4d0",
+   "0x2312"
+  ],
+  [
+   "0xfffffe000b2dd444",
+   "0x3540"
+  ],
+  [
+   "0xfffffe000b2dd370",
+   "0xc257"
+  ],
+  [
+   "0xfffffe000b2dd2d0",
+   "0x3025"
+  ],
+  [
+   "0xfffffe000b2dd228",
+   "0x9fc2"
+  ],
+  [
+   "0xfffffe000b2dc91c",
+   "0x5038"
+  ],
+  [
+   "0xfffffe000b2dc7dc",
+   "0xc666"
+  ],
+  [
+   "0xfffffe000b2dc020",
+   "0x6cc3"
+  ],
+  [
+   "0xfffffe000b2f8174",
+   "0x550c"
+  ],
+  [
+   "0xfffffe000b2f80d0",
+   "0xa19a"
+  ],
+  [
+   "0xfffffe000b2f8040",
+   "0xa51b"
+  ],
+  [
+   "0xfffffe000a60d110",
+   "0x4577"
+  ],
+  [
+   "0xfffffe000b3205a0",
+   "0x573c"
+  ],
+  [
+   "0xfffffe000a61123c",
+   "0x1a4e"
+  ],
+  [
+   "0xfffffe000b2f7d5c",
+   "0x6c3d"
+  ],
+  [
+   "0xfffffe000b2f7a9c",
+   "0xb049"
+  ],
+  [
+   "0xfffffe000b2f77d8",
+   "0xc4b2"
+  ],
+  [
+   "0xfffffe000b2f77cc",
+   "0xc90d"
+  ],
+  [
+   "0xfffffe000a60bc9c",
+   "0x7d59"
+  ],
+  [
+   "0xfffffe000b2f09cc",
+   "0x4897"
+  ],
+  [
+   "0xfffffe000a7865a4",
+   "0x3c68"
+  ],
+  [
+   "0xfffffe000a60ad94",
+   "0xb085"
+  ],
+  [
+   "0xfffffe000a60d62c",
+   "0x4529"
+  ],
+  [
+   "0xfffffe000a60db64",
+   "0x639f"
+  ],
+  [
+   "0xfffffe000b2f0460",
+   "0xccfb"
+  ],
+  [
+   "0xfffffe000a60d9b0",
+   "0x55eb"
+  ],
+  [
+   "0xfffffe000a60dda4",
+   "0xe933"
+  ],
+  [
+   "0xfffffe000a60daa0",
+   "0xaec3"
+  ],
+  [
+   "0xfffffe000a60ad14",
+   "0x5ec5"
+  ],
+  [
+   "0xfffffe000b2eee04",
+   "0x5219"
+  ],
+  [
+   "0xfffffe000b2ee920",
+   "0xc6b2"
+  ],
+  [
+   "0xfffffe000b2ee6e4",
+   "0x8a43"
+  ],
+  [
+   "0xfffffe000b2ee63c",
+   "0x4a20"
+  ],
+  [
+   "0xfffffe000b2ee62c",
+   "0xd9f2"
+  ],
+  [
+   "0xfffffe000b2ee5a8",
+   "0x981a"
+  ],
+  [
+   "0xfffffe000a60edd8",
+   "0xa27f"
+  ],
+  [
+   "0xfffffe000b2ee568",
+   "0xc4f9"
+  ],
+  [
+   "0xfffffe000b2ee4e0",
+   "0x6b87"
+  ],
+  [
+   "0xfffffe000b2ee274",
+   "0x60a1"
+  ],
+  [
+   "0xfffffe000b2ee188",
+   "0x7e78"
+  ],
+  [
+   "0xfffffe000b2ee09c",
+   "0x36aa"
+  ],
+  [
+   "0xfffffe000b2edf1c",
+   "0x86ef"
+  ],
+  [
+   "0xfffffe000a6098c8",
+   "0x9be9"
+  ],
+  [
+   "0xfffffe000b2e84ac",
+   "0x7318"
+  ],
+  [
+   "0xfffffe000b2e8428",
+   "0x93b7"
+  ],
+  [
+   "0xfffffe000a60bc90",
+   "0x638e"
+  ],
+  [
+   "0xfffffe000b2e8378",
+   "0x61a6"
+  ],
+  [
+   "0xfffffe000b2e8220",
+   "0x9175"
+  ],
+  [
+   "0xfffffe000b2e81e4",
+   "0x136b"
+  ],
+  [
+   "0xfffffe000b2e81a8",
+   "0xdb58"
+  ],
+  [
+   "0xfffffe000b2e7d2c",
+   "0x4a31"
+  ],
+  [
+   "0xfffffe000b2e76d4",
+   "0x988"
+  ],
+  [
+   "0xfffffe000b2e7604",
+   "0x5393"
+  ],
+  [
+   "0xfffffe000b2e75f8",
+   "0xabe0"
+  ],
+  [
+   "0xfffffe000b2e7538",
+   "0xad9"
+  ],
+  [
+   "0xfffffe000b2e745c",
+   "0x6c99"
+  ],
+  [
+   "0xfffffe000b2e73dc",
+   "0xd52d"
+  ],
+  [
+   "0xfffffe000b2e7350",
+   "0xe213"
+  ],
+  [
+   "0xfffffe000b2e7318",
+   "0x308f"
+  ],
+  [
+   "0xfffffe000b2e71f4",
+   "0xd78d"
+  ],
+  [
+   "0xfffffe000b2e7104",
+   "0x3a1d"
+  ],
+  [
+   "0xfffffe000b2e6ffc",
+   "0xa390"
+  ],
+  [
+   "0xfffffe000b2e6f3c",
+   "0x240b"
+  ],
+  [
+   "0xfffffe000b2e6e7c",
+   "0x1b89"
+  ],
+  [
+   "0xfffffe000b2e6aa0",
+   "0x8d3c"
+  ],
+  [
+   "0xfffffe000b2e6a90",
+   "0x2652"
+  ],
+  [
+   "0xfffffe000a60d0d8",
+   "0x7f14"
+  ],
+  [
+   "0xfffffe000b2e6654",
+   "0x759"
+  ],
+  [
+   "0xfffffe000b2e6578",
+   "0x63c4"
+  ],
+  [
+   "0xfffffe000b2e5b44",
+   "0x800f"
+  ],
+  [
+   "0xfffffe000b2e5b08",
+   "0x9cc2"
+  ],
+  [
+   "0xfffffe000b2e5acc",
+   "0x2ac"
+  ],
+  [
+   "0xfffffe000b2e56e4",
+   "0x785f"
+  ],
+  [
+   "0xfffffe000b2e56d4",
+   "0xcc6b"
+  ],
+  [
+   "0xfffffe000b2e5350",
+   "0x82cd"
+  ],
+  [
+   "0xfffffe000b2e5340",
+   "0x808e"
+  ],
+  [
+   "0xfffffe000b2e52c0",
+   "0x37ce"
+  ],
+  [
+   "0xfffffe000b2e50cc",
+   "0xa4c7"
+  ],
+  [
+   "0xfffffe000b30a458",
+   "0xe8de"
+  ],
+  [
+   "0xfffffe000a610288",
+   "0xa343"
+  ],
+  [
+   "0xfffffe000b31d5e4",
+   "0x4bc0"
+  ],
+  [
+   "0xfffffe000b31e740",
+   "0xf8a6"
+  ],
+  [
+   "0xfffffe000b31f45c",
+   "0xac7f"
+  ],
+  [
+   "0xfffffe000b320360",
+   "0x7974"
+  ],
+  [
+   "0xfffffe000b320604",
+   "0xea1b"
+  ],
+  [
+   "0xfffffe000b320610",
+   "0x4b35"
+  ],
+  [
+   "0xfffffe000b31d9bc",
+   "0x9eb4"
+  ],
+  [
+   "0xfffffe000b31e500",
+   "0x595a"
+  ],
+  [
+   "0xfffffe000b3203cc",
+   "0x5b2b"
+  ],
+  [
+   "0xfffffe000a60f894",
+   "0x699e"
+  ],
+  [
+   "0xfffffe000a610c6c",
+   "0x2b52"
+  ],
+  [
+   "0xfffffe000a611028",
+   "0xf40e"
+  ],
+  [
+   "0xfffffe000b321be4",
+   "0xddb"
+  ],
+  [
+   "0xfffffe000a610508",
+   "0xf88"
+  ],
+  [
+   "0xfffffe000a6105b0",
+   "0x8700"
+  ],
+  [
+   "0xfffffe000b32069c",
+   "0x36c3"
+  ],
+  [
+   "0xfffffe000b3206ac",
+   "0x58e"
+  ],
+  [
+   "0xfffffe000b3206bc",
+   "0xf16e"
+  ],
+  [
+   "0xfffffe000b320db4",
+   "0x3a71"
+  ],
+  [
+   "0xfffffe000b320dc4",
+   "0xda1e"
+  ],
+  [
+   "0xfffffe000b320e58",
+   "0x10b6"
+  ],
+  [
+   "0xfffffe000b321c7c",
+   "0x8654"
+  ],
+  [
+   "0xfffffe000a611068",
+   "0x6065"
+  ],
+  [
+   "0xfffffe000a60d8e8",
+   "0x8739"
+  ],
+  [
+   "0xfffffe000a60dcec",
+   "0xbf88"
+  ],
+  [
+   "0xfffffe000a60e4cc",
+   "0x7aa3"
+  ],
+  [
+   "0xfffffe000a60e7c0",
+   "0xf231"
+  ],
+  [
+   "0xfffffe000a60d34c",
+   "0x8698"
+  ],
+  [
+   "0xfffffe000a60d508",
+   "0x170b"
+  ],
+  [
+   "0xfffffe000a60b1c4",
+   "0x66d4"
+  ],
+  [
+   "0xfffffe000a60b610",
+   "0xe07d"
+  ],
+  [
+   "0xfffffe000a7899b0",
+   "0x4f67"
+  ],
+  [
+   "0xfffffe000a611ca8",
+   "0xdc7c"
+  ],
+  [
+   "0xfffffe000a61c898",
+   "0xef32"
+  ],
+  [
+   "0xfffffe000a796354",
+   "0xf753"
+  ],
+  [
+   "0xfffffe000a610924",
+   "0x4812"
+  ],
+  [
+   "0xfffffe000a7963dc",
+   "0xe947"
+  ],
+  [
+   "0xfffffe000a7972cc",
+   "0x772e"
+  ],
+  [
+   "0xfffffe000a611e20",
+   "0x1ce8"
+  ],
+  [
+   "0xfffffe000a61047c",
+   "0xf06d"
+  ],
+  [
+   "0xfffffe000a612c7c",
+   "0xb1f"
+  ],
+  [
+   "0xfffffe000a612de4",
+   "0x6414"
+  ],
+  [
+   "0xfffffe000a6134d0",
+   "0x4c77"
+  ],
+  [
+   "0xfffffe000a613518",
+   "0xb039"
+  ],
+  [
+   "0xfffffe000a613524",
+   "0x9966"
+  ],
+  [
+   "0xfffffe000a60f218",
+   "0x4138"
+  ],
+  [
+   "0xfffffe000a60f250",
+   "0x919e"
+  ],
+  [
+   "0xfffffe000a78a7e8",
+   "0x8346"
+  ],
+  [
+   "0xfffffe000a78c458",
+   "0xc314"
+  ],
+  [
+   "0xfffffe000a60f404",
+   "0x327"
+  ],
+  [
+   "0xfffffe000a60f410",
+   "0xb5b0"
+  ],
+  [
+   "0xfffffe000a60f5a0",
+   "0x1c4d"
+  ],
+  [
+   "0xfffffe000a60f730",
+   "0xe65f"
+  ],
+  [
+   "0xfffffe000a78da00",
+   "0x9a6a"
+  ],
+  [
+   "0xfffffe000a78df10",
+   "0xe570"
+  ],
+  [
+   "0xfffffe000a60f888",
+   "0xd645"
+  ],
+  [
+   "0xfffffe000a613eb8",
+   "0x8ee0"
+  ],
+  [
+   "0xfffffe000a6148d4",
+   "0x4900"
+  ],
+  [
+   "0xfffffe000a614e14",
+   "0x9497"
+  ],
+  [
+   "0xfffffe000a615300",
+   "0x1759"
+  ],
+  [
+   "0xfffffe000a6157a0",
+   "0xafbd"
+  ],
+  [
+   "0xfffffe000a615c04",
+   "0x3958"
+  ],
+  [
+   "0xfffffe000a616068",
+   "0xbb6e"
+  ],
+  [
+   "0xfffffe000a616508",
+   "0x637e"
+  ],
+  [
+   "0xfffffe000a6169a8",
+   "0x2acd"
+  ],
+  [
+   "0xfffffe000a616e0c",
+   "0x6283"
+  ],
+  [
+   "0xfffffe000a617270",
+   "0x50bc"
+  ],
+  [
+   "0xfffffe000a61773c",
+   "0xbb0d"
+  ],
+  [
+   "0xfffffe000a617c50",
+   "0x353f"
+  ],
+  [
+   "0xfffffe000a618144",
+   "0xb0dc"
+  ],
+  [
+   "0xfffffe000a6181b0",
+   "0xa6ba"
+  ],
+  [
+   "0xfffffe000a618204",
+   "0xf2cb"
+  ],
+  [
+   "0xfffffe000a78e3b8",
+   "0x4c95"
+  ],
+  [
+   "0xfffffe000a78e500",
+   "0x1071"
+  ],
+  [
+   "0xfffffe000a78f330",
+   "0x3105"
+  ],
+  [
+   "0xfffffe000a78f5cc",
+   "0x16e0"
+  ],
+  [
+   "0xfffffe000a78f76c",
+   "0x634a"
+  ],
+  [
+   "0xfffffe000a78f8ac",
+   "0x59ff"
+  ],
+  [
+   "0xfffffe000a78fb88",
+   "0x11c1"
+  ],
+  [
+   "0xfffffe000a78fd04",
+   "0x3239"
+  ],
+  [
+   "0xfffffe000a78fe50",
+   "0xd49b"
+  ],
+  [
+   "0xfffffe000a790a0c",
+   "0xf31f"
+  ],
+  [
+   "0xfffffe000a790b34",
+   "0x5d25"
+  ],
+  [
+   "0xfffffe000a790cb8",
+   "0xe375"
+  ],
+  [
+   "0xfffffe000a790e70",
+   "0xd872"
+  ],
+  [
+   "0xfffffe000a78a680",
+   "0xcbe1"
+  ],
+  [
+   "0xfffffe000a78a160",
+   "0x6263"
+  ],
+  [
+   "0xfffffe000a78a25c",
+   "0x3dc9"
+  ],
+  [
+   "0xfffffe000a78a294",
+   "0x64a0"
+  ],
+  [
+   "0xfffffe000a61be30",
+   "0x3089"
+  ],
+  [
+   "0xfffffe000a61c07c",
+   "0x8c14"
+  ],
+  [
+   "0xfffffe000a61c3a8",
+   "0x4dd9"
+  ],
+  [
+   "0xfffffe000a61c468",
+   "0x9873"
+  ],
+  [
+   "0xfffffe000a61c484",
+   "0x5a71"
+  ],
+  [
+   "0xfffffe000a6182a4",
+   "0x27a5"
+  ],
+  [
+   "0xfffffe000a611074",
+   "0x41b3"
+  ],
+  [
+   "0xfffffe000a6111ec",
+   "0x3b6f"
+  ],
+  [
+   "0xfffffe000a78cc08",
+   "0xf318"
+  ],
+  [
+   "0xfffffe000a619ec0",
+   "0x3928"
+  ],
+  [
+   "0xfffffe000a61a1f4",
+   "0xadbc"
+  ],
+  [
+   "0xfffffe000a61c584",
+   "0x373e"
+  ],
+  [
+   "0xfffffe000a61c718",
+   "0xdc07"
+  ],
+  [
+   "0xfffffe000a61c8a8",
+   "0x75b9"
+  ],
+  [
+   "0xfffffe000a79dad4",
+   "0x8a33"
+  ],
+  [
+   "0xfffffe000a79aa48",
+   "0x639b"
+  ],
+  [
+   "0xfffffe000a61a018",
+   "0x8851"
+  ],
+  [
+   "0xfffffe000a61a394",
+   "0x1b1c"
+  ],
+  [
+   "0xfffffe000a79c418",
+   "0x460f"
+  ],
+  [
+   "0xfffffe000a79ca20",
+   "0x392e"
+  ],
+  [
+   "0xfffffe000a61a630",
+   "0x31cc"
+  ],
+  [
+   "0xfffffe000a79445c",
+   "0x80d8"
+  ],
+  [
+   "0xfffffe000a791000",
+   "0x728e"
+  ],
+  [
+   "0xfffffe000a791100",
+   "0x3b70"
+  ],
+  [
+   "0xfffffe000a79ae78",
+   "0xa179"
+  ],
+  [
+   "0xfffffe000a79b204",
+   "0xbc13"
+  ],
+  [
+   "0xfffffe000a61b4c4",
+   "0x2700"
+  ],
+  [
+   "0xfffffe000a79b4e8",
+   "0x39c8"
+  ],
+  [
+   "0xfffffe000a618310",
+   "0x4824"
+  ],
+  [
+   "0xfffffe000a618518",
+   "0x2fe"
+  ],
+  [
+   "0xfffffe000a6186f8",
+   "0x9f9c"
+  ],
+  [
+   "0xfffffe000a6188fc",
+   "0xa631"
+  ],
+  [
+   "0xfffffe000a618964",
+   "0xca8d"
+  ],
+  [
+   "0xfffffe000a6189c8",
+   "0x30c3"
+  ],
+  [
+   "0xfffffe000a618ef4",
+   "0x21c5"
+  ],
+  [
+   "0xfffffe000a619478",
+   "0xd5d5"
+  ],
+  [
+   "0xfffffe000a6194f0",
+   "0xad34"
+  ],
+  [
+   "0xfffffe000a6196e0",
+   "0xf823"
+  ],
+  [
+   "0xfffffe000a619acc",
+   "0xefe8"
+  ],
+  [
+   "0xfffffe000a61aa18",
+   "0x9d8d"
+  ],
+  [
+   "0xfffffe000a61abc4",
+   "0x7a56"
+  ],
+  [
+   "0xfffffe000a61aec8",
+   "0x53dd"
+  ],
+  [
+   "0xfffffe000a78a498",
+   "0xc4b4"
+  ],
+  [
+   "0xfffffe000a78a4e0",
+   "0x1374"
+  ],
+  [
+   "0xfffffe000a78a4ec",
+   "0xada"
+  ],
+  [
+   "0xfffffe000a61af68",
+   "0x251b"
+  ],
+  [
+   "0xfffffe000a79b58c",
+   "0xa731"
+  ],
+  [
+   "0xfffffe000a79c2a8",
+   "0x43dc"
+  ],
+  [
+   "0xfffffe000a78cb84",
+   "0x8271"
+  ],
+  [
+   "0xfffffe000a78cbc4",
+   "0xc64f"
+  ],
+  [
+   "0xfffffe000a78cd80",
+   "0x8baa"
+  ],
+  [
+   "0xfffffe000a79137c",
+   "0x6a76"
+  ],
+  [
+   "0xfffffe000a7916e4",
+   "0x6921"
+  ],
+  [
+   "0xfffffe000a791bec",
+   "0x33c5"
+  ],
+  [
+   "0xfffffe000a791c6c",
+   "0xcc70"
+  ],
+  [
+   "0xfffffe000a7924e8",
+   "0xe369"
+  ],
+  [
+   "0xfffffe000a792524",
+   "0x4133"
+  ],
+  [
+   "0xfffffe000a793988",
+   "0xd926"
+  ],
+  [
+   "0xfffffe000a793f18",
+   "0xcd64"
+  ],
+  [
+   "0xfffffe000a793fc4",
+   "0xed5"
+  ],
+  [
+   "0xfffffe000a795ac8",
+   "0x847a"
+  ],
+  [
+   "0xfffffe000a798c84",
+   "0x33a3"
+  ],
+  [
+   "0xfffffe000a7995c0",
+   "0x7295"
+  ],
+  [
+   "0xfffffe000a799e3c",
+   "0x30d1"
+  ],
+  [
+   "0xfffffe000a789e38",
+   "0x8065"
+  ],
+  [
+   "0xfffffe000a789f50",
+   "0x9f4e"
+  ],
+  [
+   "0xfffffe000a789fe0",
+   "0x1944"
+  ],
+  [
+   "0xfffffe000a78a0a0",
+   "0xf765"
+  ],
+  [
+   "0xfffffe000a79a790",
+   "0x7e6b"
+  ],
+  [
+   "0xfffffe000a79a828",
+   "0x6f86"
+  ],
+  [
+   "0xfffffe000a79aa08",
+   "0x4233"
+  ],
+  [
+   "0xfffffe000a79aa1c",
+   "0x663c"
+  ],
+  [
+   "0xfffffe000a79aa2c",
+   "0xc837"
+  ],
+  [
+   "0xfffffe000a79aa40",
+   "0xd667"
+  ],
+  [
+   "0xfffffe000a79d4b8",
+   "0x6f9a"
+  ],
+  [
+   "0xfffffe000a79d790",
+   "0x8bbf"
+  ],
+  [
+   "0xfffffe000a79dab8",
+   "0x23d7"
+  ],
+  [
+   "0xfffffe000a79dac4",
+   "0xe87d"
+  ],
+  [
+   "0xfffffe000a79dae0",
+   "0x8e81"
+  ],
+  [
+   "0xfffffe000a79db20",
+   "0xf0a1"
+  ],
+  [
+   "0xfffffe000a79db2c",
+   "0xe26f"
+  ],
+  [
+   "0xfffffe000a79db38",
+   "0xcf44"
+  ],
+  [
+   "0xfffffe000a79db48",
+   "0x6089"
+  ],
+  [
+   "0xfffffe000a79db58",
+   "0xefc8"
+  ],
+  [
+   "0xfffffe000a79dc08",
+   "0xb0b1"
+  ],
+  [
+   "0xfffffe000a79dcb8",
+   "0x705"
+  ],
+  [
+   "0xfffffe000a79dd68",
+   "0x992a"
+  ],
+  [
+   "0xfffffe000a79d128",
+   "0xc0b7"
+  ]
+ ],
+ "overrides": {
+  "XHCI_DESIRED_POWER": {
+   "slot": 188,
+   "offset": "0x5e0",
+   "diversity": "0x4c77",
+   "target": "0xfffffe000a6134d0",
+   "pure": false,
+   "signature": "uint32_t ()"
+  },
+  "XHCI_READ64": {
+   "slot": 315,
+   "offset": "0x9d8",
+   "diversity": "0xe26f",
+   "target": "0xfffffe000a79db2c",
+   "pure": false,
+   "signature": "uint64_t (void *, uint32_t)"
+  },
+  "XHCI_WRITE64": {
+   "slot": 317,
+   "offset": "0x9e8",
+   "diversity": "0x6089",
+   "target": "0xfffffe000a79db48",
+   "pure": false,
+   "signature": "void (void *, uint32_t, uint64_t)"
+  }
+ },
+ "member_offsets": {},
+ "bindings": {
+  "__ZN12AppleUSBXHCIC2EPK11OSMetaClass": "0xfffffe000a7863fc",
+  "__ZN12AppleUSBXHCID2Ev": "0xfffffe000a786474",
+  "__ZN12AppleUSBXHCI10gMetaClassE": "0xfffffe000b9a2920",
+  "__ZTV12AppleUSBXHCI": "0xfffffe00083f0e20",
+  "__ZN12AppleUSBXHCI5startEP9IOService": "0xfffffe000a7865a4"
+ },
+ "slot_idents": {
+  "168": "xhci_s168_18273",
+  "169": "xhci_s169_12567",
+  "170": "xhci_s170_10f94",
+  "171": "xhci_s171_6d54",
+  "172": "xhci_s172_196ae",
+  "173": "xhci_s173_a5b7",
+  "174": "xhci_s174_6ad5",
+  "175": "xhci_s175_443",
+  "176": "xhci_s176_fe",
+  "177": "xhci_s177_7172",
+  "178": "xhci_s178_1a572",
+  "179": "xhci_s179_2b34",
+  "180": "xhci_s180_2d3a9",
+  "181": "xhci_s181_13da2",
+  "182": "xhci_s182_19cd",
+  "183": "xhci_s183_6c86",
+  "184": "xhci_s184_7fef",
+  "185": "xhci_s185_d8f0",
+  "186": "xhci_s186_202de",
+  "187": "xhci_s187_10260",
+  "188": "xhci_s188_8802",
+  "189": "xhci_s189_c4b5",
+  "190": "xhci_s190_228c",
+  "191": "xhci_s191_2d7ee",
+  "192": "xhci_s192_2e58",
+  "193": "xhci_s193_4686",
+  "194": "xhci_s194_20862",
+  "195": "xhci_s195_72a3",
+  "196": "xhci_s196_aa71",
+  "197": "xhci_s197_7963",
+  "198": "xhci_s198_1ded9",
+  "199": "xhci_s199_95a7",
+  "200": "xhci_s200_11d74",
+  "201": "xhci_s201_41fd",
+  "202": "xhci_s202_1b9",
+  "203": "xhci_s203_5daa",
+  "204": "xhci_s204_2ee15",
+  "205": "xhci_s205_fa6e",
+  "206": "xhci_s206_2754",
+  "207": "xhci_s207_21fff",
+  "208": "xhci_s208_397bd",
+  "209": "xhci_s209_b30",
+  "210": "xhci_s210_3dcf",
+  "211": "xhci_s211_b6cd",
+  "212": "xhci_s212_70b6",
+  "213": "xhci_s213_1fd0",
+  "214": "xhci_s214_24da",
+  "215": "xhci_s215_c363",
+  "216": "xhci_s216_8c75",
+  "217": "xhci_s217_8519",
+  "218": "xhci_s218_2b144",
+  "219": "xhci_s219_2cc7",
+  "220": "xhci_s220_cede",
+  "221": "xhci_s221_10647",
+  "222": "xhci_s222_1028c",
+  "223": "xhci_s223_639e",
+  "224": "xhci_s224_1ef2c",
+  "225": "xhci_s225_32af4",
+  "226": "xhci_s226_d994",
+  "227": "xhci_s227_d4c7",
+  "228": "xhci_s228_73c9",
+  "229": "xhci_s229_10a5d",
+  "230": "xhci_s230_c60",
+  "231": "xhci_s231_49e4",
+  "232": "xhci_s232_191b6",
+  "233": "xhci_s233_21ff",
+  "234": "xhci_s234_1fc32",
+  "235": "xhci_s235_e308",
+  "236": "xhci_s236_25e03",
+  "237": "xhci_s237_2872",
+  "238": "xhci_s238_2bf9",
+  "239": "xhci_s239_15886",
+  "240": "xhci_s240_e3c",
+  "241": "xhci_s241_d5ef",
+  "242": "xhci_s242_11de5",
+  "243": "xhci_s243_10b26",
+  "244": "xhci_s244_a1ee",
+  "245": "xhci_s245_2509c",
+  "246": "xhci_s246_2179",
+  "247": "xhci_s247_ffc4",
+  "248": "xhci_s248_cee8",
+  "249": "xhci_s249_151f7",
+  "250": "xhci_s250_af9",
+  "251": "xhci_s251_107ba",
+  "252": "xhci_s252_1703a",
+  "253": "xhci_s253_1d57",
+  "254": "xhci_s254_af1c",
+  "255": "xhci_s255_1e98a",
+  "256": "xhci_s256_8eaa",
+  "257": "xhci_s257_dcbd",
+  "258": "xhci_s258_6d08",
+  "259": "xhci_s259_7f56",
+  "260": "xhci_s260_1c74f",
+  "261": "xhci_s261_3af6",
+  "262": "xhci_s262_7b61",
+  "263": "xhci_s263_84da",
+  "264": "xhci_s264_53bd",
+  "265": "xhci_s265_106dd",
+  "266": "xhci_s266_60ba",
+  "267": "xhci_s267_371dd",
+  "268": "xhci_s268_6f40",
+  "269": "xhci_s269_211d",
+  "270": "xhci_s270_1c668",
+  "271": "xhci_s271_13f48",
+  "272": "xhci_s272_fd",
+  "273": "xhci_s273_89d8",
+  "274": "xhci_s274_8a9d",
+  "275": "xhci_s275_7a31",
+  "276": "xhci_s276_2d29f",
+  "277": "xhci_s277_7de2",
+  "278": "xhci_s278_21320",
+  "279": "xhci_s279_125a8",
+  "280": "xhci_s280_14f44",
+  "281": "xhci_s281_2f189",
+  "282": "xhci_s282_6da6",
+  "283": "xhci_s283_2ef",
+  "284": "xhci_s284_1900",
+  "285": "xhci_s285_dfc9",
+  "286": "xhci_s286_cb27",
+  "287": "xhci_s287_b6ee",
+  "288": "xhci_s288_1e171",
+  "289": "xhci_s289_5538",
+  "290": "xhci_s290_96fb",
+  "291": "xhci_s291_1ce16",
+  "292": "xhci_s292_1ad13",
+  "293": "xhci_s293_230d5",
+  "294": "xhci_s294_12cbb",
+  "295": "xhci_s295_24d6e",
+  "296": "xhci_s296_184bc",
+  "297": "xhci_s297_1a14b",
+  "298": "xhci_s298_2504",
+  "299": "xhci_s299_15caa",
+  "300": "xhci_s300_9543",
+  "301": "xhci_s301_94be",
+  "302": "xhci_s302_16031",
+  "303": "xhci_s303_4f02",
+  "304": "xhci_s304_dd6a",
+  "305": "xhci_s305_5ddd",
+  "306": "xhci_s306_6a3b",
+  "307": "xhci_s307_104b",
+  "308": "xhci_s308_12fd4",
+  "309": "xhci_s309_5daf",
+  "310": "xhci_s310_1e2c4",
+  "311": "xhci_s311_29ed",
+  "312": "xhci_s312_8a58",
+  "313": "xhci_s313_66d6",
+  "314": "xhci_s314_70f3",
+  "315": "xhci_s315_931e",
+  "316": "xhci_s316_ad51",
+  "317": "xhci_s317_b8ca",
+  "318": "xhci_s318_195ce",
+  "319": "xhci_s319_171d3",
+  "320": "xhci_s320_1fea",
+  "321": "xhci_s321_7b4",
+  "322": "xhci_s322_f04"
+ }
+}

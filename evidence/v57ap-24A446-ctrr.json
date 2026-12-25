@@ -1,0 +1,54 @@
+{
+  "source_kernel_sha256": "ed43d1fcd004ccf382d0111cf92b253fcd984fde5d206deb7c6f0df4fe09618a",
+  "boot_sha256": "0bc1440d8dfbd3c440f00609a6bcadf13583a9b1dbd3856dec8ebb9f24ba9776",
+  "prior_adt_sha256": "1babeb761a2cc30ef87d2a368cb774236af1e948803cf6e24cf8cdd56d8fc705",
+  "adt_sha256": "aa76350847e9d85baaa48618cc448fa191d5ed3956c35007622027c323d28686",
+  "fd_sha256": "6a81b273c3f5c12f00193ed21d954f14da5a47ff89d7d2bb1c52ab77aadad3ce",
+  "chosen_property": "kernel-ctrr-to-be-enabled",
+  "property_bytes_hex": "00000000",
+  "captures": {
+    "preflight": {
+      "capture": "ctrr-preflight",
+      "boot_sha256": "9d137ab056fb9158d7942d73eb433bd1dc6a07f7573626e33f8195de7d5a77da",
+      "android_origin_s": 17.093,
+      "android_recovered": true
+    },
+    "sdt-caller-returned-1": {
+      "capture": "ctrr-sdt-caller-returned-1",
+      "boot_sha256": "b40d711dd0cede0034c54fcb9e724dbc0e962f5f214ab34e72dfabfa7cabb4c4",
+      "android_origin_s": 17.68,
+      "android_recovered": true
+    },
+    "sdt-caller-returned-6": {
+      "capture": "ctrr-sdt-caller-returned-6",
+      "boot_sha256": "5bb464282412b9eee2dc5eef72f2acd5a3079f7619a789274e4ada64d7acf8ff",
+      "android_origin_s": 22.648,
+      "android_recovered": true
+    },
+    "find-root-1": {
+      "capture": "ctrr-find-root-1",
+      "boot_sha256": "633d0def7b83df1aeac6deaf349db4ab342f0a4527d0d018632ab2b50326b80f",
+      "android_origin_s": 17.666,
+      "android_recovered": true
+    },
+    "find-root-6": {
+      "capture": "ctrr-find-root-6",
+      "boot_sha256": "1b508d156f27f0c86ebf7a4c15f8de160b63fb3e543bd47dee8f2a9850f2407c",
+      "android_origin_s": 22.635,
+      "android_recovered": true
+    }
+  },
+  "endpoints": {
+    "sdt-caller-returned": {
+      "previous": "thread-state panic",
+      "first": "milestone",
+      "delta_s": 4.968
+    },
+    "find-root": {
+      "previous": "thread-state panic",
+      "first": "milestone",
+      "delta_s": 4.969
+    }
+  },
+  "observed_command_line": "-v serial=3 cpus=1 use_contiguous_hint=0"
+}

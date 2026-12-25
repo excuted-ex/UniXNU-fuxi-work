@@ -1,0 +1,75 @@
+{
+  "donor": "iPhone18,3 24A446 V57AP",
+  "property": "/chosen/crypto-hash-method",
+  "raw_hex": "736861322d33383400",
+  "source_kernel_sha256": "ed43d1fcd004ccf382d0111cf92b253fcd984fde5d206deb7c6f0df4fe09618a",
+  "captures": {
+    "preflight": {
+      "capture": "hash-method-preflight",
+      "boot_sha256": "e309365fe027fc9c2506a3859c4046ad499b650e532f7ae8486d067a7a992f95",
+      "android_origin_s": 17.125,
+      "android_recovered": true
+    },
+    "bsd-1": {
+      "capture": "hash-method-bsd-1",
+      "boot_sha256": "9e8c5a4969eabcd41f2deb78f6a70d7ea2d542d2465cd90cf7e27bd28f7ab2d4",
+      "android_origin_s": 22.591,
+      "android_recovered": true
+    },
+    "bsd-6": {
+      "capture": "hash-method-bsd-6",
+      "boot_sha256": "6227200a2c4217bf8a8a5b4e1593f6a17c115c99206f7797c464e4ad6da32178",
+      "android_origin_s": 17.596,
+      "android_recovered": true
+    },
+    "empty-text": {
+      "capture": "hash-method-empty-text",
+      "boot_sha256": "36fa1942e1ac22d4afe86712e13ba0624c7776bf455ec64f5b27e5ecdda6655a",
+      "android_origin_s": 17.585,
+      "android_recovered": true
+    },
+    "next-owner": {
+      "capture": "hash-method-next-owner",
+      "boot_sha256": "d1f9b5cba60d08144a585141bc95768642511e3e3e0858688d7db4360f67c398",
+      "android_origin_s": 23.095,
+      "android_recovered": true
+    },
+    "amfi-text-part0": {
+      "capture": "hash-method-amfi-text-part0",
+      "boot_sha256": "f04a2c1865630356acda12c62a16a4dc78708909ae5b789c308b2f0beb2cb9c6",
+      "android_origin_s": 25.086,
+      "android_recovered": true
+    },
+    "amfi-text-part1": {
+      "capture": "hash-method-amfi-text-part1",
+      "boot_sha256": "aad169d0c831240cf0a057ac8a7072f22b0603c900dd7bdf4324c9a675b0dc7e",
+      "android_origin_s": 30.095,
+      "android_recovered": true
+    },
+    "amfi-text-match2": {
+      "capture": "hash-method-amfi-text-match2",
+      "boot_sha256": "8208190f3f031e105f2095d420c75ba4a767fd0d17c28f17f62051185b3f6bf2",
+      "android_origin_s": 18.567,
+      "android_recovered": true
+    }
+  },
+  "adt_sha256": "a8860fd35a02e1214db5fbad94d9b781496beb9fbccb79d7498c2e6281da70a9",
+  "fd_sha256": "2b817ee9ec41d77f47afa6894d0ea8b58f9f2c2a9ab1e3020b8c25e4e936620f",
+  "bsd_pair_delta_s": -4.995,
+  "reached_bsd_init": false,
+  "previous_empty_text_seen": false,
+  "empty_text_delay_above_nonmatch_s": -0.008,
+  "next_format_owner": "com.apple.driver.AppleMobileFileIntegrity",
+  "next_format_va": "0xfffffff0076606a7",
+  "next_diagnostic_template": "\"AMFI: no amfi-only-platform-code device tree node!\" @%s:%d",
+  "donor_adt_sha256": "e5f8efb2c8a2cca5d7e56104b1a356a3a737cd233690490f3fa2178608204b09",
+  "donor_component": "Firmware/all_flash/DeviceTree.v57ap.im4p",
+  "preflight_window_bytes": 1073741824,
+  "method": "Temporary fastboot boot. The two terminal observers swap their delays at bsd_init and panic. Elapsed time comes from fastboot and Android uptime.",
+  "next_property_check": {
+    "path": "/chosen/amfi-only-platform-code",
+    "ipsw_static_property_bytes": 4,
+    "fuxi_staged_property_present": false
+  },
+  "finding": "The V57AP 24A446 ADT supplies /chosen/crypto-hash-method as a 9-byte NUL-terminated sha2-384 string. The fuxi OS profile now emits the same bytes. Paired RAM-only boots still hit panic before bsd_init. The previous empty crypto hash method message did not match the new panic. The new panic format belongs to com.apple.driver.AppleMobileFileIntegrity. Its static format is '\"AMFI: no amfi-only-platform-code device tree node!\" @%s:%d'. Capture summary: evidence/v57ap-24A446-hash-method.json."
+}

@@ -1,0 +1,28 @@
+{
+  "kernelcache_sha256": "349c4692a6a85df0d396681f28d2d48dc04b95c6d60df0f94d84501e3d0c57e3",
+  "description": "iPhone18,3 24A446 fuxi prelink ceilings per importer and original donor target, including the reviewed native monitor query.",
+  "source_report_sha256": "1ffc58d2ff54569552967d69b187840bdc251d5339b19322974b308860ced508",
+  "required_original_branches": [],
+  "missing": {
+    "com.apple.driver.AppleARMWatchdogTimer": {
+      "0xfffffe00070446b8": 1
+    }
+  },
+  "stubbed": {
+    "com.apple.driver.AppleARMPlatform": {
+      "0xfffffe000b2c66cc": 1
+    },
+    "com.apple.driver.ApplePMGR": {
+      "0xfffffe000ad56f44": 1
+    },
+    "com.apple.security.AppleImage4": {
+      "0xfffffe000b43664c": 1
+    },
+    "com.apple.security.Image4": {
+      "0xfffffe000b1329e8": 1,
+      "0xfffffe000b132a60": 1,
+      "0xfffffe000b132acc": 1,
+      "0xfffffe000b132aec": 1
+    }
+  }
+}

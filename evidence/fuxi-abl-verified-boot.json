@@ -1,0 +1,58 @@
+{
+  "board": "fuxi",
+  "capture": "verified-boot-readonly-01",
+  "mode": "RAM-only fastboot boot; stop before ExitBootServices",
+  "firmware_base_revision": "b303410c8e401fc9419ae65a024356ed09a438ef",
+  "firmware_includes_local_board_changes": true,
+  "image": {
+    "mode": "preflight",
+    "boot_sha256": "4a3066cac9ae11dba7d9f73bc30680054851c2275008914802e6d05074b45370",
+    "fd_sha256": "1e0842522f7f6b1002dd8c32dea231bbfd30621c0437071f74e7be130d6704e5",
+    "kernel_sha256": "a1d464c404c148a42f3312fa14f685518b0950c1053af1459e31c9100b513490",
+    "adt_sha256": "18d51f53322b62e1e1fa87f89537f27639f88b72615a2f5167447307222e989e",
+    "reference_sha256": "94b4fd5f86e0d7a940da36bfe14170a5387c9d064981b2b9cdb3851ffb79545b",
+    "window_start": "0x900004000",
+    "window_bytes": 1073741824
+  },
+  "android_recovered": true,
+  "usb_fd_sha256_matched": true,
+  "xnu_executed": false,
+  "abl_handoff": {
+    "source": "live /chosen initrd bounds, Linux bootconfig trailer",
+    "checksum": "valid additive checksum (not a signature)",
+    "bytes": 1100,
+    "androidboot.verifiedbootstate": "orange",
+    "androidboot.vbmeta.device_state": "unlocked",
+    "androidboot.flash.locked": null
+  },
+  "secondary_uefi": {
+    "protocol": "EFI_QCOM_VERIFIEDBOOT",
+    "locate_status": "EFI_NOT_FOUND",
+    "VBGetBootState": "not called",
+    "VBIsDeviceSecure": "not called"
+  },
+  "android_control": {
+    "source": "prior stock Android boot /proc/bootconfig and ro.boot properties",
+    "verifiedbootstate": "orange",
+    "vbmeta_device_state": "unlocked"
+  },
+  "scope": "Bootloader-reported AVB state of this boot. No independent hardware attestation or Apple BPR semantics established.",
+  "transcript": [
+    "FUXI: fdt=0xB5EC5000 size=815033 gate=0",
+    "FUXI: secondary UEFI VerifiedBoot locate=Not Found",
+    "FUXI: bootconfig trailer ok bytes=1100",
+    "FUXI: bootconfig androidboot.verifiedbootstate=orange",
+    "FUXI: bootconfig androidboot.vbmeta.device_state=unlocked",
+    "FUXI: bootconfig androidboot.flash.locked=absent",
+    "FUXI: architectural timer period=100000 (100 ns)",
+    "DARWINBOOT: loader v2 installed EL1",
+    "FUXI: DarwinBoot opening kernel.macho (93716480 bytes)",
+    "DARWINBOOT: ARM64 va=0xFFFFFFF007004000 pa=0x900004000 args=0x905964000 entry=0x903D7D488 owned=0x40000000",
+    "DARWINBOOT: video base=0x0 display=0 row=0 width=0 height=0 depth=0",
+    "DARWINBOOT: command line: -v serial=3 cpus=1 use_contiguous_hint=0",
+    "DARWINBOOT: inputs validated; exiting boot services",
+    "FUXI: dry-run before ExitBootServices, mode 1",
+    "DARWINBOOT: boot refused: Aborted; firmware retained",
+    "FUXI: loader returned Aborted"
+  ]
+}

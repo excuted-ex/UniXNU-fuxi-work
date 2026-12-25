@@ -1,0 +1,372 @@
+schema_version = 2
+
+[board]
+example = false
+name = "fuxi"
+soc = "SM8550"
+soc_source = "sm8550"
+os_profile = "ios-27.0.1-24A446-v57ap"
+description = "Xiaomi 13 (fuxi) SM8550"
+kit = "fuxi"
+
+[arch]
+# 16 KiB CPU + 4 KiB GPU hybrid mode (matching UniXNU-sheng).
+page_size = 16384
+
+[userdata]
+# 8+128GB fuxi dual-boot: 32 GiB unixnu GPT partition carved from the tail of
+# userdata (LBA 22221568..30610175, 4096-byte LBAs). The package workflow patches
+# ShengUfs/RootLayout.h to match GPT name "unixnu" instead of "userdata".
+first_lba = 22221568
+last_lba = 30610175
+lba_bytes = 4096
+
+[components]
+include = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "SoftwareAES",
+  "XnuPrelink",
+  "DarwinBoot",
+  "ShengUfs",
+  "VerifiedRoot",
+  "RamBlock",
+  "GopFramebuffer",
+  "AppleKeyStoreState",
+  "Adreno740",
+  "NativeMetal",
+  "QcomGeniSpi",
+  "ShengHidInput",
+  "Ath12kWifi",
+  "QcaBluetooth",
+  "QcomDwc3",
+  "QcomIris",
+]
+
+[kernel]
+defconfig = "fuxi_defconfig"
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "build-libpthread-kernel.py",
+  "component:ShengUfs",
+  "component:RamBlock",
+  "component:AppleKeyStoreState",
+  "device:scripts/fetch-sheng-dts.py",
+  "fetch-adreno-inputs.py",
+  "device:scripts/prepare-fuxi-gmu.py",
+  "device:scripts/prepare-fuxi-gpu-smmu.py",
+  "device:scripts/prepare-fuxi-gmu-votes.py",
+  "component:Adreno740",
+  "device:scripts/build-fuxi-adreno740-kits.py",
+  "device:scripts/build-fuxi-adreno740-accelerator.py",
+  "device:scripts/build-fuxi-touch-hid-27.py",
+  "device:scripts/build-fuxi-usb-27.py",
+  "device:scripts/build-fuxi-legacy-display-27.py",
+  "build-fileset-release-reference.py --tree . --lto",
+]
+config_fragments = ["arch:configs/common.config", "soc:configs/sm8550.config", "os:configs/ios.config"]
+patch_series = ["arch:patches/xnu/series", "soc:patches/xnu-12377/series", "os:patches/xnu/series", "device:patches/xnu/series"]
+
+[kernel.embedded_components]
+ShengHidInput = "device:scripts/build-fuxi-touch-hid-27.py"
+SoftwareAES = "device:scripts/build-fuxi-legacy-display-27.py"
+
+[device_tree]
+source = "device:dts/fuxi.dts"
+include_dirs = ["soc:dts"]
+
+[firmware]
+config = "fuxi"
+dsc = "Platforms/Xiaomi/fuxiPkg/fuxi.dsc"
+fd = "Build/fuxiPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+preflight = [
+  "scripts/download-fuxi-firmware.py",
+  "scripts/extract-fuxi-firmware.py --delete-archive",
+  "scripts/build-fuxi-dtb.py",
+]
+submodules = [
+  "Common/Mu",
+  "Common/Mu_OEM_Sample",
+  "Silicium-ACPI",
+  "Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl",
+]
+patches = [
+  "Resources/MuPatches/Gic-Spurious.patch",
+]
+packages = [
+  "{uefi}",
+  "{uefi}/Platforms/Xiaomi",
+  "{uefi}/Common/Mu",
+  "{uefi}/Common/Mu_OEM_Sample",
+  "{uefi}/Silicon/Qualcomm",
+  "{uefi}/Silicon/Silicium",
+  "{uefi}/Silicium-ACPI",
+  "{uefi}/Silicium-ACPI/Platforms/Xiaomi",
+  "{uefi}/Silicium-ACPI/Silicon/Qualcomm",
+  "{tree}/package",
+  "{tree}/drivers/DarwinBoot",
+  "{edk2}",
+]
+
+[firmware.image]
+url = "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS3.0.310.0.WMCCNXM/fuxi_images_OS3.0.310.0.WMCCNXM_20261016.0000.00_16.0_cn_a37b5712e9.tgz"
+bytes = 8392539293
+
+[firmware.defines]
+FUXI_RAM_GB = "12"
+SOC_TYPE = "0"
+FUXI_VENDOR_HW = "0"
+DEVICE_MODEL = "0"
+USE_CUSTOM_DISPLAY_DRIVER = "0"
+ENABLE_SECUREBOOT = "0"
+MEMORY_PROTECTION = "TRUE"
+SHIP_MODE = "FALSE"
+
+[bootimg]
+dtb = "build/fuxi/fuxi.dtb"
+max_image_bytes = 201326592
+
+[bootimg.image]
+header_version = 4
+embed_ramdisk_in_kernel = true
+ramdisk_compression = "uefi-chunks"
+ramdisk_max_bytes = 199229440
+kernel_compression = "none"
+append_dtb = false
+
+[payload]
+volume = "FUXIESP"
+size_mib = 224
+loader = "firmware"
+title = "UniXNU"
+panic_screen = true
+skip_setup_tool = "scripts/seed-data-skip-setup.py"
+skip_setup_args = ["--build=24A446"]
+root_policies = "{tree}/build/sheng-source-storage/root-policies.bin"
+text_fixups = [
+  # V57AP (iPhone 17) QuartzCore -[CASecureIndicatorLayer _copyRenderLayer:layerFlags:commitFlags:]
+  "dyld_shared_cache_arm64e.01,416f058,21020054,11000014",
+  # V57AP (iPhone 17) UIKitCore -[UIKeyboardInputModeController isDictationLanguageEnabled:]
+  "dyld_shared_cache_arm64e.01,4c8e65c,17010037,08000014",
+  # V57AP (iPhone 17) UIKitCore -[UIDictationController init]
+  "dyld_shared_cache_arm64e.01,4702038,c0120034,96000014",
+  # V57AP (iPhone 17) UIKitCore -[UIDictationController postNotificationName:userInfo:]
+  "dyld_shared_cache_arm64e.01,4c191dc,40030037,00130037",
+  # V57AP (24A446, AID8023) VirtualAudio built-in speaker protection bypasses + IsVirtualized() fix
+  "VirtualAudio,1460b4,73170036,1f2003d5",
+  "VirtualAudio,10e468,49140036,1f2003d5",
+  "VirtualAudio,10e6e4,000600b7,30000014",
+  "VirtualAudio,35ae74,c0010036,1f2003d5",
+  "VirtualAudio,173350,801d0035,1f2003d5",
+  "VirtualAudio,1464e0,81870054,1f2003d5",
+  "VirtualAudio,31caac,f80a0994,000080d2",
+  # V57AP (24A446) dasd -[_APRSMLFreezerRecommendation loadModel]: when loadTrialFreezerModel returns nil
+  # (freezer_app_ranking_model.mlmodelc absent on 24A446), branch to clean epilogue 0x1000b78e0 instead of
+  # passing nil to +[NSURL fileURLWithPath:] (restores functional dasd under lite=0 & fixes Preferences XPC hang).
+  "dasd,b7748,400200b4,c00c00b4",
+  # V57AP (24A446) WeatherUI -[MetalDeviceInfo supportXR10ForDevice:] & -[MetalDeviceInfo supportXR10]:
+  # hardcoded mov w0, #1; ret -> mov w0, #0; ret so WeatherUI uses native sRGB (Adreno 740 has no HW XR10).
+  "dyld_shared_cache_arm64e.28,39663e8,20008052,00008052",
+  "dyld_shared_cache_arm64e.28,39663f0,20008052,00008052",
+]
+# Static switches (owner-staged-apps, owner-dataprotect, uefi-watchdog, timebase-user, cs-lazy,
+# armcpu-edge, armcpu-psci-idle, wifi-aspm, native-ufs-ah8, vsync-fixed, boot-payload-release,
+# thermal, thermal-ms, thermal-level, cpufreq-boost, board-clock, gpu-pool, platform-sleep,
+# gop-timed-present, kernel_stack_pages, gpu-owned-coherent, disable-watchdogd,
+# offline-legacy-cpu-present, sheng-video, lite, vmm-hide, disable-jobs) are built-in arguments of
+# package/BootWatchdogPolicy.c so this command line stays cleanly under 1000 bytes.
+kernel_args = [
+  "-v",
+  "debug=0x14e",
+  "kt_fixed_zones=120",
+  "use_contiguous_hint=0",
+  "native-source-storage=1",
+  "native-ufs-root=1",
+  "data-persist=2",
+  "-apfs_shared_datavolume",
+  "smp=1",
+  "armcpu-spi-ipi=1",
+  "armcpu-self-ipi=1",
+  "cpufreq=4",
+  "timebase-hz=24000000",
+  "vm_compression_limit=163840",
+  "offline-mobile-graphics-load=1",
+  "offline-mobile-graphics-client=1",
+  "offline-legacy-register=1",
+  "offline-legacy-gop=1",
+  "offline-legacy-unit-scale=3",
+  "offline-legacy-pm=1",
+  "offline-legacy-validate=1",
+  "offline-legacy-transfer=1",
+  "offline-legacy-phase=4",
+  "offline-key-events=1",
+  "dpu-scanout=2",
+  "dpu-ubwc=2",
+  "dpu-vblank=1",
+  "vsync=120",
+  "ca-triple-buffer=1",
+  "fb-gpu=1",
+  "fb-bgra=1",
+  "fb-half=2",
+  "backlight=1",
+  "gpu-power=9",
+  "gpu-metal=1",
+  "gpu-dcvs=1",
+  "gpu-addon=1",
+  "aks=1",
+  "aks-sls=3",
+  "aks-data-identity=2",
+  "aks-keybag=1",
+  "appsync=1",
+  "offline-hid-input=1",
+  "offline-hid-home=1",
+  "fuxi-touch=4",
+  "touch-hid=1",
+  "buttons=1",
+  "adsp=2",
+  "audio=12",
+  "haptics=1",
+  "cam=1",
+  "flash=1",
+  "sensors=1",
+  "wifi=5",
+  "awdl=1",
+  "bluetooth=1",
+  "usb=1",
+  "modem=1",
+]
+
+[payload.runtime]
+tool = "scripts/build-fuxi-runtime.py"
+target = "ios27"
+build = "24A446"
+gpu_backend = "native"
+data_gib = 14
+skip_setup = true
+trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
+wifi_tool = "scripts/build-wifi-userspace.py"
+wifi_target = "ios27"
+wifi_launchd_cache = true
+wifi_bin_prefix = "wifi-bin"
+bluetooth_tool = "scripts/build-bluetooth-userspace.py"
+bluetooth_target = "ios27"
+firmware_tools = ["scripts/stage-video-firmware.py", "scripts/stage-camera-firmware.py"]
+appsync = true
+apple_auth_compat = true
+cellular = true
+
+# Keep A740 1x compositor render passes in on-chip GMEM instead of demoting
+# almost every backboardd pass to system memory (96% SYSMEM measured on build 7,
+# causing high LPDDR5X traffic, GPU frame spikes and ~47 C battery under UI/video).
+[payload.runtime.launchd_job_environment."com.apple.backboardd"]
+NATIVE_METAL_PREFER_GMEM_1X = "1"
+NM_DISABLE_PRE_VSC_FB_GUARD = "1"
+CA_DISABLE_DETACHED = "1"
+
+[payload.runtime.launchd_job_environment."com.apple.SpringBoard"]
+NATIVE_METAL_PREFER_GMEM_1X = "1"
+NM_DISABLE_PRE_VSC_FB_GUARD = "1"
+
+[payload.runtime.launchd_job_environment."com.apple.PosterBoard"]
+NATIVE_METAL_PREFER_GMEM_1X = "1"
+NM_DISABLE_PRE_VSC_FB_GUARD = "1"
+
+[payload.runtime.launchd_job_environment."com.apple.iconservices.iconservicesagent"]
+NATIVE_METAL_PREFER_GMEM_1X = "1"
+NM_DISABLE_PRE_VSC_FB_GUARD = "1"
+
+[payload.install]
+title = "Install and boot"
+confirm = "ERASE all iOS user data and install again?"
+confirm_titles = ["Erase Data, skip Hello, boot", "Erase Data, show Hello, boot"]
+confirm_args = ["data-reset=1", "data-reset=2"]
+
+[payload.adt]
+unique_chip_id = "required"
+# 8 GB fuxi: 4.875 GiB contiguous high-DRAM window (fits the 96 MiB top guard of the
+# official dynamic UEFI memory map); the 922 MiB bank at 0x880000000 is exposed as
+# outside memory (first 16 KiB reserved) and adopted by XNU.
+owned_memory_size = "0x138000000"
+# DarwinBoot must span the ABL FDT hole inside the 0x8c0004000..0x9f8004000 window
+# (the dynamic UEFI map reserves the handed-off FDT around 0x8f0000000 inside the
+# high DRAM run), so the window uses the excluded-range table just like 12 GB.
+owned_memory_excluded_ranges = 64
+owned_memory_outside_ranges = 64
+owned_memory_outside_reserved = ["0x880000000:0x4000"]
+loader_inputs = true
+packed_data_ramdisk = true
+persistent_data = true
+
+[package]
+unixnu = "../UniXNU"
+boot_partition_bytes = 201326592
+
+[package.defconfig]
+"ios-27.0.1-24A446-v57ap" = "fuxi_defconfig"
+
+[adt.root.string]
+"serial-number" = "LQPF2FPNR6"
+"mlb-serial-number" = "HPX244600QXFUXI17"
+"model-number" = "MG484"
+"region-info" = "LL/A"
+"regulatory-model-number" = "A3258"
+
+[adt.chosen.u32]
+kernel-ctrr-to-be-enabled = 0
+"coachz-baseband" = 1
+"xigua-uim-reprovision" = 1
+
+[adt.defaults.u32]
+vmm-present = 1
+sleep-disabled = 1
+"kern.maxvnodes" = 66560
+# Stock V57AP /defaults VM_PAGER_FREEZER_WITH_SWAP (0x20); overridable via boot-arg vm_compressor=.
+"kern.vm_compressor" = 32
+
+[adt.product.string]
+model = "V57AP"
+"artwork-display-gamut" = "sRGB"
+"baseband-chipset" = "mav25"
+
+[adt.product.u32]
+"udid-version" = 2
+"thin-bezel" = 1
+"artwork-device-subtype" = 2622
+"ui-reachability" = 1
+"ui-pip" = 1
+
+[adt.product.bytes]
+# 24/1 (24.0 pt = 72 px @3x) physical bezel alignment for Xiaomi 13 OLED.
+"display-corner-radius" = "1800000001000000"
+
+[adt.buttons.string]
+compatible = "buttons"
+device_type = "buttons"
+
+[adt.buttons.strings]
+"button-names" = ["hold", "voldown", "volup"]
+
+[adt.buttons.u32]
+"home-button-type" = 2
+
+[adt.baseband.string]
+compatible = "baseband,n41"
+device_type = "baseband"
+model = "mav25"
+"baseband-chipset" = "mav25"
+transport = "pcie"
+
+[adt.baseband.u32]
+"chip-id" = 2044129
+"baseband-chip-id" = 2044129
+class = 3
+imeisv = 13
+"default-options" = 4
+"num-sim-slots" = 2
+
+[adt.baseband.bytes]
+"device-imei" = "0000000000000000000000000000000000000000000000000000000000000000"
+"region-sku" = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"

@@ -1,0 +1,139 @@
+{
+  "source_kernel_sha256": "ed43d1fcd004ccf382d0111cf92b253fcd984fde5d206deb7c6f0df4fe09618a",
+  "adt_sha256": "aa76350847e9d85baaa48618cc448fa191d5ed3956c35007622027c323d28686",
+  "command_line": "-v serial=3 cpus=1 use_contiguous_hint=0",
+  "checks": {
+    "iobsd-matched": {
+      "offset": "0xc0",
+      "delta_s": 4.997,
+      "outcome": "checkpoint"
+    },
+    "iomedia-matching": {
+      "offset": "0xf14",
+      "delta_s": 5.025,
+      "outcome": "checkpoint"
+    },
+    "root-service-wait": {
+      "offset": "0x5e8",
+      "delta_s": 4.994,
+      "outcome": "checkpoint"
+    },
+    "root-service-missing": {
+      "offset": "0xf9c",
+      "delta_s": -4.989,
+      "outcome": "panic"
+    },
+    "root-wait-return": {
+      "offset": "0x5ec",
+      "delta_s": -4.989,
+      "outcome": "panic"
+    }
+  },
+  "captures": {
+    "rootfs-iobsd-matched-1": {
+      "capture": "ctrr-rootfs-iobsd-matched-1",
+      "boot_sha256": "24cbeffe188c6cc07a542efed319b4586eb586dba60bd7224fec22b77a9d6d29",
+      "android_origin_s": 17.665,
+      "android_recovered": true
+    },
+    "rootfs-iobsd-matched-6": {
+      "capture": "ctrr-rootfs-iobsd-matched-6",
+      "boot_sha256": "a58a0752719b4933ddbf20aa7916194eba3504040be108c880466a5a1aec0b7c",
+      "android_origin_s": 22.662,
+      "android_recovered": true
+    },
+    "rootfs-iomedia-matching-1": {
+      "capture": "ctrr-rootfs-iomedia-matching-1",
+      "boot_sha256": "d96be558d4b23327f26b7cf41e2be5e047f465ab35c320db459d7ab9e35fe9e6",
+      "android_origin_s": 17.642,
+      "android_recovered": true
+    },
+    "rootfs-iomedia-matching-6": {
+      "capture": "ctrr-rootfs-iomedia-matching-6",
+      "boot_sha256": "db45c39e37f5d3aa20cf4d71b2107e297528c75fe73394e5f078e122721dd345",
+      "android_origin_s": 22.667,
+      "android_recovered": true
+    },
+    "rootfs-root-service-wait-1": {
+      "capture": "ctrr-rootfs-root-service-wait-1",
+      "boot_sha256": "9d94178fcd55f19e4804ba1acf68e2549c9fad63664678eb68e7bb4f1cbe218b",
+      "android_origin_s": 17.641,
+      "android_recovered": true
+    },
+    "rootfs-root-service-wait-6": {
+      "capture": "ctrr-rootfs-root-service-wait-6",
+      "boot_sha256": "09d90b7ab367defeb32895b90af3cc7df6cc2f1aafa7331f17be21330768d3f0",
+      "android_origin_s": 22.635,
+      "android_recovered": true
+    },
+    "rootfs-root-service-missing-1": {
+      "capture": "ctrr-rootfs-root-service-missing-1",
+      "boot_sha256": "a6aabee264bcba90b4859d72d38bce8d76b4626aac17ad871520179600240c08",
+      "android_origin_s": 52.61,
+      "android_recovered": true
+    },
+    "rootfs-root-service-missing-6": {
+      "capture": "ctrr-rootfs-root-service-missing-6",
+      "boot_sha256": "4b098c20afb96b96510009d19944ecb09474e927ee70ff890ddc13e55139f3ce",
+      "android_origin_s": 47.621,
+      "android_recovered": true
+    },
+    "rootfs-root-wait-return-1": {
+      "capture": "ctrr-rootfs-root-wait-return-1",
+      "boot_sha256": "c01ef1965ef9d3850371a5f410653e214b3468a3a4e88e57ad63fc7ad6175d88",
+      "android_origin_s": 52.614,
+      "android_recovered": true
+    },
+    "rootfs-root-wait-return-6": {
+      "capture": "ctrr-rootfs-root-wait-return-6",
+      "boot_sha256": "a01a971fcb8a9e17c1d720454057b6c246a6b2e707cff7d524141113d88bbd63",
+      "android_origin_s": 47.625,
+      "android_recovered": true
+    },
+    "rootfs-boot-label-0": {
+      "capture": "ctrr-rootfs-boot-label-0",
+      "boot_sha256": "40974eb4b1fa866e7ca62217b1a373948975d694760df7d9a0462ab75f7f32ff",
+      "android_origin_s": 47.613,
+      "android_recovered": true
+    },
+    "rootfs-boot-label-1": {
+      "capture": "ctrr-rootfs-boot-label-1",
+      "boot_sha256": "3e992a989e41c098aae9760f920e5701153b5293b80f38894ad116e601294f3f",
+      "android_origin_s": 53.623,
+      "android_recovered": true
+    }
+  },
+  "fd_sha256": "6a81b273c3f5c12f00193ed21d954f14da5a47ff89d7d2bb1c52ab77aadad3ce",
+  "boot_diagnostic_label_check": {
+    "matched": "not matched",
+    "observations": [
+      "not matched",
+      "not matched"
+    ],
+    "categories": [
+      "root-media failure",
+      "watchdog check-in",
+      "power management timeout",
+      "lock timeout",
+      "CPU timeout",
+      "generic formatted message"
+    ]
+  },
+  "configuration": {
+    "chosen_root_matching_present": false,
+    "chosen_memory_map_entries": [],
+    "board_components": [
+      "ArmDTPlatform",
+      "ArmCpu",
+      "SoftwareAES",
+      "XnuPrelink",
+      "DarwinBoot"
+    ]
+  },
+  "wait_to_panic_estimate_s": [
+    29.973,
+    29.99
+  ],
+  "source": "https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/iokit/bsddev/IOKitBSDInit.cpp",
+  "mount_attempted": false
+}

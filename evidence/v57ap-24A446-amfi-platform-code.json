@@ -1,0 +1,57 @@
+{
+  "property": "/chosen/amfi-only-platform-code",
+  "source_kernel_sha256": "ed43d1fcd004ccf382d0111cf92b253fcd984fde5d206deb7c6f0df4fe09618a",
+  "ipsw_static_u32": 0,
+  "unixnu_ipados_24A446_u32": 1,
+  "fuxi_profile_u32": 1,
+  "staged_chosen_hex": "01000000",
+  "captures": {
+    "preflight": {
+      "capture": "amfi-policy-preflight",
+      "boot_sha256": "bd32add925c91dd4d8a39d587b64d7bf47b2c63da844f5543d605f3cbb2ca526",
+      "android_origin_s": 17.164,
+      "android_recovered": true
+    },
+    "bsd-1": {
+      "capture": "amfi-policy-bsd-1",
+      "boot_sha256": "14676947463e62e4e3119f591b97c23f02f9489ef1b535b78080881485939c49",
+      "android_origin_s": 25.605,
+      "android_recovered": true
+    },
+    "bsd-6": {
+      "capture": "amfi-policy-bsd-6",
+      "boot_sha256": "e71ae2cd682093d2d3828a15c58cce8ef9d370fa320baf3d3d6f1160282ecf0d",
+      "android_origin_s": 32.578,
+      "android_recovered": true
+    },
+    "thread-report": {
+      "capture": "amfi-policy-thread-report",
+      "boot_sha256": "f5da82038c5e6263b2e822152f6faceea6fea4135f0439bbddc6edf3c5b98658",
+      "android_origin_s": 17.61,
+      "android_recovered": true
+    },
+    "thread-ec": {
+      "capture": "amfi-policy-thread-ec",
+      "boot_sha256": "7084937a1b7fff0aeddb4f1d674d53ccd2b3a5dcf66ad52c87c1442a44e70579",
+      "android_origin_s": 23.614,
+      "android_recovered": true
+    }
+  },
+  "adt_sha256": "b8eea28671e346adb7e1d42b8b8d61c9a860a1b79c246de45d6ea67cf03a5f4b",
+  "fd_sha256": "2f8b63f078d69cf95283607f032ad4c1ccbd3091712420020b901e12cb58f2d3",
+  "paired_delta_s": 6.973,
+  "reached_bsd_init": false,
+  "old_panic_reproduced": false,
+  "diagnostic_match": "panic_with_thread_kernel_state",
+  "static_exception_message_matched": false,
+  "live_esr_at_reporter": {
+    "ec": "0x3c",
+    "class": "AArch64 breakpoint",
+    "residual_s": 0.022
+  },
+  "method": "RAM-only preflight and paired terminal timing (bsd_init +5 seconds, ordinary panic -5 seconds, panic_with_thread_kernel_state +7 seconds).",
+  "policy_reference": "https://unixnu.com/concepts/security",
+  "policy_profile": "profiles/os/ipados-27.0.1-24A446/profile.toml",
+  "ipsw_static_adt_sha256": "e5f8efb2c8a2cca5d7e56104b1a356a3a737cd233690490f3fa2178608204b09",
+  "finding": "The fuxi V57AP profile supplies /chosen/amfi-only-platform-code as u32 1 using the UniXNU 24A446 platform-only policy. The static V57AP IPSW ADT stores u32 0. The missing-property panic did not recur. The kernel still reached a panic before bsd_init. First diagnostic match: panic_with_thread_kernel_state. At the reporter, live ESR_EL1.EC was 0x3c (AArch64 breakpoint). The original faulting instruction was not identified. Capture summary: evidence/v57ap-24A446-amfi-platform-code.json."
+}
