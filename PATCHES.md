@@ -63,8 +63,13 @@ above in the same change.
   end-to-end tests pending. latch9 boot self-test opened/calibrated/registered
   the RX handset graph (status=0) but TX_HANDSET graph open returned APM
   status=1 (EFAILURE), so DUPLEX never started and calls had no audio; latch10
-  closes the normal MIC/CAPTURE graphs before voice bring-up, gives voice its
-  own GPR source port, and moves capture slots off the OOB scratch window.
+  closed the normal MIC/CAPTURE graphs before voice bring-up, gave voice its
+  own GPR source port, moved capture slots off the OOB scratch window, and
+  still saw APM status=1 for both TX_HANDSET and TX_SPEAKER (RX graphs both
+  status=0, RX close now status=0). latch11 makes the boot selftest try TX
+  GRAPH_OPEN payload transforms (VCPM-last/canonical ordering, dangling
+  MODULE_CONN pruning, merged/single/stripped VCPM config) and caches the first
+  variant APM accepts for live calls.
 
 ## Permanent port infrastructure (not planned for removal)
 

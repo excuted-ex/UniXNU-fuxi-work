@@ -110,6 +110,7 @@ constexpr unsigned kWcdResetPin = 108;
  * reusing the buffer. */
 constexpr uint32_t kVoiceOobBase = 0x8000u;
 constexpr uint32_t kVoiceOobBytes = 0x8000u;
+constexpr unsigned kTxVariantCount = 16u;
 static_assert(FUXI_VOICE_GRAPH_MAX_BLOB_BYTES <= kVoiceOobBytes, "voice graph payload exceeds OOB window");
 
 struct Region { OSSharedPtr<IOMemoryMap> keep; uintptr_t va = 0; };
@@ -191,6 +192,9 @@ struct Audio {
     uint32_t selftestSnapRx, selftestSnapTx;
     int selftestRc2, selftestIdleRc2, selftestSnapSt1b;
     uint32_t selftestSnapRx2, selftestSnapTx2;
+    uint8_t txOpenVariant;    /* TX GRAPH_OPEN payload transform selected for live calls */
+    uint8_t txDiagVariant;    /* transform requested by boot selftest candidate loop */
+    uint8_t txDiagOverride;
     uint64_t selftestReportAt;
     bool selftestReportPending;
     bool wantOutput, dmaLatched, fadeInPending, fadeOutPending;
@@ -429,6 +433,204 @@ bool waitVoiceGraphResult(uint32_t opcode, uint32_t token, int *out_status) {
     return false;
 }
 
+/* TX voice GRAPH_OPEN payload transforms.
+ * RX ACDB graphs open cleanly while both TX graphs return APM status=1.
+ * TX blobs differ by carrying two non-APM VCPM config params inside the APM
+ * command stream and by MODULE_CONN links to module instances from other
+ * voice graphs.  The boot selftest tries these transforms in order and caches
+ * the first one APM accepts for live calls. */
+constexpr unsigned kMaxOpenParams = 96u;
+constexpr unsigned kMaxOpenMods = 160u;
+constexpr uint32_t kOpenXformCap = 8192u;
+struct VoiceOpenSpan { uint32_t off, step, iid, pid, psz; };
+uint8_t sOpenOut[kOpenXformCap];
+uint8_t sOpenConn[1024];
+uint8_t sOpenVcpm[512];
+
+uint32_t rawRd32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+void rawWr32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+bool parseOpenSpans(const uint8_t *src, uint32_t size, VoiceOpenSpan *sp, unsigned *count) {
+    uint32_t off = 0; unsigned n = 0;
+    while (off + 16u <= size) {
+        if (n >= kMaxOpenParams) return false;
+        const uint32_t psz = rawRd32(src + off + 8u);
+        const uint32_t step = (16u + psz + 7u) & ~7u;
+        if (step < 16u || step > size - off) return false;
+        sp[n].off = off; sp[n].step = step; sp[n].iid = rawRd32(src + off);
+        sp[n].pid = rawRd32(src + off + 4u); sp[n].psz = psz;
+        ++n; off += step;
+    }
+    if (off != size || !n) return false;
+    *count = n; return true;
+}
+unsigned collectOpenModuleIids(const uint8_t *src, const VoiceOpenSpan *sp, unsigned n,
+                               uint32_t *mods, unsigned cap) {
+    unsigned out = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        if (sp[i].iid != 1u || sp[i].pid != 0x08001002u || sp[i].psz < 4u) continue;
+        const uint8_t *body = src + sp[i].off + 16u;
+        const uint32_t lists = rawRd32(body);
+        uint32_t q = 4u;
+        for (uint32_t l = 0; l < lists && q + 12u <= sp[i].psz; ++l) {
+            const uint32_t nm = rawRd32(body + q + 8u);
+            q += 12u;
+            if (nm > (sp[i].psz - q) / 8u) break;
+            for (uint32_t m = 0; m < nm; ++m) {
+                const uint32_t iid = rawRd32(body + q + 4u);
+                q += 8u;
+                if (out < cap) mods[out++] = iid;
+            }
+        }
+    }
+    return out;
+}
+bool openModPresent(const uint32_t *mods, unsigned n, uint32_t iid) {
+    for (unsigned i = 0; i < n; ++i) if (mods[i] == iid) return true;
+    return false;
+}
+uint32_t transformTxOpenPayload(const uint8_t *src, uint32_t size, unsigned variant,
+                                uint8_t *dst, uint32_t cap) {
+    if (!variant || !src || !dst || size > cap) return 0;
+    VoiceOpenSpan sp[kMaxOpenParams]; unsigned nsp = 0;
+    if (!parseOpenSpans(src, size, sp, &nsp)) return 0;
+    uint32_t mods[kMaxOpenMods];
+    const unsigned nmods = collectOpenModuleIids(src, sp, nsp, mods, kMaxOpenMods);
+    unsigned pruneMode = 0;   /* 0 none, 1 missing src/dst, 2 missing src only */
+    bool moveNonApm = false, canonical = false, stripNonApm = false;
+    bool mergeVcpm = false, keepFirstVcpm = false;
+    switch (variant) {
+    case 1: moveNonApm = true; break;
+    case 2: canonical = true; break;
+    case 3: pruneMode = 1; break;
+    case 4: pruneMode = 1; moveNonApm = true; break;
+    case 5: pruneMode = 1; canonical = true; break;
+    case 6: pruneMode = 2; moveNonApm = true; break;
+    case 7: pruneMode = 2; canonical = true; break;
+    case 8: stripNonApm = true; break;
+    case 9: stripNonApm = true; canonical = true; break;
+    case 10: mergeVcpm = true; break;
+    case 11: mergeVcpm = true; moveNonApm = true; break;
+    case 12: mergeVcpm = true; canonical = true; break;
+    case 13: mergeVcpm = true; pruneMode = 1; canonical = true; break;
+    case 14: keepFirstVcpm = true; canonical = true; break;
+    case 15: mergeVcpm = true; pruneMode = 1; moveNonApm = true; break;
+    default: return 0;
+    }
+    unsigned vcpmCount = 0, firstVcpm = nsp;
+    for (unsigned i = 0; i < nsp; ++i)
+        if (sp[i].iid != 1u && sp[i].pid == 0x08001162u) {
+            if (!vcpmCount) firstVcpm = i;
+            ++vcpmCount;
+        }
+    uint32_t mergedLen = 0;
+    if (mergeVcpm) {
+        if (vcpmCount < 2u) return 0;
+        uint32_t newpsz = 4u;
+        for (unsigned i = 0; i < nsp; ++i)
+            if (sp[i].iid != 1u && sp[i].pid == 0x08001162u) {
+                if (sp[i].psz < 4u) return 0;
+                newpsz += sp[i].psz - 4u;
+            }
+        const uint32_t step = (16u + newpsz + 7u) & ~7u;
+        if (step > sizeof(sOpenVcpm)) return 0;
+        memset(sOpenVcpm, 0, step);
+        rawWr32(sOpenVcpm + 0u, 4u);
+        rawWr32(sOpenVcpm + 4u, 0x08001162u);
+        rawWr32(sOpenVcpm + 8u, newpsz);
+        rawWr32(sOpenVcpm + 12u, 0u);
+        rawWr32(sOpenVcpm + 16u, vcpmCount);
+        uint32_t w = 20u;
+        for (unsigned i = 0; i < nsp; ++i)
+            if (sp[i].iid != 1u && sp[i].pid == 0x08001162u) {
+                const uint32_t len = sp[i].psz - 4u;
+                memcpy(sOpenVcpm + w, src + sp[i].off + 20u, len);
+                w += len;
+            }
+        mergedLen = step;
+    }
+    uint32_t out = 0;
+    auto emit = [&](const uint8_t *q, uint32_t len) -> bool {
+        if (!len) return true;
+        if (out + len > cap) return false;
+        memcpy(dst + out, q, len);
+        out += len;
+        return true;
+    };
+    auto emitSpan = [&](unsigned i) -> bool {
+        const VoiceOpenSpan &s = sp[i];
+        if (s.iid != 1u) {
+            if (stripNonApm) return true;
+            if (s.pid == 0x08001162u && mergeVcpm) {
+                if (i != firstVcpm) return true;
+                return emit(sOpenVcpm, mergedLen);
+            }
+            if (s.pid == 0x08001162u && keepFirstVcpm && i != firstVcpm) return true;
+            return emit(src + s.off, s.step);
+        }
+        if (pruneMode && s.pid == 0x08001004u) {
+            if (s.psz < 4u) return false;
+            const uint8_t *body = src + s.off + 16u;
+            const uint32_t cnt = rawRd32(body);
+            if (4u + 16u * cnt > s.psz) return false;
+            const uint32_t maxStep = (16u + 4u + 16u * cnt + 7u) & ~7u;
+            if (maxStep > sizeof(sOpenConn)) return false;
+            memset(sOpenConn, 0, maxStep);
+            uint32_t kept = 0;
+            for (uint32_t c = 0; c < cnt; ++c) {
+                const uint8_t *cp = body + 4u + 16u * c;
+                const uint32_t sid = rawRd32(cp), did = rawRd32(cp + 8u);
+                const bool bad = (pruneMode == 1u)
+                    ? (!openModPresent(mods, nmods, sid) || !openModPresent(mods, nmods, did))
+                    : !openModPresent(mods, nmods, sid);
+                if (bad) continue;
+                memcpy(sOpenConn + 20u + 16u * kept, cp, 16u);
+                ++kept;
+            }
+            if (!kept) return true;
+            const uint32_t fsz = 4u + 16u * kept;
+            const uint32_t fstep = (16u + fsz + 7u) & ~7u;
+            rawWr32(sOpenConn + 0u, 1u);
+            rawWr32(sOpenConn + 4u, 0x08001004u);
+            rawWr32(sOpenConn + 8u, fsz);
+            rawWr32(sOpenConn + 12u, 0u);
+            rawWr32(sOpenConn + 16u, kept);
+            return emit(sOpenConn, fstep);
+        }
+        return emit(src + s.off, s.step);
+    };
+    if (canonical) {
+        static const uint32_t rankPid[] = {0x08001001u, 0x08001000u, 0x08001002u,
+                                           0x08001003u, 0x08001004u, 0x08001061u};
+        for (unsigned rank = 0; rank < 8u; ++rank) {
+            for (unsigned i = 0; i < nsp; ++i) {
+                unsigned r;
+                if (sp[i].iid != 1u) r = 7u;
+                else {
+                    r = 6u;
+                    for (unsigned k = 0; k < 6u; ++k)
+                        if (sp[i].pid == rankPid[k]) { r = k; break; }
+                }
+                if (r == rank && !emitSpan(i)) return 0;
+            }
+        }
+    } else if (moveNonApm) {
+        for (unsigned phase = 0; phase < 2u; ++phase) {
+            for (unsigned i = 0; i < nsp; ++i) {
+                const bool nonApm = (sp[i].iid != 1u);
+                if ((phase == 0u) == nonApm) continue;
+                if (!emitSpan(i)) return 0;
+            }
+        }
+    } else {
+        for (unsigned i = 0; i < nsp; ++i) if (!emitSpan(i)) return 0;
+    }
+    return out;
+}
 int sendVoiceGraphOob(uint32_t opcode, uint32_t token, uint32_t graph, uint32_t kind) {
     if (!gAudioPtr || !gAudio.channel || !sheng_adsp_send || !gAudio.bufferVa ||
         graph >= FUXI_VOICE_GRAPH_COUNT || kind >= FUXI_VOICE_GRAPH_PAYLOAD_KINDS) return -1;
@@ -442,9 +644,21 @@ int sendVoiceGraphOob(uint32_t opcode, uint32_t token, uint32_t graph, uint32_t 
               graph, kind, gAudio.capturing ? 1 : 0, gAudio.running ? 1 : 0);
         return -1;
     }
+    const uint8_t *payload = kVoiceGraphBlobData + blob.offset;
+    uint32_t payloadSize = blob.size;
+    unsigned variant = 0;
+    if (opcode == QCOM_AR_OP_GRAPH_OPEN && graph >= FUXI_VOICE_GRAPH_TX_HANDSET) {
+        variant = gAudio.txDiagOverride ? gAudio.txDiagVariant : gAudio.txOpenVariant;
+        if (variant) {
+            const uint32_t t = transformTxOpenPayload(payload, payloadSize, variant,
+                                                      sOpenOut, sizeof(sOpenOut));
+            if (t) { payload = sOpenOut; payloadSize = t; }
+            else IOLog("[fuxi-voice] open variant=%u transform failed, using stock\n", variant);
+        }
+    }
     volatile uint8_t *scratch = gAudio.bufferVa + kVoiceOobBase;
-    copyToDevice(scratch, kVoiceGraphBlobData + blob.offset, blob.size);
-    cacheClean(const_cast<const uint8_t *>(gAudio.bufferVa + kVoiceOobBase), blob.size);
+    copyToDevice(scratch, payload, payloadSize);
+    cacheClean(const_cast<const uint8_t *>(gAudio.bufferVa + kVoiceOobBase), payloadSize);
     const uint64_t addr = gAudio.dspAddr + kVoiceOobBase;
     uint8_t pkt[40];
     auto w32 = [&pkt](unsigned off, uint32_t v) {
@@ -460,12 +674,12 @@ int sendVoiceGraphOob(uint32_t opcode, uint32_t token, uint32_t graph, uint32_t 
     w32(24u, (uint32_t)addr);
     w32(28u, (uint32_t)(addr >> 32));
     w32(32u, gAudio.handle);
-    w32(36u, blob.size);
+    w32(36u, payloadSize);
     const char *what = kind == FUXI_VOICE_GRAPH_PAYLOAD_OPEN ? "open" :
                        kind == FUXI_VOICE_GRAPH_PAYLOAD_CAL ? "cal" :
                        kind == FUXI_VOICE_GRAPH_PAYLOAD_CLOSE ? "close" : "persist";
-    IOLog("[fuxi-voice] graph %s sel=%u kind=%u tok=%u len=%u addr=%#llx\n",
-          what, graph, kind, token, blob.size, (unsigned long long)addr);
+    IOLog("[fuxi-voice] graph %s sel=%u kind=%u tok=%u len=%u variant=%u addr=%#llx\n",
+          what, graph, kind, token, payloadSize, variant, (unsigned long long)addr);
     if (sheng_adsp_send(gAudio.channel, pkt, sizeof(pkt)) != 0) {
         IOLog("[fuxi-voice] graph %s sel=%u tok=%u send failed\n", what, graph, token);
         return -1;
@@ -1421,11 +1635,11 @@ void serve() {
     for (;;) {
         if (gAudio.selftestReportPending && nowMs() >= gAudio.selftestReportAt) {
             gAudio.selftestReportPending = false;
-            IOLog("[fuxi-voice] selftest report hs_rc=%d hs_idle=%d hs_rx=%#x hs_tx=%#x hs_st=%d spk_rc=%d spk_idle=%d spk_rx=%#x spk_tx=%#x spk_st=%d\n",
+            IOLog("[fuxi-voice] selftest report hs_rc=%d hs_idle=%d hs_rx=%#x hs_tx=%#x hs_st=%d spk_rc=%d spk_idle=%d spk_rx=%#x spk_tx=%#x spk_st=%d variant=%u\n",
                   gAudio.selftestRc, gAudio.selftestIdleRc, gAudio.selftestSnapRx,
                   gAudio.selftestSnapTx, gAudio.selftestSnapSt1,
                   gAudio.selftestRc2, gAudio.selftestIdleRc2, gAudio.selftestSnapRx2,
-                  gAudio.selftestSnapTx2, gAudio.selftestSnapSt1b);
+                  gAudio.selftestSnapTx2, gAudio.selftestSnapSt1b, (unsigned)gAudio.txOpenVariant);
         }
         const uint32_t seenWake = __atomic_load_n(&gAudio.wakeSeq, __ATOMIC_ACQUIRE);
         if (__atomic_load_n(&gAudio.sleepRequested, __ATOMIC_ACQUIRE)) {
@@ -1536,57 +1750,110 @@ void audioThread(void *, wait_result_t) {
     if (gAudio.mode & 4) micBringUp();
     {
         /* One-shot boot self-test of the complete cellular voice graph bring-up
-         * while normal PCM output/capture is active (same preconditions as a call). */
+         * while normal PCM output/capture is active (same preconditions as a call).
+         * TX graphs fail stock APM open; try payload transforms in one boot and
+         * cache the first accepted variant for live calls. */
         IOLog("[fuxi-voice] selftest begin mic=%d\n", gAudio.micReady ? 1 : 0);
         startOutput(NATIVE_IOA2_ROUTE_RECEIVER);
         startInput();
         IOLog("[fuxi-voice] selftest pcm run=%d cap=%d\n", gAudio.running ? 1 : 0, gAudio.capturing ? 1 : 0);
-        const int st1 = qcom_fuxi_audio_voice_set_phase(&gAudio.rt, VOICE_PHASE_DUPLEX, 0u,
-                                                        QCOM_VOICE_ROUTE_HANDSET);
-        gAudio.selftestRc = st1;
-        gAudio.selftestSnapRx = (gAudio.rt.voice_rx_open ? 1u : 0u) | (gAudio.rt.voice_rx_started ? 2u : 0u);
-        gAudio.selftestSnapTx = (gAudio.rt.voice_tx_open ? 1u : 0u) | (gAudio.rt.voice_tx_started ? 2u : 0u);
-        gAudio.selftestSnapSt1 = (int)native_audio_stats[1];
+        /* Diagnostic: stock TX open with RX absent and normal PCM quiesced. */
+        stopOutput();
+        stopInput();
+        const int txOnly = sendVoiceGraphOob(QCOM_AR_OP_GRAPH_OPEN, 0x70000001u,
+                                             FUXI_VOICE_GRAPH_TX_HANDSET, FUXI_VOICE_GRAPH_PAYLOAD_OPEN);
+        IOLog("[fuxi-voice] selftest tx_only_open rc=%d\n", txOnly);
+        if (txOnly == 0) {
+            const int txOnlyClose = sendVoiceGraphOob(QCOM_AR_OP_GRAPH_CLOSE, 0x70000002u,
+                                                      FUXI_VOICE_GRAPH_TX_HANDSET, FUXI_VOICE_GRAPH_PAYLOAD_CLOSE);
+            IOLog("[fuxi-voice] selftest tx_only_close rc=%d\n", txOnlyClose);
+        }
+        int chosen = -1, lastRc = -1, lastSt = 0;
+        uint32_t lastRx = 0, lastTx = 0;
+        for (unsigned cand = 0; cand < kTxVariantCount; ++cand) {
+            startOutput(NATIVE_IOA2_ROUTE_RECEIVER);
+            startInput();
+            gAudio.txDiagOverride = 1; gAudio.txDiagVariant = (uint8_t)cand;
+            const int rc = qcom_fuxi_audio_voice_set_phase(&gAudio.rt, VOICE_PHASE_DUPLEX, 0u,
+                                                           QCOM_VOICE_ROUTE_HANDSET);
+            const uint32_t rxSnap = (gAudio.rt.voice_rx_open ? 1u : 0u) | (gAudio.rt.voice_rx_started ? 2u : 0u);
+            const uint32_t txSnap = (gAudio.rt.voice_tx_open ? 1u : 0u) | (gAudio.rt.voice_tx_started ? 2u : 0u);
+            const int stSnap = (int)native_audio_stats[1];
+            IOLog("[fuxi-voice] selftest cand=%u rc=%d phase=%u rx=%#x tx=%#x st=%d\n",
+                  cand, rc, (unsigned)gAudio.rt.voice_phase, rxSnap, txSnap, stSnap);
+            lastRc = rc; lastRx = rxSnap; lastTx = txSnap; lastSt = stSnap;
+            (void)qcom_fuxi_audio_voice_set_phase(&gAudio.rt, VOICE_PHASE_IDLE, 0u, QCOM_VOICE_ROUTE_HANDSET);
+            if (rc == 0) {
+                chosen = (int)cand;
+                gAudio.txOpenVariant = (uint8_t)cand;
+                gAudio.selftestRc = 0;
+                gAudio.selftestSnapRx = rxSnap;
+                gAudio.selftestSnapTx = txSnap;
+                gAudio.selftestSnapSt1 = stSnap;
+                break;
+            }
+        }
+        gAudio.txDiagOverride = 0; gAudio.txDiagVariant = 0;
+        if (chosen < 0) {
+            gAudio.txOpenVariant = 0;
+            gAudio.selftestRc = lastRc;
+            gAudio.selftestSnapRx = lastRx;
+            gAudio.selftestSnapTx = lastTx;
+            gAudio.selftestSnapSt1 = lastSt;
+        }
+        const int st1 = gAudio.selftestRc;
+        IOLog("[fuxi-voice] selftest duplex rc=%d rx_open=%d rx_start=%d tx_open=%d tx_start=%d run=%d cap=%d st1=%d variant=%d\n",
+              st1, (int)(gAudio.selftestSnapRx & 1u), (int)((gAudio.selftestSnapRx >> 1) & 1u),
+              (int)(gAudio.selftestSnapTx & 1u), (int)((gAudio.selftestSnapTx >> 1) & 1u),
+              gAudio.running ? 1 : 0, gAudio.capturing ? 1 : 0, gAudio.selftestSnapSt1,
+              (int)gAudio.txOpenVariant);
         IOSleep(150);
-        IOLog("[fuxi-voice] selftest duplex rc=%d phase=%u rx_open=%d rx_start=%d tx_open=%d tx_start=%d run=%d cap=%d st1=%d\n",
-              st1, (unsigned)gAudio.rt.voice_phase, gAudio.rt.voice_rx_open ? 1 : 0,
-              gAudio.rt.voice_rx_started ? 1 : 0, gAudio.rt.voice_tx_open ? 1 : 0,
-              gAudio.rt.voice_tx_started ? 1 : 0, gAudio.running ? 1 : 0, gAudio.capturing ? 1 : 0,
-              (int)native_audio_stats[1]);
         const int st2 = qcom_fuxi_audio_voice_set_phase(&gAudio.rt, VOICE_PHASE_IDLE, 0u,
                                                         QCOM_VOICE_ROUTE_HANDSET);
         gAudio.selftestIdleRc = st2;
         IOSleep(100);
-        IOLog("[fuxi-voice] selftest idle rc=%d phase=%u rx_open=%d tx_open=%d run=%d cap=%d st1=%d\n",
+        IOLog("[fuxi-voice] selftest idle rc=%d phase=%u rx_open=%d tx_open=%d run=%d cap=%d st1=%d variant=%d\n",
               st2, (unsigned)gAudio.rt.voice_phase, gAudio.rt.voice_rx_open ? 1 : 0,
               gAudio.rt.voice_tx_open ? 1 : 0, gAudio.running ? 1 : 0, gAudio.capturing ? 1 : 0,
-              (int)native_audio_stats[1]);
-        /* Second pass: speakerphone route exercises the other RX/TX ACDB pair
-         * and the close/reopen cycle of the normal MIC/CAPTURE graphs. */
-        startOutput(NATIVE_IOA2_ROUTE_SPEAKER);
-        startInput();
-        const int st3 = qcom_fuxi_audio_voice_set_phase(&gAudio.rt, VOICE_PHASE_DUPLEX, 0u,
-                                                        QCOM_VOICE_ROUTE_SPEAKERPHONE);
-        gAudio.selftestRc2 = st3;
-        gAudio.selftestSnapRx2 = (gAudio.rt.voice_rx_open ? 1u : 0u) | (gAudio.rt.voice_rx_started ? 2u : 0u);
-        gAudio.selftestSnapTx2 = (gAudio.rt.voice_tx_open ? 1u : 0u) | (gAudio.rt.voice_tx_started ? 2u : 0u);
-        gAudio.selftestSnapSt1b = (int)native_audio_stats[1];
-        IOSleep(150);
-        IOLog("[fuxi-voice] selftest spk rc=%d phase=%u rx_open=%d rx_start=%d tx_open=%d tx_start=%d run=%d cap=%d st1=%d\n",
-              st3, (unsigned)gAudio.rt.voice_phase, gAudio.rt.voice_rx_open ? 1 : 0,
-              gAudio.rt.voice_rx_started ? 1 : 0, gAudio.rt.voice_tx_open ? 1 : 0,
-              gAudio.rt.voice_tx_started ? 1 : 0, gAudio.running ? 1 : 0, gAudio.capturing ? 1 : 0,
-              (int)native_audio_stats[1]);
-        const int st4 = qcom_fuxi_audio_voice_set_phase(&gAudio.rt, VOICE_PHASE_IDLE, 0u,
-                                                        QCOM_VOICE_ROUTE_HANDSET);
-        gAudio.selftestIdleRc2 = st4;
+              (int)native_audio_stats[1], (int)gAudio.txOpenVariant);
+        int st3 = -1, st4 = 0;
+        if (chosen >= 0) {
+            /* Second pass: speakerphone route exercises the other RX/TX ACDB pair
+             * and the close/reopen cycle of the normal MIC/CAPTURE graphs. */
+            startOutput(NATIVE_IOA2_ROUTE_SPEAKER);
+            startInput();
+            st3 = qcom_fuxi_audio_voice_set_phase(&gAudio.rt, VOICE_PHASE_DUPLEX, 0u,
+                                                  QCOM_VOICE_ROUTE_SPEAKERPHONE);
+            gAudio.selftestRc2 = st3;
+            gAudio.selftestSnapRx2 = (gAudio.rt.voice_rx_open ? 1u : 0u) | (gAudio.rt.voice_rx_started ? 2u : 0u);
+            gAudio.selftestSnapTx2 = (gAudio.rt.voice_tx_open ? 1u : 0u) | (gAudio.rt.voice_tx_started ? 2u : 0u);
+            gAudio.selftestSnapSt1b = (int)native_audio_stats[1];
+            IOSleep(150);
+            IOLog("[fuxi-voice] selftest spk rc=%d phase=%u rx_open=%d rx_start=%d tx_open=%d tx_start=%d run=%d cap=%d st1=%d variant=%d\n",
+                  st3, (unsigned)gAudio.rt.voice_phase, gAudio.rt.voice_rx_open ? 1 : 0,
+                  gAudio.rt.voice_rx_started ? 1 : 0, gAudio.rt.voice_tx_open ? 1 : 0,
+                  gAudio.rt.voice_tx_started ? 1 : 0, gAudio.running ? 1 : 0, gAudio.capturing ? 1 : 0,
+                  (int)native_audio_stats[1], (int)gAudio.txOpenVariant);
+            st4 = qcom_fuxi_audio_voice_set_phase(&gAudio.rt, VOICE_PHASE_IDLE, 0u,
+                                                  QCOM_VOICE_ROUTE_HANDSET);
+            gAudio.selftestIdleRc2 = st4;
+        } else {
+            gAudio.selftestRc2 = -1;
+            gAudio.selftestSnapRx2 = 0;
+            gAudio.selftestSnapTx2 = 0;
+            gAudio.selftestSnapSt1b = lastSt;
+            gAudio.selftestIdleRc2 = 0;
+            IOSleep(50);
+            IOLog("[fuxi-voice] selftest spk skipped (no TX variant opened)\n");
+        }
         gAudio.selftestReportAt = nowMs() + 400u;
         gAudio.selftestReportPending = true;
         IOSleep(100);
         if (gAudio.running) stopOutput();
         if (gAudio.capturing) stopInput();
-        IOLog("[fuxi-voice] selftest done run=%d cap=%d rc=%d/%d rc2=%d/%d\n",
-              gAudio.running ? 1 : 0, gAudio.capturing ? 1 : 0, st1, st2, st3, st4);
+        IOLog("[fuxi-voice] selftest done run=%d cap=%d rc=%d/%d rc2=%d/%d variant=%d\n",
+              gAudio.running ? 1 : 0, gAudio.capturing ? 1 : 0, st1, st2, st3, st4,
+              (int)gAudio.txOpenVariant);
     }
     if (!publishPureKernelAudio()) { fail(58); return; }
     __atomic_store_n(&gAudio.serving, 1u, __ATOMIC_RELEASE);
