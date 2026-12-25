@@ -278,6 +278,12 @@ NM_DISABLE_PRE_VSC_FB_GUARD = "1"
 NATIVE_METAL_PREFER_GMEM_1X = "1"
 NM_DISABLE_PRE_VSC_FB_GUARD = "1"
 
+# Boot-time CoreImage portrait/depth prewarming compiles thousands of kernels on
+# the CPU in cameracaptured (the sustained one-core hog measured after bring-up).
+# Skip that prewarm; on-demand camera graphs still build normally.
+[payload.runtime.launchd_job_environment."com.apple.cameracaptured"]
+CI_SKIP_PREWARMING_SDOF_RENDERING = "1"
+
 [payload.install]
 title = "Install and boot"
 confirm = "ERASE all iOS user data and install again?"

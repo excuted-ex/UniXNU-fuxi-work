@@ -47,6 +47,10 @@ extern uint64_t memorystatus_thaw_count_since_boot __attribute__((weak_import));
 #define FUXI_WATCHED 10
 #define FUXI_PREV_SLOTS 2048
 #define FUXI_PREV_PROBE 8
+/* bsd_getthreadname fills MAXTHREADNAMESIZE (64) bytes and ignores the caller's
+   buffer size: a 24-byte tname overflowed scan_proc's stack and tripped the
+   kernel stack canary on the first top-CPU tick (t=45s, 14:02:57). */
+#define FUXI_THREAD_NAME_MAX 64
 
 static const char *const kWatchedProcs[FUXI_WATCHED] = {
 	"SpringBoard",
@@ -77,7 +81,7 @@ struct fuxi_cpu_row {
 	int64_t trap;
 	unsigned state;
 	int pri;
-	char tname[24];
+	char tname[FUXI_THREAD_NAME_MAX];
 };
 
 struct fuxi_mem_row {
@@ -360,7 +364,7 @@ scan_proc(proc_t p, void *arg)
 		if (wr) {
 			void *uth = get_bsdthread_info(thread);
 			if (uth) {
-				char tname[64] = "";
+				char tname[FUXI_THREAD_NAME_MAX] = "";
 				bsd_getthreadname(uth, tname);
 				if (tname[0] == 'f' && tname[1] == 'x' && tname[2] == ' ') {
 					strlcpy(wr->fx, tname, sizeof(wr->fx));
