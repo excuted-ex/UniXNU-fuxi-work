@@ -766,6 +766,15 @@ void cacheInvalidate(const void *p, size_t len) {
 uint32_t vrd32(const volatile uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
+bool asciiContains(const char *s, const char *needle) {
+    if (!s || !needle) return false;
+    for (; *s; ++s) {
+        const char *a = s, *b = needle;
+        while (*a && *b && *a == *b) { ++a; ++b; }
+        if (!*b) return true;
+    }
+    return false;
+}
 /* APM writes the failing param's error_code back into the out-of-band payload
  * buffer during GRAPH_OPEN parsing.  Read it back after a non-zero status so a
  * rejected TX open names the exact (iid, pid) span instead of only status=1. */
@@ -2015,7 +2024,7 @@ void audioThread(void *, wait_result_t) {
             for (unsigned pass = 0; pass < 2u; ++pass) {
                 for (unsigned ai = 0; ai < FUXI_ALT_TX_COUNT; ++ai) {
                     const FuxiAltVoiceGraph &ag = kFuxiAltVoiceGraphs[ai];
-                    const bool isSg = strstr(ag.name, "_sg") != nullptr;
+                    const bool isSg = asciiContains(ag.name, "_sg");
                     if ((pass == 0u) != isSg) continue;
                     const uint32_t tok = 0x73000000u + ai * 2u;
                     const int arc = sendVoiceRawOob(QCOM_AR_OP_GRAPH_OPEN, tok,
