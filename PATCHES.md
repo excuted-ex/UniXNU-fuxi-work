@@ -71,14 +71,44 @@ above in the same change.
   merged/single/stripped VCPM) plus TX-only open; all returned APM status=1.
   latch12 diagnostic tests alternate handset TX GKVs (#316/#317/#318/#319/#491),
   alternate speaker TX GKVs (#308-#312), and isolated #315 subgraphs 0x3f/0x3e/0x39
-  to find which graph payload this APM firmware accepts.
+  to find which graph payload this APM firmware accepts (latch12's build failed
+  on BootLog compile errors; probe data is now wired in latch15).
+  latch13/latch14 added an APM graph validator sanitizer (variant 16): drop
+  data connections and control links with endpoints outside the open payload,
+  drop duplicate output/input/control ports, keep VCPM `iid=4` voice-config
+  params. Sanitized RX_H (len 3464) opens/calibrates/registers/closes with
+  status=0; sanitized TX_H (len 3280), TX-only sanitized open and all 16 other
+  TX payload transforms still return APM status=1 (EFAILURE), so DUPLEX never
+  starts. The phone's real HyperOS 4 ACDB was pulled and its voice GKVs are
+  byte-identical to the local Tutu ACDB copy used for the blobs. latch15 reads
+  the OOB payload back after failed opens: APM writes no per-param error_code
+  for TX GRAPH_OPEN failures (bad=0; close failures do get err=1), so rejection
+  happens after payload parsing at container/module creation. Isolated #315
+  probes: SG 0x3f and SG 0x39 open/close status=0, SG 0x3e alone fails.
+  Alternate GKV probes: TX handset #316 (SGs 0x3f/0xb1/0x39) and speaker #308
+  (SGs 0x3f/0xaf/0x03) open/close status=0; #317/#318/#319/#491/#309-#312
+  stay status=1. latch16 switches the TX handset/speaker payloads and
+  subgraph lists to #316/#308 with their non-persistent cal + persist CAL_TABLE
+  blobs from the same ACDB.
 - **Spontaneous reset/hang during UI activity:** latch8 (~5 min), latch9 (~21 min
   after UI activity), latch10 (~128 s) and latch11 (~121 s on three boots)
   stop kernel logging while apps/PosterBoard extensions launch, then reset
   roughly 15 s later with Android bootreason=bootloader, pureason=0x80011 and
   no panic text in kernel.development or CrashReporter/Panics. monitor now
   captures all kernel.development plus watchdogd logs and auto-boots latch11
-  after reset to Android (suppressed after 2 test rounds).
+  after reset to Android (suppressed after 2 test rounds). latch13d/R1 showed
+  the latch9 graphics stack (Adreno740/GopFramebuffer/QcomDsiDcsDisplay/GpuPowerProbe)
+  still resets at ~103 s, so the upstream graphics stack is back in latch14.
+  latch14 reset at ~121 s kernel time ends mid-msgbuf line with empty
+  panic_text; BootLog rounds (65) and GPU IFPC telemetry run to the reset
+  (state=1/GX=3, 635 retries, 0 fails, 0 GPU faults). Opening apps early keeps
+  the device alive ~27-30 min but it still resets in the delayed PosterBoard
+  extension batch. latch15 passed `gpu-ifpc=0` and `stall-diag=5` inside
+  `PE_builtin_boot_args` (fastboot --cmdline does not reach XNU); telemetry
+  confirmed IFPC fully off (st=0/0, off=0, fw=0/0/0/0) yet the device still
+  reset at ~147 s kernel time in the PosterBoard extension batch, ruling out
+  GMU IFPC. latch16 keeps `gpu-ifpc=0` and sets `armcpu-psci-idle=0` to gate
+  the custom CPU PSCI idle power-down hook (mode 2 ran 337 power-downs).
 
 ## Permanent port infrastructure (not planned for removal)
 

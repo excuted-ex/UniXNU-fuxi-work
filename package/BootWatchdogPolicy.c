@@ -57,8 +57,11 @@ static const char lite_jobs[] __attribute__((section("__DATA_CONST,__const"))) =
 // which always wins so any switch can be overridden at boot). Keeps board.toml kernel_args well
 // below the 1000-byte bootloader limit while matching full SM8550/sheng performance & reliability.
 // Switches that UniXNU-sheng enables only on macOS (platform-sleep, thermal-level, board-clock)
-// stay gated to XNU_TARGET_OS_OSX; armcpu-edge=1 and armcpu-psci-idle=2 are enabled on iOS 27
-// independently of platform-sleep to restore E/P cluster scheduling, goldShed, and core power-down.
+// stay gated to XNU_TARGET_OS_OSX; armcpu-edge=1 is enabled on iOS 27
+// independently of platform-sleep to restore E/P cluster scheduling and goldShed.
+// armcpu-psci-idle is temporarily 0 for the spontaneous-reset bisect: latch15
+// showed gpu-ifpc=0 alone still resets during UI activity, so CPU PSCI idle
+// power-down (the port's custom ARM64 idle hook) is the next variable to gate.
 // NOTE: vmm-hide is intentionally NOT set here because fuxi-vmm-present-proc-filter.patch defines
 // the complete 47-process iOS 27 native_vmm_hide_default[] (including Weather/WeatherWidget,
 // corebrightnessd, ControlCenter, wifip2pd, sharingd, rapportd, backboardd, CommCenter*, AppStore,
@@ -70,7 +73,7 @@ char PE_builtin_boot_args[] =
     "thermal=1 thermal-ms=100 cpufreq-boost=1 gpu-pool=0 "
     "gpu-dcvs-boost-ms=100 gpu-dcvs-hid-boost=1 "
     "vsync-fixed=1 kernel_stack_pages=2 acm_fastsim=1 "
-    "wifi-aspm=1 native-ufs-ah8=15 armcpu-psci-idle=2 armcpu-edge=1 "
+    "wifi-aspm=1 native-ufs-ah8=15 armcpu-psci-idle=0 armcpu-edge=1 "
     "exec-env=iconservicesagent:CI_ENABLE_MPS=0 ci-mps=0 "
     "gpu-owned-coherent=1 disable-watchdogd=1 offline-legacy-cpu-present=1 sheng-video=1 "
     "lite=0 no-lc=1 jetsam-min-mb=256 "
