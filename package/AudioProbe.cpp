@@ -394,6 +394,23 @@ int rtGprSend(void *, const uint8_t *pkt, uint32_t len) {
                   (unsigned)(pkt[44] | pkt[45] << 8 | pkt[46] << 16 | pkt[47] << 24), len);
         else
             IOLog("[fuxi-voice] gpr tx tok=%u op=%#x len=%u\n", token, op, len);
+        if (op == AR_OP_SET_CFG && len >= 64u) {
+            auto le32 = [pkt](unsigned off) -> uint32_t {
+                return (uint32_t)pkt[off] | ((uint32_t)pkt[off + 1u] << 8) |
+                       ((uint32_t)pkt[off + 2u] << 16) | ((uint32_t)pkt[off + 3u] << 24);
+            };
+            const uint32_t iid = le32(40u), pid = le32(44u);
+            if (pid == QCOM_VCPM_PID_VSID)
+                IOLog("[fuxi-voice] gpr vsid tok=%u vsid=%#x\n", token, le32(56u));
+            else if (pid == QCOM_VCPM_PID_VOICE_TX_CH)
+                IOLog("[fuxi-voice] gpr txch tok=%u vsid=%#x ch=%u\n", token, le32(56u), le32(60u));
+            else if (pid == QCOM_VCPM_PID_CAL_KEYS)
+                IOLog("[fuxi-voice] gpr calkeys tok=%u vsid=%#x n=%u\n", token, le32(56u), le32(60u));
+            else if (pid == QCOM_AR_PID_MFC_OUTPUT_MEDIA_FMT)
+                IOLog("[fuxi-voice] gpr mfcfmt tok=%u iid=%u rate=%u bits=%u ch=%u map=%#x\n",
+                      token, iid, le32(56u), le32(60u) & 0xFFFFu, (le32(60u) >> 16) & 0xFFFFu,
+                      len >= 68u ? le32(64u) : 0u);
+        }
     }
     /* Serialize in-band APM commands like GSL: wait for each basic result before
      * the next command (PREPARE -> wait -> START etc.) and log the status. */
@@ -1972,6 +1989,21 @@ void serve() {
                 lastRoute = (uint32_t)plan.voice_route;
             }
             gAudio.wantOutput = plan.want_pcm_output;
+            static uint64_t nextVoiceAmpDiag = 0;
+            if (plan.voice_vcpm_active) {
+                const uint64_t tnow = nowMs();
+                if (tnow >= nextVoiceAmpDiag) {
+                    readAmpStatus();
+                    IOLog("[fuxi-voice] ampdiag phase=%u route=%u lk=%d errs=%d irq1=%#x/%#x irq3=%#x/%#x\n",
+                          (unsigned)plan.voice_phase, (unsigned)plan.voice_route,
+                          (int)native_audio_stats[7], (int)native_audio_stats[8],
+                          (unsigned)native_audio_amps[0][2], (unsigned)native_audio_amps[1][2],
+                          (unsigned)native_audio_amps[0][3], (unsigned)native_audio_amps[1][3]);
+                    nextVoiceAmpDiag = tnow + 2000u;
+                }
+            } else {
+                nextVoiceAmpDiag = 0;
+            }
             if (plan.want_pcm_output) {
                 const uint32_t wantRoute = (plan.pcm_output_route == QCOM_CS35L41_ROUTE_EARPIECE_HANDSET)
                                            ? NATIVE_IOA2_ROUTE_RECEIVER
