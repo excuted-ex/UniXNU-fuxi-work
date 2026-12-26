@@ -9,7 +9,6 @@
 #include <kern/misc_protos.h>
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
-#include <sys/systm.h>
 #include <IOKit/IOLib.h>
 #include <string.h>
 
