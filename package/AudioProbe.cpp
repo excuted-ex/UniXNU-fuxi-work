@@ -37,6 +37,7 @@ extern "C" {
 }
 #include "AppsSmmuLock.h"
 #include "FuxiVoiceGraphData.h"
+#include "FuxiVoiceAltData.h"
 
 extern "C" bool sm8550_gcc_update32(volatile uint32_t *, uint32_t, uint32_t) __attribute__((weak_import));
 extern "C" kern_return_t kernel_thread_start_priority(thread_continue_t continuation, void *parameter, integer_t priority, thread_t *new_thread);
@@ -752,6 +753,45 @@ uint32_t transformTxOpenPayload(const uint8_t *src, uint32_t size, unsigned vari
     }
     return out;
 }
+void cacheInvalidate(const void *p, size_t len) {
+    uint64_t ctr;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    const size_t line = 4u << ((ctr >> 16) & 15u);
+    for (uintptr_t a = reinterpret_cast<uintptr_t>(p) & ~(line - 1u),
+                   end = reinterpret_cast<uintptr_t>(p) + len;
+         a < end; a += line)
+        __asm__ volatile("dc ivac, %0" :: "r"(a) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+uint32_t vrd32(const volatile uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+/* APM writes the failing param's error_code back into the out-of-band payload
+ * buffer during GRAPH_OPEN parsing.  Read it back after a non-zero status so a
+ * rejected TX open names the exact (iid, pid) span instead of only status=1. */
+void logVoiceOobErrors(const char *tag, uint32_t size) {
+    if (!gAudio.bufferVa || !size || size > kVoiceOobBytes) return;
+    const volatile uint8_t *buf = gAudio.bufferVa + kVoiceOobBase;
+    cacheInvalidate(const_cast<const uint8_t *>(gAudio.bufferVa + kVoiceOobBase), size);
+    const uint32_t first[4] = {vrd32(buf), vrd32(buf + 4u), vrd32(buf + 8u), vrd32(buf + 12u)};
+    uint32_t off = 0, spans = 0, bad = 0;
+    while (off + 16u <= size && spans < kMaxOpenParams) {
+        const uint32_t iid = vrd32(buf + off), pid = vrd32(buf + off + 4u);
+        const uint32_t psz = vrd32(buf + off + 8u), err = vrd32(buf + off + 12u);
+        ++spans;
+        if (err) {
+            if (bad < 12u)
+                IOLog("[fuxi-voice] ooberr %s off=%u iid=%u pid=%#x psz=%u err=%u\n",
+                      tag, off, iid, pid, psz, err);
+            ++bad;
+        }
+        const uint32_t step = (16u + psz + 7u) & ~7u;
+        if (step < 16u || step > size - off) break;
+        off += step;
+    }
+    IOLog("[fuxi-voice] ooberr %s spans=%u bad=%u head=%08x/%08x/%08x/%08x\n",
+          tag, spans, bad, first[0], first[1], first[2], first[3]);
+}
 int sendVoiceRawOob(uint32_t opcode, uint32_t token, const uint8_t *payload,
                     uint32_t payloadSize, const char *label) {
     if (!gAudioPtr || !gAudio.channel || !sheng_adsp_send || !gAudio.bufferVa ||
@@ -788,6 +828,7 @@ int sendVoiceRawOob(uint32_t opcode, uint32_t token, const uint8_t *payload,
         return -1;
     }
     IOLog("[fuxi-voice] raw %s tok=%u op=%#x status=%d\n", label, token, opcode, status);
+    if (status != 0) logVoiceOobErrors(label, payloadSize);
     return status == 0 ? 0 : -1;
 }
 int sendVoiceGraphOob(uint32_t opcode, uint32_t token, uint32_t graph, uint32_t kind) {
@@ -857,6 +898,7 @@ int sendVoiceGraphOob(uint32_t opcode, uint32_t token, uint32_t graph, uint32_t 
     }
     IOLog("[fuxi-voice] graph %s sel=%u kind=%u tok=%u status=%d\n",
           what, graph, kind, token, status);
+    if (status != 0) logVoiceOobErrors(what, payloadSize);
     if (status == 0) return 0;
     /* Match GSL: EUNSUPPORTED(3)/ENOTEXIST(19) from calibration/registration/close
      * are benign; only GRAPH_OPEN must succeed strictly. */
@@ -1963,6 +2005,41 @@ void audioThread(void *, wait_result_t) {
                                                           FUXI_VOICE_GRAPH_TX_HANDSET, FUXI_VOICE_GRAPH_PAYLOAD_CLOSE);
                 IOLog("[fuxi-voice] selftest tx16_only close rc=%d\n", txSanClose);
             }
+            /* Probe ACDB subgraphs individually and alternate TX GKVs from the
+             * same Tutu ACDB, then raw #315 standalone.  Run after the variant
+             * loop so any partial open/close state cannot poison candidates. */
+            const int txClean = sendVoiceGraphOob(QCOM_AR_OP_GRAPH_CLOSE, 0x72000003u,
+                                                  FUXI_VOICE_GRAPH_TX_HANDSET, FUXI_VOICE_GRAPH_PAYLOAD_CLOSE);
+            IOLog("[fuxi-voice] probe tx_close_after_fail rc=%d\n", txClean);
+            IOLog("[fuxi-voice] probe begin\n");
+            for (unsigned pass = 0; pass < 2u; ++pass) {
+                for (unsigned ai = 0; ai < FUXI_ALT_TX_COUNT; ++ai) {
+                    const FuxiAltVoiceGraph &ag = kFuxiAltVoiceGraphs[ai];
+                    const bool isSg = strstr(ag.name, "_sg") != nullptr;
+                    if ((pass == 0u) != isSg) continue;
+                    const uint32_t tok = 0x73000000u + ai * 2u;
+                    const int arc = sendVoiceRawOob(QCOM_AR_OP_GRAPH_OPEN, tok,
+                                                    kFuxiAltVoiceData + ag.open_offset,
+                                                    ag.open_size, ag.name);
+                    IOLog("[fuxi-voice] probe %s open rc=%d\n", ag.name, arc);
+                    if (arc == 0) {
+                        const int crc = sendVoiceRawOob(QCOM_AR_OP_GRAPH_CLOSE, tok + 1u,
+                                                        kFuxiAltVoiceData + ag.close_offset,
+                                                        ag.close_size, ag.name);
+                        IOLog("[fuxi-voice] probe %s close rc=%d\n", ag.name, crc);
+                    }
+                }
+            }
+            gAudio.txDiagOverride = 1; gAudio.txDiagVariant = 0;
+            const int txRawOnly = sendVoiceGraphOob(QCOM_AR_OP_GRAPH_OPEN, 0x74000001u,
+                                                    FUXI_VOICE_GRAPH_TX_HANDSET, FUXI_VOICE_GRAPH_PAYLOAD_OPEN);
+            IOLog("[fuxi-voice] probe tx_raw_only open rc=%d\n", txRawOnly);
+            if (txRawOnly == 0) {
+                const int txRawClose = sendVoiceGraphOob(QCOM_AR_OP_GRAPH_CLOSE, 0x74000002u,
+                                                         FUXI_VOICE_GRAPH_TX_HANDSET, FUXI_VOICE_GRAPH_PAYLOAD_CLOSE);
+                IOLog("[fuxi-voice] probe tx_raw_only close rc=%d\n", txRawClose);
+            }
+            IOLog("[fuxi-voice] probe done\n");
         }
         gAudio.txDiagOverride = 0; gAudio.txDiagVariant = 0;
         if (chosen < 0) {
