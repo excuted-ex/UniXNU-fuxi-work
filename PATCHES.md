@@ -29,7 +29,7 @@ yet), `Retired`.
 | P-005 | CoreAnimation / compositor | `board.toml` `[payload.runtime.launchd_job_environment."com.apple.backboardd"]`: `CA_DISABLE_DETACHED=1` | Disables CoreAnimation detached rendering in `backboardd`. | Host-verified backboardd workaround to stabilize compositing; not yet validated as a permanent configuration. | Verify detached rendering against NativeMetal/GMEM/display sync; fix root cause in driver or display handoff, then remove env override. |
 | P-006 | Display / DPU9 latch | `drivers/GopFramebuffer/NativeLegacyDisplay.cpp` (`ec3e090`, branch `fix/fuxi-latch-fc-fallback`) | Trusts `pollLatched()` until the TEAR frame counter is observed advancing; falls back again if the counter freezes. | Some fuxi UEFI images leave `INTF_1 TEAR_CHECK` enabled without a ticking `rd_ptr_frame_count`, causing a 20 FPS latch timeout even though `CTL_FLUSH` latches. | Fix/own the TEAR counter configuration in DPU9/UEFI setup so the hardware counter advances; then remove the latch fallback and keep the strict counter guard. |
 | P-007 | Sensors / sysfs seed | `drivers/QcomQshSensors/SensorsRpc.c` (commits `12b0308`, `88f29fd`) | Seeds SM8550 `/sys/devices/soc0` defaults and persist registry directories when absent from `sensors-pack.bin`. | `sensor_process` (`sns_registry_sensor`) crashed and dropped PMIC_RTR_ADSP_APPS when `/sys/devices/soc0/hw_platform` was absent. | Publish real SoC/platform attributes through the proper kernel/sysfs or SSC pack path, or confirm pack carries them; exit once sensors and proximity work without synthetic seeding. |
-| P-009 | Cellular Voice Audio | `package/AudioProbe.cpp`, `package/FuxiVoiceGraphData.h`, `drivers/QcomCs35l41Audio` (`7642edc`, `a983967`, `9050fdc`, `0118131`) | AudioProbe embeds stock Tutu ACDB RX/TX graph open/cal/persist/close payloads and sends them out-of-band over GPR, drives VCPM VSID/TX-channel/CAL-key/TDM/CODEC_DMA configs from `QcomFuxiAudioRt`, and quiesces/closes normal MIC/CAPTURE graphs before opening voice TX graphs. | Userspace AudioReach PAL / audio HAL routing is not operational on this port yet; cellular calls need the APM VCPM graphs configured from the kernel to bring up the CS35L41 TDM downlink and WCD9385 CODEC_DMA TX3 uplink. | Replace kernel-side ACDB payload injection and VCPM sequencing with a native AudioReach/ACDB loader service and remove the OOB graph payloads from AudioProbe. Exit after MO/MT calls with handset, speakerphone, and microphone audio hardware-verified on the native path. |
+| P-009 | Cellular Voice Audio | `package/AudioProbe.cpp`, `package/FuxiVoiceGraphData.h`, `drivers/QcomCs35l41Audio` (`7642edc`, `a983967`, `9050fdc`, `0118131`) | AudioProbe embeds stock Tutu ACDB RX/TX graph open/cal/persist/close payloads and sends them out-of-band over GPR, drives VCPM VSID/TX-channel/CAL-key/TDM/CODEC_DMA configs from `QcomFuxiAudioRt`, and quiesces/closes normal MIC/CAPTURE graphs before opening voice TX graphs. `rtGprSend` also waits synchronously for each in-band APM basic result (GSL PREPARE→result→START ordering) and records `GRAPH_START` failures for a boot-time START probe. | Userspace AudioReach PAL / audio HAL routing is not operational on this port yet; cellular calls need the APM VCPM graphs configured from the kernel to bring up the CS35L41 TDM downlink and WCD9385 CODEC_DMA TX3 uplink. | Replace kernel-side ACDB payload injection and VCPM sequencing with a native AudioReach/ACDB loader service and remove the OOB graph payloads from AudioProbe. Exit after MO/MT calls with handset, speakerphone, and microphone audio hardware-verified on the native path. |
 | P-008 | Apple shared-cache binary fixups | `board.toml` `[payload] text_fixups` (see table below) | Static dyld shared cache byte patches for V57AP `24A446`. | Binary patches are OS-build-specific and bypass Apple API/driver contracts; some may be replaceable by drivers, profiles, or runtime configuration. | Review each fixup below; replace with driver/device-tree/profile behavior where feasible, otherwise keep only with a per-build rebase test. |
 
 ### P-008 shared-cache `text_fixups` detail
@@ -89,7 +89,16 @@ above in the same change.
   (SGs 0x3f/0xaf/0x03) open/close status=0; #317/#318/#319/#491/#309-#312
   stay status=1. latch16 switches the TX handset/speaker payloads and
   subgraph lists to #316/#308 with their non-persistent cal + persist CAL_TABLE
-  blobs from the same ACDB.
+  blobs from the same ACDB. latch16 selftest: all TX open/cal/persist
+  (3696/17704 handset, 3696/17512 speaker) return status=0 and VCPM/TDM/
+  CODEC_DMA SET_CFG all status=0, but in-band START still fails on RX handset
+  (status=1) and TX speaker (status=1); a real MO call on SIM2 reached DUPLEX
+  and open/cal/persist/SET_CFG all returned 0, yet RX START tok63 returned
+  status=1 while TX START tok65 returned 0, so the call had no downlink audio.
+  latch17 makes `rtGprSend` wait synchronously for every in-band APM basic
+  result before returning (matching GSL command ordering) and, only when a TX
+  or RX `GRAPH_START` fails, runs an isolated START probe at boot (rx/tx solo,
+  handset/speaker pair with retries, full 3-blob persist registration).
 - **Spontaneous reset/hang during UI activity:** latch8 (~5 min), latch9 (~21 min
   after UI activity), latch10 (~128 s) and latch11 (~121 s on three boots)
   stop kernel logging while apps/PosterBoard extensions launch, then reset
@@ -109,6 +118,11 @@ above in the same change.
   reset at ~147 s kernel time in the PosterBoard extension batch, ruling out
   GMU IFPC. latch16 keeps `gpu-ifpc=0` and sets `armcpu-psci-idle=0` to gate
   the custom CPU PSCI idle power-down hook (mode 2 ran 337 power-downs).
+  latch16 still reset at ~232 s kernel (~210 s iOS) in the PosterBoard
+  extension batch with FXUFSLOG rounds=105, empty panic_text, and
+  gpu_ifpc_diag=(0,0,0,0,0), ruling out both GMU IFPC and CPU PSCI idle.
+  latch17 adds `gpu-acd=0` alongside `gpu-ifpc=0`/`armcpu-psci-idle=0` to gate
+  GMU adaptive clock droop next.
 
 ## Permanent port infrastructure (not planned for removal)
 
