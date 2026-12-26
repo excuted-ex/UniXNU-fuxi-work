@@ -495,17 +495,18 @@ bool openModPresent(const uint32_t *mods, unsigned n, uint32_t iid) {
     for (unsigned i = 0; i < n; ++i) if (mods[i] == iid) return true;
     return false;
 }
-/* Variant 16: sanitize a TX GRAPH_OPEN payload for APM's graph validator.
- * The stock Tutu TX open blobs carry connections and control links to module
+/* Variant 16: sanitize a voice GRAPH_OPEN payload for APM's graph validator.
+ * The stock Tutu RX/TX open blobs carry connections and control links to module
  * instances that belong to other voice graphs (RX/other profiles), plus several
  * alternative sources wired to the same input port.  APM rejects these with
- * EFAILURE/duplicate: external data connections create boundary ports on every
- * TX module, duplicate input ports collide inside one open, and control links
- * reuse the same (module, port) pair three times.  Keep only data connections
- * and control links whose two endpoints exist in this TX graph and whose ports
- * are not already used.  The VCPM voice-config params (iid=4) stay in place. */
+ * EFAILURE/duplicate: external data connections create boundary ports that do
+ * not match the other graph's open (or collide inside one open), duplicate
+ * input ports collide, and control links reuse the same (module, port) pair
+ * three times.  Keep only data connections and control links whose two
+ * endpoints exist in this graph and whose ports are not already used.  The
+ * VCPM voice-config params (iid=4) stay in place. */
 struct SanPortUse { uint32_t iid, port; };
-uint32_t transformTxOpenSanitize(const uint8_t *src, uint32_t size,
+uint32_t transformGraphOpenSanitize(const uint8_t *src, uint32_t size,
                                  uint8_t *dst, uint32_t cap) {
     if (!src || !dst || size > cap) return 0;
     VoiceOpenSpan sp[kMaxOpenParams]; unsigned nsp = 0;
@@ -615,7 +616,7 @@ uint32_t transformTxOpenSanitize(const uint8_t *src, uint32_t size,
 uint32_t transformTxOpenPayload(const uint8_t *src, uint32_t size, unsigned variant,
                                 uint8_t *dst, uint32_t cap) {
     if (!variant || !src || !dst || size > cap) return 0;
-    if (variant == 16u) return transformTxOpenSanitize(src, size, dst, cap);
+    if (variant == 16u) return transformGraphOpenSanitize(src, size, dst, cap);
     VoiceOpenSpan sp[kMaxOpenParams]; unsigned nsp = 0;
     if (!parseOpenSpans(src, size, sp, &nsp)) return 0;
     uint32_t mods[kMaxOpenMods];
@@ -805,8 +806,15 @@ int sendVoiceGraphOob(uint32_t opcode, uint32_t token, uint32_t graph, uint32_t 
     const uint8_t *payload = kVoiceGraphBlobData + blob.offset;
     uint32_t payloadSize = blob.size;
     unsigned variant = 0;
-    if (opcode == QCOM_AR_OP_GRAPH_OPEN && graph >= FUXI_VOICE_GRAPH_TX_HANDSET) {
-        variant = gAudio.txDiagOverride ? gAudio.txDiagVariant : gAudio.txOpenVariant;
+    if (opcode == QCOM_AR_OP_GRAPH_OPEN) {
+        const unsigned active = gAudio.txDiagOverride ? gAudio.txDiagVariant : gAudio.txOpenVariant;
+        if (graph >= FUXI_VOICE_GRAPH_TX_HANDSET) {
+            variant = active;
+        } else if (active >= 16u) {
+            /* Sanitized TX graphs are opened only alongside sanitized RX graphs:
+             * raw RX opens leave external boundary ports aimed at TX modules. */
+            variant = active;
+        }
         if (variant) {
             const uint32_t t = transformTxOpenPayload(payload, payloadSize, variant,
                                                       sOpenOut, sizeof(sOpenOut));
@@ -1941,6 +1949,19 @@ void audioThread(void *, wait_result_t) {
                 gAudio.selftestSnapTx = txSnap;
                 gAudio.selftestSnapSt1 = stSnap;
                 break;
+            }
+        }
+        if (chosen < 0) {
+            /* Diagnostic: open the sanitized TX graph alone (no RX open) to tell
+             * whether APM rejects the sanitized TX payload itself or the pairing. */
+            gAudio.txDiagOverride = 1; gAudio.txDiagVariant = 16;
+            const int txSan = sendVoiceGraphOob(QCOM_AR_OP_GRAPH_OPEN, 0x72000001u,
+                                                 FUXI_VOICE_GRAPH_TX_HANDSET, FUXI_VOICE_GRAPH_PAYLOAD_OPEN);
+            IOLog("[fuxi-voice] selftest tx16_only open rc=%d\n", txSan);
+            if (txSan == 0) {
+                const int txSanClose = sendVoiceGraphOob(QCOM_AR_OP_GRAPH_CLOSE, 0x72000002u,
+                                                          FUXI_VOICE_GRAPH_TX_HANDSET, FUXI_VOICE_GRAPH_PAYLOAD_CLOSE);
+                IOLog("[fuxi-voice] selftest tx16_only close rc=%d\n", txSanClose);
             }
         }
         gAudio.txDiagOverride = 0; gAudio.txDiagVariant = 0;
