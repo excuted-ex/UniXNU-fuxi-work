@@ -9,6 +9,7 @@ import posixpath
 import re
 import subprocess
 import shutil
+import time
 import urllib.request
 
 COMMIT = '42f3b40c702abbc37c3a04c95af008cd283aeaf3'
@@ -19,10 +20,22 @@ BOARD = 'arch/arm64/boot/dts/qcom/sm8550-xiaomi-sheng.dts'
 INCLUDE = re.compile(r'^\s*#\s*include\s*([<"])([^>"\n]+)[>"]', re.M)
 
 
+def download(url):
+    last = None
+    for attempt in range(8):
+        try:
+            with urllib.request.urlopen(url, timeout=30) as response:
+                return response.read()
+        except Exception as exc:
+            last = exc
+            time.sleep(min(30, 2 ** attempt))
+    raise last
+
+
 def fetch(name):
     destination = ROOT / name
     if not destination.exists() and not destination.is_symlink():
-        data = urllib.request.urlopen(BASE + name, timeout=30).read()
+        data = download(BASE + name)
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(data)
     data = (os.readlink(destination).encode() if destination.is_symlink()
