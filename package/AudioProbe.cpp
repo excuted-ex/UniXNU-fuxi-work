@@ -410,6 +410,10 @@ int rtGprSend(void *, const uint8_t *pkt, uint32_t len) {
                 IOLog("[fuxi-voice] gpr mfcfmt tok=%u iid=%u rate=%u bits=%u ch=%u map=%#x\n",
                       token, iid, le32(56u), le32(60u) & 0xFFFFu, (le32(60u) >> 16) & 0xFFFFu,
                       len >= 68u ? le32(64u) : 0u);
+            else if (pid == QCOM_AR_PID_HW_EP_MF)
+                IOLog("[fuxi-voice] gpr hwepmf tok=%u iid=%u rate=%u bits=%u ch=%u fmt=%u\n",
+                      token, iid, le32(56u), le32(60u) & 0xFFFFu, (le32(60u) >> 16) & 0xFFFFu,
+                      le32(64u));
         }
     }
     /* Serialize in-band APM commands like GSL: wait for each basic result before

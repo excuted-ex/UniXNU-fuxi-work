@@ -29,7 +29,7 @@ yet), `Retired`.
 | P-005 | CoreAnimation / compositor | `board.toml` `[payload.runtime.launchd_job_environment."com.apple.backboardd"]`: `CA_DISABLE_DETACHED=1` | Disables CoreAnimation detached rendering in `backboardd`. | Host-verified backboardd workaround to stabilize compositing; not yet validated as a permanent configuration. | Verify detached rendering against NativeMetal/GMEM/display sync; fix root cause in driver or display handoff, then remove env override. |
 | P-006 | Display / DPU9 latch | `drivers/GopFramebuffer/NativeLegacyDisplay.cpp` (`ec3e090`, branch `fix/fuxi-latch-fc-fallback`) | Trusts `pollLatched()` until the TEAR frame counter is observed advancing; falls back again if the counter freezes. | Some fuxi UEFI images leave `INTF_1 TEAR_CHECK` enabled without a ticking `rd_ptr_frame_count`, causing a 20 FPS latch timeout even though `CTL_FLUSH` latches. | Fix/own the TEAR counter configuration in DPU9/UEFI setup so the hardware counter advances; then remove the latch fallback and keep the strict counter guard. |
 | P-007 | Sensors / sysfs seed | `drivers/QcomQshSensors/SensorsRpc.c` (commits `12b0308`, `88f29fd`) | Seeds SM8550 `/sys/devices/soc0` defaults and persist registry directories when absent from `sensors-pack.bin`. | `sensor_process` (`sns_registry_sensor`) crashed and dropped PMIC_RTR_ADSP_APPS when `/sys/devices/soc0/hw_platform` was absent. | Publish real SoC/platform attributes through the proper kernel/sysfs or SSC pack path, or confirm pack carries them; exit once sensors and proximity work without synthetic seeding. |
-| P-009 | Cellular Voice Audio | `package/AudioProbe.cpp`, `package/FuxiVoiceGraphData.h`, `drivers/QcomCs35l41Audio` (`7642edc`, `a983967`, `9050fdc`, `0118131`, `6384d34`) | AudioProbe embeds stock Tutu ACDB RX/TX graph open/cal/persist/close payloads and sends them out-of-band over GPR, drives VCPM VSID/TX-channel/CAL-key/TDM/CODEC_DMA configs from `QcomFuxiAudioRt` (plus the stock PAL dynamic RX MFC output-format SET_CFG on each RX graph open and the three AP-side VCPM CAL_KEYS), and quiesces/closes normal MIC/CAPTURE graphs before opening voice TX graphs. `rtGprSend` also waits synchronously for each in-band APM basic result (GSL PREPARE→result→START ordering) and records `GRAPH_START` failures for a boot-time START probe; a failed `GRAPH_START` is retried up to twice with a fresh token and a 5 ms pause after the synchronous result wait. | Userspace AudioReach PAL / audio HAL routing is not operational on this port yet; cellular calls need the APM VCPM graphs configured from the kernel to bring up the CS35L41 TDM downlink and WCD9385 CODEC_DMA TX3 uplink. | Replace kernel-side ACDB payload injection and VCPM sequencing with a native AudioReach/ACDB loader service and remove the OOB graph payloads from AudioProbe. Exit after MO/MT calls with handset, speakerphone, and microphone audio hardware-verified on the native path. |
+| P-009 | Cellular Voice Audio | `package/AudioProbe.cpp`, `package/FuxiVoiceGraphData.h`, `drivers/QcomCs35l41Audio` (`7642edc`, `a983967`, `9050fdc`, `0118131`, `6384d34`, `60cc4cc`) | AudioProbe embeds stock Tutu ACDB RX/TX graph open/cal/persist/close payloads and sends them out-of-band over GPR, drives VCPM VSID/TX-channel/CAL-key/TDM/CODEC_DMA/HW-endpoint-format configs from `QcomFuxiAudioRt` (the stock GSL/PAL dynamic SET_CFG sequence: RX MFC output format on 0x465b/0x4411 or 0x448d/0x41c5, dynamic `HW_EP_MF_CFG` on the TDM sink and CODEC_DMA source, TX_CH=2, CODEC_DMA mask 0x0a, and the three AP-side VCPM CAL_KEYS), and quiesces/closes normal MIC/CAPTURE graphs before opening voice TX graphs. `rtGprSend` also waits synchronously for each in-band APM basic result (GSL PREPARE→result→START ordering) and records `GRAPH_START` failures for a boot-time START probe; a failed `GRAPH_START` is retried up to twice with a fresh token and a 5 ms pause after the synchronous result wait. | Userspace AudioReach PAL / audio HAL routing is not operational on this port yet; cellular calls need the APM VCPM graphs configured from the kernel to bring up the CS35L41 TDM downlink and WCD9385 CODEC_DMA TX3 uplink. | Replace kernel-side ACDB payload injection and VCPM sequencing with a native AudioReach/ACDB loader service and remove the OOB graph payloads from AudioProbe. Exit after MO/MT calls with handset, speakerphone, and microphone audio hardware-verified on the native path. |
 | P-008 | Apple shared-cache binary fixups | `board.toml` `[payload] text_fixups` (see table below) | Static dyld shared cache byte patches for V57AP `24A446`. | Binary patches are OS-build-specific and bypass Apple API/driver contracts; some may be replaceable by drivers, profiles, or runtime configuration. | Review each fixup below; replace with driver/device-tree/profile behavior where feasible, otherwise keep only with a per-build rebase test. |
 
 ### P-008 shared-cache `text_fixups` detail
@@ -119,6 +119,31 @@ above in the same change.
   the MFC output-format SET_CFG on each RX graph open, trims VCPM CAL_KEYS to
   PAL's 3-key payload, and adds GPR payload decodes (VSID/TX_CH/CAL_KEYS/MFC
   cfg) plus 2 s CS35L41 PLL/IRQ status telemetry during active voice phases.
+  latch19 result: the boot selftest and live SIM2 call reached status=0 for
+  every dynamic config (MFC output-format SET_CFG, CAL_KEYS n=3, VSID
+  0x11dc5000, TX_CH, TDM/CODEC_DMA, START retry) yet handset and speakerphone
+  stayed silent both ways. Telemetry showed the handset TOP CS35L41 never
+  asserts PLL_LOCK (IRQ1_STATUS3 PLL_UNLOCK set) while the speaker pair clears
+  it after ~2 s; a temporary kprobe on the stock HyperOS 4 kernel's
+  `gpr_send_pkt` during a working Android call captured the real GSL/PAL
+  voice sequence for comparison. Stock dynamically re-programs
+  `PARAM_ID_HW_EP_MF_CFG` (0x08001017): RX TDM sink 0x4120/0x4433 =
+  48 kHz/24-bit/1ch (handset) or 2ch (speaker), TX CODEC_DMA source
+  0x43af/0x43ad = 48 kHz/16-bit/2ch, DATA_FORMAT_FIXED_POINT; the embedded
+  ACDB non-persist cal values are only stale defaults (RX handset 2ch, TX
+  1ch) and our kernel never sent the dynamic override. Stock also programs
+  `PARAM_ID_CODEC_DMA_INTF_CFG` active_channels_mask=0x0a on both routes (we
+  sent 0x04/0x06), VCPM TX_DEV_PP_CHANNEL_INFO num_channels=2 on both routes
+  (we sent 1 on handset), and CAL_KEYS volume level (live XML maxVolIndex=11;
+  live ACDB cal blobs are byte-identical to the embedded ones). latch20 adds
+  the dynamic `HW_EP_MF_CFG` SET_CFG for the RX TDM sink and TX CODEC_DMA
+  source, sends TX_CH=2 and CODEC_DMA mask 0x0a on both routes, uses the
+  2-mic endfire mask for handset voice too (live XML VOICE_CALL dual-mic 2ch),
+  and logs the new `gpr hwepmf` decode. latch19 stayed up >407 s kernel time
+  until the manual reboot to Android (no reset), so resets are not
+  deterministic; reset gates are unchanged in latch20. Still open: latch20
+  audio verification, missing background-call UI indicator (no status bar /
+  notification indicator when InCallService is backgrounded), and the reset.
 - **Spontaneous reset/hang during UI activity:** latch8 (~5 min), latch9 (~21 min
   after UI activity), latch10 (~128 s) and latch11 (~121 s on three boots)
   stop kernel logging while apps/PosterBoard extensions launch, then reset
@@ -148,11 +173,12 @@ above in the same change.
   adds `gpu-preempt=0` (keeping IFPC/ACD/CPU idle off) as the next bisect gate;
   it still reset at ~168 s kernel right after the PosterBoard extension batch
   (WeatherPoster/AegirPoster/KaleidoscopePoster appex launches), FXUFSLOG
-  rounds=73 with no panic_text. latch19 keeps those same reset gates;
-  `gpu-metal=0` was not used because it disables Metal accelerator publication
-  entirely (NativeMetal is required for the compositor), so the next reset
-  bisect candidate is disabling the PosterBoard extension job batch via
-  `disable-jobs`.
+  rounds=73 with no panic_text. latch19 keeps those same reset gates and ran
+  >407 s kernel time without resetting (manual reboot to Android), so the
+  resets are not deterministic; `gpu-metal=0` was not used because it
+  disables Metal accelerator publication entirely (NativeMetal is required
+  for the compositor); the next reset bisect candidate remains disabling the
+  PosterBoard extension job batch via `disable-jobs`.
 
 ## Permanent port infrastructure (not planned for removal)
 
