@@ -37,7 +37,6 @@ extern "C" {
 }
 #include "AppsSmmuLock.h"
 #include "FuxiVoiceGraphData.h"
-#include "FuxiVoiceAltData.h"
 
 extern "C" bool sm8550_gcc_update32(volatile uint32_t *, uint32_t, uint32_t) __attribute__((weak_import));
 extern "C" kern_return_t kernel_thread_start_priority(thread_continue_t continuation, void *parameter, integer_t priority, thread_t *new_thread);
@@ -1916,31 +1915,9 @@ void audioThread(void *, wait_result_t) {
         startOutput(NATIVE_IOA2_ROUTE_RECEIVER);
         startInput();
         IOLog("[fuxi-voice] selftest pcm run=%d cap=%d\n", gAudio.running ? 1 : 0, gAudio.capturing ? 1 : 0);
-        /* Diagnostic: stock TX open with RX absent and normal PCM quiesced. */
+        /* Normal PCM stays quiesced while the TX GRAPH_OPEN variants are tried. */
         stopOutput();
         stopInput();
-        for (unsigned ai = 0; ai < FUXI_ALT_TX_COUNT; ++ai) {
-            const FuxiAltVoiceGraph &ag = kFuxiAltVoiceGraphs[ai];
-            const uint32_t tok = 0x71000000u + ai * 2u;
-            const int arc = sendVoiceRawOob(QCOM_AR_OP_GRAPH_OPEN, tok,
-                                            kFuxiAltVoiceData + ag.open_offset,
-                                            ag.open_size, ag.name);
-            IOLog("[fuxi-voice] selftest alt=%s open rc=%d\n", ag.name, arc);
-            if (arc == 0) {
-                const int crc = sendVoiceRawOob(QCOM_AR_OP_GRAPH_CLOSE, tok + 1u,
-                                                kFuxiAltVoiceData + ag.close_offset,
-                                                ag.close_size, ag.name);
-                IOLog("[fuxi-voice] selftest alt=%s close rc=%d\n", ag.name, crc);
-            }
-        }
-        const int txOnly = sendVoiceGraphOob(QCOM_AR_OP_GRAPH_OPEN, 0x70000001u,
-                                             FUXI_VOICE_GRAPH_TX_HANDSET, FUXI_VOICE_GRAPH_PAYLOAD_OPEN);
-        IOLog("[fuxi-voice] selftest tx_only_open rc=%d\n", txOnly);
-        if (txOnly == 0) {
-            const int txOnlyClose = sendVoiceGraphOob(QCOM_AR_OP_GRAPH_CLOSE, 0x70000002u,
-                                                      FUXI_VOICE_GRAPH_TX_HANDSET, FUXI_VOICE_GRAPH_PAYLOAD_CLOSE);
-            IOLog("[fuxi-voice] selftest tx_only_close rc=%d\n", txOnlyClose);
-        }
         int chosen = -1, lastRc = -1, lastSt = 0;
         uint32_t lastRx = 0, lastTx = 0;
         for (unsigned cand = 0; cand < kTxVariantCount; ++cand) {
