@@ -9,8 +9,8 @@
 #include <kern/misc_protos.h>
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
-#include <IOKit/IOLib.h>
 #include <sys/systm.h>
+#include <IOKit/IOLib.h>
 #include <string.h>
 
 struct boot_log_msgbuf {
