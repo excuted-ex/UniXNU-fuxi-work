@@ -29,7 +29,7 @@ yet), `Retired`.
 | P-005 | CoreAnimation / compositor | `board.toml` `[payload.runtime.launchd_job_environment."com.apple.backboardd"]`: `CA_DISABLE_DETACHED=1` | Disables CoreAnimation detached rendering in `backboardd`. | Host-verified backboardd workaround to stabilize compositing; not yet validated as a permanent configuration. | Verify detached rendering against NativeMetal/GMEM/display sync; fix root cause in driver or display handoff, then remove env override. |
 | P-006 | Display / DPU9 latch | `drivers/GopFramebuffer/NativeLegacyDisplay.cpp` (`ec3e090`, branch `fix/fuxi-latch-fc-fallback`) | Trusts `pollLatched()` until the TEAR frame counter is observed advancing; falls back again if the counter freezes. | Some fuxi UEFI images leave `INTF_1 TEAR_CHECK` enabled without a ticking `rd_ptr_frame_count`, causing a 20 FPS latch timeout even though `CTL_FLUSH` latches. | Fix/own the TEAR counter configuration in DPU9/UEFI setup so the hardware counter advances; then remove the latch fallback and keep the strict counter guard. |
 | P-007 | Sensors / sysfs seed | `drivers/QcomQshSensors/SensorsRpc.c` (commits `12b0308`, `88f29fd`) | Seeds SM8550 `/sys/devices/soc0` defaults and persist registry directories when absent from `sensors-pack.bin`. | `sensor_process` (`sns_registry_sensor`) crashed and dropped PMIC_RTR_ADSP_APPS when `/sys/devices/soc0/hw_platform` was absent. | Publish real SoC/platform attributes through the proper kernel/sysfs or SSC pack path, or confirm pack carries them; exit once sensors and proximity work without synthetic seeding. |
-| P-009 | Cellular Voice Audio | `package/AudioProbe.cpp`, `package/FuxiVoiceGraphData.h`, `drivers/QcomCs35l41Audio` (`7642edc`, `a983967`, `9050fdc`, `0118131`) | AudioProbe embeds stock Tutu ACDB RX/TX graph open/cal/persist/close payloads and sends them out-of-band over GPR, drives VCPM VSID/TX-channel/CAL-key/TDM/CODEC_DMA configs from `QcomFuxiAudioRt`, and quiesces/closes normal MIC/CAPTURE graphs before opening voice TX graphs. `rtGprSend` also waits synchronously for each in-band APM basic result (GSL PREPARE→result→START ordering) and records `GRAPH_START` failures for a boot-time START probe. | Userspace AudioReach PAL / audio HAL routing is not operational on this port yet; cellular calls need the APM VCPM graphs configured from the kernel to bring up the CS35L41 TDM downlink and WCD9385 CODEC_DMA TX3 uplink. | Replace kernel-side ACDB payload injection and VCPM sequencing with a native AudioReach/ACDB loader service and remove the OOB graph payloads from AudioProbe. Exit after MO/MT calls with handset, speakerphone, and microphone audio hardware-verified on the native path. |
+| P-009 | Cellular Voice Audio | `package/AudioProbe.cpp`, `package/FuxiVoiceGraphData.h`, `drivers/QcomCs35l41Audio` (`7642edc`, `a983967`, `9050fdc`, `0118131`) | AudioProbe embeds stock Tutu ACDB RX/TX graph open/cal/persist/close payloads and sends them out-of-band over GPR, drives VCPM VSID/TX-channel/CAL-key/TDM/CODEC_DMA configs from `QcomFuxiAudioRt`, and quiesces/closes normal MIC/CAPTURE graphs before opening voice TX graphs. `rtGprSend` also waits synchronously for each in-band APM basic result (GSL PREPARE→result→START ordering) and records `GRAPH_START` failures for a boot-time START probe; a failed `GRAPH_START` is retried up to twice with a fresh token and a 5 ms pause after the synchronous result wait. | Userspace AudioReach PAL / audio HAL routing is not operational on this port yet; cellular calls need the APM VCPM graphs configured from the kernel to bring up the CS35L41 TDM downlink and WCD9385 CODEC_DMA TX3 uplink. | Replace kernel-side ACDB payload injection and VCPM sequencing with a native AudioReach/ACDB loader service and remove the OOB graph payloads from AudioProbe. Exit after MO/MT calls with handset, speakerphone, and microphone audio hardware-verified on the native path. |
 | P-008 | Apple shared-cache binary fixups | `board.toml` `[payload] text_fixups` (see table below) | Static dyld shared cache byte patches for V57AP `24A446`. | Binary patches are OS-build-specific and bypass Apple API/driver contracts; some may be replaceable by drivers, profiles, or runtime configuration. | Review each fixup below; replace with driver/device-tree/profile behavior where feasible, otherwise keep only with a per-build rebase test. |
 
 ### P-008 shared-cache `text_fixups` detail
@@ -99,6 +99,14 @@ above in the same change.
   result before returning (matching GSL command ordering) and, only when a TX
   or RX `GRAPH_START` fails, runs an isolated START probe at boot (rx/tx solo,
   handset/speaker pair with retries, full 3-blob persist registration).
+  latch17 result: serialization alone did not change START outcomes (selftest
+  RX_H START 1, TX_H 0, RX_S 0, TX_S 1; live SIM2 call RX_H START tok63 1,
+  TX_H START tok65 0, switch to speaker TX_S START tok88 1), but the probe
+  showed the graph payloads are valid: in `hs_pair` and `spk_pair` both first
+  STARTs returned status=1 and an immediate retry with a fresh token returned
+  status=0 for both RX and TX. latch18 retries a failed `rtGprSend`
+  `GRAPH_START` up to twice (fresh `0x75xxxxxx` token, 5 ms pause) before
+  recording `gVoiceStartFail`.
 - **Spontaneous reset/hang during UI activity:** latch8 (~5 min), latch9 (~21 min
   after UI activity), latch10 (~128 s) and latch11 (~121 s on three boots)
   stop kernel logging while apps/PosterBoard extensions launch, then reset
@@ -122,7 +130,10 @@ above in the same change.
   extension batch with FXUFSLOG rounds=105, empty panic_text, and
   gpu_ifpc_diag=(0,0,0,0,0), ruling out both GMU IFPC and CPU PSCI idle.
   latch17 adds `gpu-acd=0` alongside `gpu-ifpc=0`/`armcpu-psci-idle=0` to gate
-  GMU adaptive clock droop next.
+  GMU adaptive clock droop next; it still reset at ~152 s kernel (~120 s iOS),
+  FXUFSLOG rounds=78 with no panic_text, right as Camera launched and
+  fuxi-cam ICP boot failed (rc=-4, CICP FW heap-corruption banner). latch18
+  adds `gpu-preempt=0` (keeping IFPC/ACD/CPU idle off) as the next bisect gate.
 
 ## Permanent port infrastructure (not planned for removal)
 

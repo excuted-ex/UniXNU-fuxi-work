@@ -399,13 +399,43 @@ int rtGprSend(void *, const uint8_t *pkt, uint32_t len) {
      * the next command (PREPARE -> wait -> START etc.) and log the status. */
     if ((op & 0xffff0000u) == 0x01000000u) {
         int status = -1;
-        if (waitVoiceGraphResult(op, token, &status)) {
-            if (op == QCOM_AR_OP_GRAPH_START && status != 0) gVoiceStartFail = status;
+        bool got = waitVoiceGraphResult(op, token, &status);
+        if (got)
             IOLog("[fuxi-voice] gpr sx tok=%u op=%#x status=%d\n", token, op, status);
-        } else {
-            if (op == QCOM_AR_OP_GRAPH_START) gVoiceStartFail = -1;
+        else
             IOLog("[fuxi-voice] gpr sx tok=%u op=%#x timeout\n", token, op);
+        /* APM intermittently returns EFAILURE(1) for the first GRAPH_START after
+         * PREPARE even with serialized commands (latch17 probe showed an
+         * immediate retry with a fresh token returns 0). Retry a failed START
+         * up to twice so the graph actually starts on live calls. */
+        if (op == QCOM_AR_OP_GRAPH_START && (!got || status != 0)) {
+            for (unsigned attempt = 1; attempt <= 2u && (!got || status != 0); ++attempt) {
+                IOSleep(5);
+                uint8_t retry[128];
+                const uint32_t retryLen = len < sizeof retry ? len : (uint32_t)sizeof retry;
+                memcpy(retry, pkt, retryLen);
+                static uint32_t retrySeq;
+                const uint32_t retryTok = 0x75000000u + (++retrySeq);
+                for (unsigned i = 0; i < 4; ++i)
+                    retry[16u + i] = (uint8_t)(retryTok >> (8u * i));
+                if (!sendPkt(retry, retryLen)) {
+                    got = false;
+                    IOLog("[fuxi-voice] gpr start retry=%u tok=%u send failed\n", attempt, retryTok);
+                    break;
+                }
+                status = -1;
+                got = waitVoiceGraphResult(op, retryTok, &status);
+                if (got && status == 0) {
+                    IOLog("[fuxi-voice] gpr start retry=%u tok=%u op=%#x status=0\n",
+                          attempt, retryTok, op);
+                    break;
+                }
+                IOLog("[fuxi-voice] gpr start retry=%u tok=%u op=%#x %sstatus=%d\n",
+                      attempt, retryTok, op, got ? "" : "timeout ", status);
+            }
         }
+        if (op == QCOM_AR_OP_GRAPH_START && (!got || status != 0))
+            gVoiceStartFail = got ? status : -1;
     }
     return 0;
 }
