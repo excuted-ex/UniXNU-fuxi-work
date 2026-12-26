@@ -37,6 +37,7 @@ extern "C" {
 }
 #include "AppsSmmuLock.h"
 #include "FuxiVoiceGraphData.h"
+#include "FuxiVoiceAltData.h"
 
 extern "C" bool sm8550_gcc_update32(volatile uint32_t *, uint32_t, uint32_t) __attribute__((weak_import));
 extern "C" kern_return_t kernel_thread_start_priority(thread_continue_t continuation, void *parameter, integer_t priority, thread_t *new_thread);
@@ -630,6 +631,44 @@ uint32_t transformTxOpenPayload(const uint8_t *src, uint32_t size, unsigned vari
         for (unsigned i = 0; i < nsp; ++i) if (!emitSpan(i)) return 0;
     }
     return out;
+}
+int sendVoiceRawOob(uint32_t opcode, uint32_t token, const uint8_t *payload,
+                    uint32_t payloadSize, const char *label) {
+    if (!gAudioPtr || !gAudio.channel || !sheng_adsp_send || !gAudio.bufferVa ||
+        !payload || !payloadSize || payloadSize > kVoiceOobBytes) return -1;
+    if (gAudio.capturing || gAudio.running) {
+        IOLog("[fuxi-voice] raw %s called while PCM active\n", label);
+        return -1;
+    }
+    volatile uint8_t *scratch = gAudio.bufferVa + kVoiceOobBase;
+    copyToDevice(scratch, payload, payloadSize);
+    cacheClean(const_cast<const uint8_t *>(gAudio.bufferVa + kVoiceOobBase), payloadSize);
+    const uint64_t addr = gAudio.dspAddr + kVoiceOobBase;
+    uint8_t pkt[40];
+    auto w32 = [&pkt](unsigned off, uint32_t v) {
+        pkt[off + 0u] = (uint8_t)v; pkt[off + 1u] = (uint8_t)(v >> 8);
+        pkt[off + 2u] = (uint8_t)(v >> 16); pkt[off + 3u] = (uint8_t)(v >> 24);
+    };
+    w32(0u, (0u & 0xfu) | ((24u / 4u) << 4) | (sizeof(pkt) << 8));
+    w32(4u, 2u | (3u << 8));
+    w32(8u, gAudio.rt.gpr_src_port ? gAudio.rt.gpr_src_port : kVoicePort);
+    w32(12u, 1u);
+    w32(16u, token);
+    w32(20u, opcode);
+    w32(24u, (uint32_t)addr);
+    w32(28u, (uint32_t)(addr >> 32));
+    w32(32u, gAudio.handle);
+    w32(36u, payloadSize);
+    IOLog("[fuxi-voice] raw %s tok=%u op=%#x len=%u addr=%#llx\n",
+          label, token, opcode, payloadSize, (unsigned long long)addr);
+    if (sheng_adsp_send(gAudio.channel, pkt, sizeof(pkt)) != 0) return -1;
+    int status = -1;
+    if (!waitVoiceGraphResult(opcode, token, &status)) {
+        IOLog("[fuxi-voice] raw %s tok=%u op=%#x timeout\n", label, token, opcode);
+        return -1;
+    }
+    IOLog("[fuxi-voice] raw %s tok=%u op=%#x status=%d\n", label, token, opcode, status);
+    return status == 0 ? 0 : -1;
 }
 int sendVoiceGraphOob(uint32_t opcode, uint32_t token, uint32_t graph, uint32_t kind) {
     if (!gAudioPtr || !gAudio.channel || !sheng_adsp_send || !gAudio.bufferVa ||
@@ -1760,6 +1799,20 @@ void audioThread(void *, wait_result_t) {
         /* Diagnostic: stock TX open with RX absent and normal PCM quiesced. */
         stopOutput();
         stopInput();
+        for (unsigned ai = 0; ai < FUXI_ALT_TX_COUNT; ++ai) {
+            const FuxiAltVoiceGraph &ag = kFuxiAltVoiceGraphs[ai];
+            const uint32_t tok = 0x71000000u + ai * 2u;
+            const int arc = sendVoiceRawOob(QCOM_AR_OP_GRAPH_OPEN, tok,
+                                            kFuxiAltVoiceData + ag.open_offset,
+                                            ag.open_size, ag.name);
+            IOLog("[fuxi-voice] selftest alt=%s open rc=%d\n", ag.name, arc);
+            if (arc == 0) {
+                const int crc = sendVoiceRawOob(QCOM_AR_OP_GRAPH_CLOSE, tok + 1u,
+                                                kFuxiAltVoiceData + ag.close_offset,
+                                                ag.close_size, ag.name);
+                IOLog("[fuxi-voice] selftest alt=%s close rc=%d\n", ag.name, crc);
+            }
+        }
         const int txOnly = sendVoiceGraphOob(QCOM_AR_OP_GRAPH_OPEN, 0x70000001u,
                                              FUXI_VOICE_GRAPH_TX_HANDSET, FUXI_VOICE_GRAPH_PAYLOAD_OPEN);
         IOLog("[fuxi-voice] selftest tx_only_open rc=%d\n", txOnly);

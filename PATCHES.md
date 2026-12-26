@@ -66,10 +66,19 @@ above in the same change.
   closed the normal MIC/CAPTURE graphs before voice bring-up, gave voice its
   own GPR source port, moved capture slots off the OOB scratch window, and
   still saw APM status=1 for both TX_HANDSET and TX_SPEAKER (RX graphs both
-  status=0, RX close now status=0). latch11 makes the boot selftest try TX
-  GRAPH_OPEN payload transforms (VCPM-last/canonical ordering, dangling
-  MODULE_CONN pruning, merged/single/stripped VCPM config) and caches the first
-  variant APM accepts for live calls.
+  status=0, RX close now status=0). latch11 tried 16 TX GRAPH_OPEN payload
+  transforms (VCPM-last/canonical ordering, dangling MODULE_CONN pruning,
+  merged/single/stripped VCPM) plus TX-only open; all returned APM status=1.
+  latch12 diagnostic tests alternate handset TX GKVs (#316/#317/#318/#319/#491),
+  alternate speaker TX GKVs (#308-#312), and isolated #315 subgraphs 0x3f/0x3e/0x39
+  to find which graph payload this APM firmware accepts.
+- **Spontaneous reset/hang during UI activity:** latch8 (~5 min), latch9 (~21 min
+  after UI activity), latch10 (~128 s) and latch11 (~121 s on three boots)
+  stop kernel logging while apps/PosterBoard extensions launch, then reset
+  roughly 15 s later with Android bootreason=bootloader, pureason=0x80011 and
+  no panic text in kernel.development or CrashReporter/Panics. monitor now
+  captures all kernel.development plus watchdogd logs and auto-boots latch11
+  after reset to Android (suppressed after 2 test rounds).
 
 ## Permanent port infrastructure (not planned for removal)
 
