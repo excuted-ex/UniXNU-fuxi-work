@@ -19,6 +19,7 @@ extern bool fuxi_board_clock_monotonic_active(void) __attribute__((weak_import))
 extern int fuxi_board_clock_monotonic_usecs(uint64_t sample[2]) __attribute__((weak_import));
 extern int boot_reset_bootloader(char *text, unsigned cap) __attribute__((weak_import));
 extern int boot_reset_mark_bootloader(char *text, unsigned cap) __attribute__((weak_import));
+extern char fuxi_ufs_prev_summary[3072] __attribute__((weak_import));
 
 static int unixnu_require_root(const struct sysctl_req *req) {
     if (!req->newptr) return 0;
@@ -72,6 +73,21 @@ static const char d_console_log[] BDE_DC =
 SYSCTL_PROC(_hw, OID_AUTO, unixnu_console_log,
             CTLTYPE_STRING | CTLFLAG_WR | CTLFLAG_LOCKED, NULL, 0,
             unixnu_console_log, "A", d_console_log);
+
+static int unixnu_prev_panic SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    static const char none[] = "(none)";
+    char *src = (char *)(uintptr_t)none;
+    int maxlen = (int)sizeof(none);
+    if (&fuxi_ufs_prev_summary && fuxi_ufs_prev_summary[0]) {
+        src = fuxi_ufs_prev_summary;
+        maxlen = (int)sizeof(fuxi_ufs_prev_summary);
+    }
+    return sysctl_handle_string(oidp, src, maxlen, req);
+}
+SYSCTL_PROC(_hw, OID_AUTO, unixnu_prev_panic,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_prev_panic, "A", "Previous boot FXUFSLOG summary and panic text");
 
 // Monotonic clock sysctls expected by XNU clock_initialize_calendar, PerfPowerServices, locationd, and timed.
 // Matches stock AppleDialogSPMIPMURTC OIDs (0x4914140..0x4914238): CTLFLAG_KERN on all 4 OIDs,

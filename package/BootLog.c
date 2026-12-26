@@ -10,6 +10,7 @@
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
 #include <IOKit/IOLib.h>
+#include <sys/systm.h>
 #include <string.h>
 
 struct boot_log_msgbuf {
@@ -25,6 +26,7 @@ extern int native_ufs_log_open(uint64_t *first_lba, uint64_t *blocks, const char
 extern int native_ufs_log_write(uint64_t rel, uint32_t blocks, const void *src) __attribute__((weak_import));
 extern int native_ufs_log_sync(void) __attribute__((weak_import));
 extern int native_ufs_log_panic(void) __attribute__((weak_import));
+extern int native_ufs_part_read(uint32_t lun, uint64_t lba, uint32_t blocks, void *dst) __attribute__((weak_import));
 
 extern int boot_reset_probe(char *, unsigned) __attribute__((weak_import));
 extern int boot_reset_mark_bootloader(char *, unsigned) __attribute__((weak_import));
@@ -59,6 +61,10 @@ extern volatile uint32_t armcpu_spi_storm_id __attribute__((weak_import));
 
 /* Panic text + 24-frame LR trace populated by UniXNU xnu-panic-screen.c (-DPANIC_TEXT). */
 char boot_progress_panic_text[2048];
+/* Summary of the previous boot's FXUFSLOG header (telemetry + panic text), read
+ * before the new header overwrites block 0 at the same LBA; exported by a
+ * read-only sysctl so a reset/panic cause survives reboot. */
+char fuxi_ufs_prev_summary[3072];
 
 enum {
     kLogBlock = 4096u,
@@ -206,6 +212,31 @@ static int boot_log_ensure_buffers(void) {
     return ok;
 }
 
+static void boot_log_read_previous(uint64_t first)
+{
+    if (!&native_ufs_part_read || !gChunk) return;
+    if (!native_ufs_part_read(0u, first, 1u, gChunk)) return;
+    const struct fuxi_ufs_log_hdr *prev = (const struct fuxi_ufs_log_hdr *)gChunk;
+    if (memcmp(prev->magic, "FXUFSLOG", 8) != 0) return;
+    static char panic[2049];
+    memcpy(panic, prev->panic_text, 2048);
+    panic[2048] = '\0';
+    for (unsigned i = 0; i < 2048u && panic[i]; ++i) {
+        const unsigned char ch = (unsigned char)panic[i];
+        if (ch < 0x20u && ch != '\n' && ch != '\t') panic[i] = '?';
+    }
+    snprintf(fuxi_ufs_prev_summary, sizeof(fuxi_ufs_prev_summary),
+             "rounds=%u msg_bytes=%u errs=%u ifpc=%u/%u/%u/%u/%u fault=%u/%u/%u/%u mask=%u dcvs=%u/%u/%u storm=%u/%u ifpc_fail=%#x/%u bl=%d/%d/%d/%d/%d early=%u@%u panic=%s",
+             prev->rounds, prev->msg_bytes, prev->errors,
+             prev->gpu_ifpc_diag[0], prev->gpu_ifpc_diag[1], prev->gpu_ifpc_diag[2], prev->gpu_ifpc_diag[3], prev->gpu_ifpc_diag[4],
+             prev->gpu_fault_diag[0], prev->gpu_fault_diag[1], prev->gpu_fault_diag[2], prev->gpu_fault_diag[3],
+             prev->gpu_irq_masked, prev->gpu_dcvs[0], prev->gpu_dcvs[1], prev->gpu_dcvs[2],
+             prev->armcpu_spi_storm[0], prev->armcpu_spi_storm[1],
+             prev->gpu_ifpc_last_fail[0], prev->gpu_ifpc_last_fail[1],
+             prev->backlight_diag[0], prev->backlight_diag[1], prev->backlight_diag[2], prev->backlight_diag[3], prev->backlight_diag[4],
+             prev->early_rel, prev->early_bytes, panic);
+}
+
 static int boot_log_try_open(void) {
     if (gOpen) return 1;
     uint32_t enabled = 0;
@@ -232,6 +263,7 @@ static int boot_log_try_open(void) {
     }
     gFirstLba = first;
     gWindowBlocks = blocks;
+    boot_log_read_previous(first);
     gOpen = 1;
     boot_log_state = 1u;
     boot_log_open_refusal = "";
