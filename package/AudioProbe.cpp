@@ -111,7 +111,7 @@ constexpr unsigned kWcdResetPin = 108;
  * reusing the buffer. */
 constexpr uint32_t kVoiceOobBase = 0x8000u;
 constexpr uint32_t kVoiceOobBytes = 0x8000u;
-constexpr unsigned kTxVariantCount = 16u;
+constexpr unsigned kTxVariantCount = 17u;
 static_assert(FUXI_VOICE_GRAPH_MAX_BLOB_BYTES <= kVoiceOobBytes, "voice graph payload exceeds OOB window");
 
 struct Region { OSSharedPtr<IOMemoryMap> keep; uintptr_t va = 0; };
@@ -447,6 +447,8 @@ struct VoiceOpenSpan { uint32_t off, step, iid, pid, psz; };
 uint8_t sOpenOut[kOpenXformCap];
 uint8_t sOpenConn[1024];
 uint8_t sOpenVcpm[512];
+uint8_t sSanConn[1024];
+uint8_t sSanLink[1024];
 
 uint32_t rawRd32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
@@ -494,9 +496,127 @@ bool openModPresent(const uint32_t *mods, unsigned n, uint32_t iid) {
     for (unsigned i = 0; i < n; ++i) if (mods[i] == iid) return true;
     return false;
 }
+/* Variant 16: sanitize a TX GRAPH_OPEN payload for APM's graph validator.
+ * The stock Tutu TX open blobs carry connections and control links to module
+ * instances that belong to other voice graphs (RX/other profiles), plus several
+ * alternative sources wired to the same input port.  APM rejects these with
+ * EFAILURE/duplicate: external data connections create boundary ports on every
+ * TX module, duplicate input ports collide inside one open, and control links
+ * reuse the same (module, port) pair three times.  Keep only data connections
+ * and control links whose two endpoints exist in this TX graph and whose ports
+ * are not already used.  The VCPM voice-config params (iid=4) stay in place. */
+struct SanPortUse { uint32_t iid, port; };
+uint32_t transformTxOpenSanitize(const uint8_t *src, uint32_t size,
+                                 uint8_t *dst, uint32_t cap) {
+    if (!src || !dst || size > cap) return 0;
+    VoiceOpenSpan sp[kMaxOpenParams]; unsigned nsp = 0;
+    if (!parseOpenSpans(src, size, sp, &nsp)) return 0;
+    uint32_t mods[kMaxOpenMods];
+    const unsigned nmods = collectOpenModuleIids(src, sp, nsp, mods, kMaxOpenMods);
+    SanPortUse usedOut[128], usedIn[128], usedCtrl[256];
+    unsigned nOut = 0, nIn = 0, nCtrl = 0;
+    auto used = [](const SanPortUse *a, unsigned n, uint32_t iid, uint32_t port) {
+        for (unsigned i = 0; i < n; ++i)
+            if (a[i].iid == iid && a[i].port == port) return true;
+        return false;
+    };
+    auto mark = [](SanPortUse *a, unsigned *n, unsigned cap, uint32_t iid, uint32_t port) {
+        if (*n < cap) { a[*n].iid = iid; a[*n].port = port; ++*n; }
+    };
+    uint32_t out = 0;
+    auto emit = [&](const uint8_t *q, uint32_t len) -> bool {
+        if (!len) return true;
+        if (out + len > cap) return false;
+        memcpy(dst + out, q, len);
+        out += len;
+        return true;
+    };
+    for (unsigned i = 0; i < nsp; ++i) {
+        const VoiceOpenSpan &s = sp[i];
+        if (s.iid != 1u || s.pid != 0x08001004u) {
+            if (s.iid == 1u && s.pid == 0x08001061u) {
+                if (s.psz < 4u) return 0;
+                const uint8_t *body = src + s.off + 16u;
+                const uint32_t cnt = rawRd32(body);
+                memset(sSanLink, 0, sizeof(sSanLink));
+                uint32_t q = 4u, kept = 0, written = 0;
+                for (uint32_t c = 0; c < cnt; ++c) {
+                    const uint32_t start = q;
+                    if (q + 20u > s.psz) return 0;
+                    const uint32_t p1 = rawRd32(body + q);
+                    const uint32_t port1 = rawRd32(body + q + 4u);
+                    const uint32_t p2 = rawRd32(body + q + 8u);
+                    const uint32_t port2 = rawRd32(body + q + 12u);
+                    const uint32_t np = rawRd32(body + q + 16u);
+                    q += 20u;
+                    for (uint32_t k = 0; k < np; ++k) {
+                        if (q + 8u > s.psz) return 0;
+                        const uint32_t psz = rawRd32(body + q + 4u);
+                        if (psz > s.psz - q - 8u) return 0;
+                        q += 8u + psz;
+                    }
+                    if (q < start || q > s.psz) return 0;
+                    if (!openModPresent(mods, nmods, p1) || !openModPresent(mods, nmods, p2)) continue;
+                    if (used(usedCtrl, nCtrl, p1, port1) || used(usedCtrl, nCtrl, p2, port2)) continue;
+                    const uint32_t len = q - start;
+                    if (20u + written + len > sizeof(sSanLink) - 16u) return 0;
+                    memcpy(sSanLink + 20u + written, body + start, len);
+                    written += len;
+                    ++kept;
+                    mark(usedCtrl, &nCtrl, 256u, p1, port1);
+                    mark(usedCtrl, &nCtrl, 256u, p2, port2);
+                }
+                if (!kept) continue;
+                rawWr32(sSanLink + 0u, 1u);
+                rawWr32(sSanLink + 4u, 0x08001061u);
+                rawWr32(sSanLink + 8u, 4u + written);
+                rawWr32(sSanLink + 12u, 0u);
+                rawWr32(sSanLink + 16u, kept);
+                const uint32_t step = (16u + 4u + written + 7u) & ~7u;
+                if (step > sizeof(sSanLink)) return 0;
+                if (!emit(sSanLink, step)) return 0;
+                continue;
+            }
+            if (!emit(src + s.off, s.step)) return 0;
+            continue;
+        }
+        /* MODULE_CONN: keep only connections whose endpoints are both in this graph. */
+        if (s.psz < 4u) return 0;
+        const uint8_t *body = src + s.off + 16u;
+        const uint32_t cnt = rawRd32(body);
+        if (4u + 16u * cnt > s.psz) return 0;
+        memset(sSanConn, 0, sizeof(sSanConn));
+        uint32_t kept = 0;
+        for (uint32_t c = 0; c < cnt; ++c) {
+            const uint8_t *cp = body + 4u + 16u * c;
+            const uint32_t from = rawRd32(cp);
+            const uint32_t outPort = rawRd32(cp + 4u);
+            const uint32_t to = rawRd32(cp + 8u);
+            const uint32_t inPort = rawRd32(cp + 12u);
+            if (!openModPresent(mods, nmods, from) || !openModPresent(mods, nmods, to)) continue;
+            if (used(usedOut, nOut, from, outPort) || used(usedIn, nIn, to, inPort)) continue;
+            if (20u + 16u * kept + 16u > sizeof(sSanConn)) return 0;
+            memcpy(sSanConn + 20u + 16u * kept, cp, 16u);
+            ++kept;
+            mark(usedOut, &nOut, 128u, from, outPort);
+            mark(usedIn, &nIn, 128u, to, inPort);
+        }
+        if (!kept) continue;
+        rawWr32(sSanConn + 0u, 1u);
+        rawWr32(sSanConn + 4u, 0x08001004u);
+        rawWr32(sSanConn + 8u, 4u + 16u * kept);
+        rawWr32(sSanConn + 12u, 0u);
+        rawWr32(sSanConn + 16u, kept);
+        const uint32_t step = (16u + 4u + 16u * kept + 7u) & ~7u;
+        if (step > sizeof(sSanConn)) return 0;
+        if (!emit(sSanConn, step)) return 0;
+    }
+    return out;
+}
 uint32_t transformTxOpenPayload(const uint8_t *src, uint32_t size, unsigned variant,
                                 uint8_t *dst, uint32_t cap) {
     if (!variant || !src || !dst || size > cap) return 0;
+    if (variant == 16u) return transformTxOpenSanitize(src, size, dst, cap);
     VoiceOpenSpan sp[kMaxOpenParams]; unsigned nsp = 0;
     if (!parseOpenSpans(src, size, sp, &nsp)) return 0;
     uint32_t mods[kMaxOpenMods];
