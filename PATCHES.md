@@ -334,6 +334,14 @@ above in the same change.
   space-shortage kills in the same scenario, no panic; late-frame ratio and
   temperature re-measured. Cool-phone late frames and the non-writing swap stay
   open and are deliberately not changed in this build.
+  latch29 device check (latch28 image minus the boot-arg, RAM-only): limit
+  381119, space-shortage kills 309 -> 0, no panic record; late frames did not
+  improve (24% -> 27%, usage not identical). A spindump of App Store scrolling
+  showed backboardd's display thread ~96% busy, ~38% of its running samples in
+  NativeMetal `supportsFamily:` -> `dladdr` (PR #139, since latch27). latch29
+  therefore also takes NativeMetal 55c56b3, which memoises the caller-image check
+  per return address. Exit criteria: that share ~0 in the same spindump, late
+  frames re-measured, WebKit GPU/ANGLE still reports Apple7.
 
 ## Permanent port infrastructure (not planned for removal)
 
