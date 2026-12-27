@@ -9,6 +9,30 @@
 #include "GpuDcvsPolicy.h"
 #include "CpuFreqSnapshot.h"
 
+static void test_ui_efficiency(void)
+{
+    assert(sheng_ui_frame_floor_pct(2, 100, 1, 160) == 60u && sheng_ui_frame_floor_pct(2, 40, 1, 160) == 40u);
+    assert(sheng_ui_frame_floor_pct(1, 60, 1, 160) == 60u);
+    assert(sheng_ui_frame_floor_pct(2, 100, 0, 160) == 100u && sheng_ui_frame_floor_pct(2, 100, 1, 250) == 100u);
+    assert(sheng_ui_hid_floor_pct(1, 1, 160) == 75u && sheng_ui_hid_floor_pct(2, 1, 160) == 60u);
+    assert(sheng_ui_hid_floor_pct(1, 0, 160) == 100u && sheng_ui_hid_floor_pct(2, 1, 250) == 100u);
+    assert(sheng_ui_heat_cap_khz(0, 2016000, 99000, 1, 100) == 2016000u);
+    assert(sheng_ui_heat_cap_khz(2, 2956800, 77999, 1, 100) == 2956800u);
+    assert(sheng_ui_heat_cap_khz(2, 2956800, THERMAL_NONE, 1, 100) == 2956800u);
+    assert(sheng_ui_heat_cap_khz(2, 2956800, 95000, 0, 100) == 2956800u);
+    assert(sheng_ui_heat_cap_khz(1, 2803200, 95000, 1, 500) == 2803200u);
+    assert(sheng_ui_heat_cap_khz(2, 1500000, 95000, 1, 100) == 1500000u);
+    for (unsigned d = 1; d <= 2; ++d) {
+        uint32_t prev = d == 2 ? 2956800u : 2803200u;
+        for (int32_t mc = 60000; mc <= 115000; mc += 500) {
+            const uint32_t cap = sheng_ui_heat_cap_khz(d, d == 2 ? 2956800u : 2803200u, mc, 1, 100);
+            assert(cap <= prev && cap >= 1920000u);
+            prev = cap;
+        }
+        assert(prev == 1920000u);
+    }
+}
+
 static void test_cpu_thermal_caps(void)
 {
     /* SM8550 non-turbo max kHz: d0=2016000, d1=2803200, d2=2956800, e_floor=768000 (MiCode / UniXNU-sheng). */
@@ -359,6 +383,7 @@ static void test_idle_framing_and_mem_tier(void)
 
 int main(void)
 {
+    test_ui_efficiency();
     test_cpu_thermal_caps();
     test_idle_framing_and_mem_tier();
     test_d0_framing_cap();

@@ -372,6 +372,36 @@ static inline uint32_t sheng_anti_lmh_cap_khz(
     return non_turbo_max_khz;
 }
 
+/* UI efficiency policy: CPU-bound UI work (GPU busy < 25 %) used to pin the idle Prime core at 100 % while framing and
+ * both P clusters at maximum on touch. d1/d2 share VDD_APC1, so that heated the SoC into the hardware LMh limiter. Above
+ * these floors the governor still follows load. Rollback: cpufreq-ui-eff=0. */
+#define SHENG_UI_GPU_LIGHT_PM 250u
+static inline uint32_t sheng_ui_frame_floor_pct(unsigned domain, uint32_t base_pct, int enabled, uint32_t gpu_busy_pm)
+{
+    if (!enabled || domain != 2u || gpu_busy_pm >= SHENG_UI_GPU_LIGHT_PM) return base_pct;
+    return base_pct < 60u ? base_pct : 60u;
+}
+
+static inline uint32_t sheng_ui_hid_floor_pct(unsigned domain, int enabled, uint32_t gpu_busy_pm)
+{
+    if (!enabled || gpu_busy_pm >= SHENG_UI_GPU_LIGHT_PM) return 100u;
+    return domain == 2u ? 60u : 75u;
+}
+
+/* Graded ceiling before the LMh trip point. GPU busy >= 50 % stays with sheng_anti_lmh_cap_khz(). */
+static inline uint32_t sheng_ui_heat_cap_khz(
+    unsigned domain, uint32_t non_turbo_max_khz, int32_t p_hot_mc, int enabled, uint32_t gpu_busy_pm)
+{
+    if (!enabled || domain == 0u || domain > 2u || gpu_busy_pm >= 500u ||
+        p_hot_mc == THERMAL_NONE || p_hot_mc < 78000)
+        return non_turbo_max_khz;
+    uint32_t cap = domain == 2u ? 2515200u : 2323200u;
+    if (p_hot_mc >= 92000) cap = 1920000u;
+    else if (p_hot_mc >= 88000) cap = domain == 2u ? 2092800u : 2054400u;
+    else if (p_hot_mc >= 84000) cap = domain == 2u ? 2323200u : 2188800u;
+    return cap < non_turbo_max_khz ? cap : non_turbo_max_khz;
+}
+
 /* Automatic PMIC thermal charging-bypass policy (via XM_PROP_SMART_CHG 0x70). */
 typedef struct {
     uint8_t active;

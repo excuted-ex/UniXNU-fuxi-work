@@ -307,6 +307,7 @@ bool gIdleL3Save = true;
 volatile uint32_t gPanelOffParkMode = SHENG_CPUFREQ_PANEL_PARK_OFF;
 uint32_t gLastAwdlPanelOff = 0u;
 bool gAntiLmhEnabled = true;
+bool gUiEffEnabled = true;
 bool gMemBcmGameCapEnabled = true;
 bool gBoostEnabled;
 bool gMemBcmEnabled = true;
@@ -1207,6 +1208,7 @@ void governorThread(void *, wait_result_t) {
         const bool antiLmhActive = !gThermalLegacy && gAntiLmhEnabled && !panelOff &&
             powerMode != SHENG_PM_LOW_POWER && hasRenderTelemetry && renderFraming &&
             gpuBusyPm >= 500u && pHotMc != kThermalNone && pHotMc >= 86000;
+        const bool uiEff = !gThermalLegacy && gUiEffEnabled && !panelOff;
         if (renderFraming && busy[2] >= 500u) d1ActiveHoldNs = 250000000ull;
         else d1ActiveHoldNs = d1ActiveHoldNs > ns ? d1ActiveHoldNs - ns : 0;
         const uint32_t d1EffD2Busy = (renderFraming && d1ActiveHoldNs > 0 && busy[2] < 500u) ? 500u : (uint32_t)busy[2];
@@ -1278,13 +1280,14 @@ void governorThread(void *, wait_result_t) {
                 }
             }
             if (heavyFraming && (d > 0 || gThermalLegacy)) {
-                const unsigned framePct = policy.frame_pct[d];
+                const unsigned framePct = sheng_ui_frame_floor_pct(d, policy.frame_pct[d], uiEff ? 1 : 0, gpuBusyPm);
                 while (want < effMax && (uint64_t)l.khz[want] * 100 < (uint64_t)l.khz[effMax] * framePct) ++want;
             }
             if (d > 0) {
                 quietNs[d] = busy[d] < 100 ? quietNs[d] + ns : 0;
                 if (boost && policy.hid_boost_mode == SHENG_CPUFREQ_HID_FULL) {
-                    want = effMax;
+                    const uint32_t hidPct = sheng_ui_hid_floor_pct(d, uiEff ? 1 : 0, gpuBusyPm);
+                    while (want < effMax && (uint64_t)l.khz[want] * 100 < (uint64_t)l.khz[effMax] * hidPct) ++want;
                 } else if (boost && policy.hid_boost_mode == SHENG_CPUFREQ_HID_GENTLE) {
                     while (want < effMax && (uint64_t)l.khz[want] * 100 < (uint64_t)l.khz[effMax] * SHENG_CPUFREQ_LPM_HID_PCT) ++want;
                 } else if (sheng_cpufreq_use_p_quiet_floor(
@@ -1381,6 +1384,15 @@ void governorThread(void *, wait_result_t) {
                     if (want > nonTurboMax) want = nonTurboMax;
                     while (want > 0 && l.khz[want] > gkCap) --want;
                     if (want < prevWant || (want < cur[d] && curKHz > gkCap)) thermalUrgent = true;
+                }
+            }
+            if (uiEff && d > 0u) {
+                const uint32_t uiCap = sheng_ui_heat_cap_khz(d, l.khz[nonTurboMax], pHotMc, 1, gpuBusyPm);
+                if (uiCap < l.khz[nonTurboMax]) {
+                    const uint32_t prevWant = want;
+                    if (want > nonTurboMax) want = nonTurboMax;
+                    while (want > 0 && l.khz[want] > uiCap) --want;
+                    if (want < prevWant || (want < cur[d] && curKHz > uiCap)) thermalUrgent = true;
                 }
             }
             if (antiLmhActive && d > 0u) {
@@ -1740,6 +1752,10 @@ extern "C" void sheng_cpufreq_probe(void) {
     static const char kArgAntiLmh[] CF_RO_CONST = "cpufreq-anti-lmh";
     PE_parse_boot_argn(kArgAntiLmh, &antiLmhEn, sizeof(antiLmhEn));
     gAntiLmhEnabled = (antiLmhEn != 0);
+    unsigned uiEffEn = 1;
+    static const char kArgUiEff[] CF_RO_CONST = "cpufreq-ui-eff";
+    PE_parse_boot_argn(kArgUiEff, &uiEffEn, sizeof(uiEffEn));
+    gUiEffEnabled = (uiEffEn != 0);
     unsigned memBcmGameCapEn = 1;
     static const char kArgMemBcmGameCap[] CF_RO_CONST = "cpufreq-mem-bcm-game-cap";
     PE_parse_boot_argn(kArgMemBcmGameCap, &memBcmGameCapEn, sizeof(memBcmGameCapEn));
