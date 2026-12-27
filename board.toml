@@ -192,7 +192,6 @@ kernel_args = [
   "armcpu-self-ipi=1",
   "cpufreq=4",
   "timebase-hz=24000000",
-  "vm_compression_limit=163840",
   "offline-mobile-graphics-load=1",
   "offline-mobile-graphics-client=1",
   "offline-legacy-register=1",

@@ -324,6 +324,16 @@ above in the same change.
   budget), GPU DCVS idle floor poll 100 ms -> 8 ms so post-idle bursts do not
   run at 220 MHz, and cache-budget validation. Outside low-bank RAM adoption
   (~495 MiB candidate) is staged after latch28's swap/cache baseline.
+  latch29: drop the `vm_compression_limit=163840` boot-arg (`board.toml`).
+  Measured on latch28: the compressor sat at its ceiling (127-133k of 131072
+  segment-pages) and memorystatus killed 307 processes in 5 min with
+  vm-compressor-space-shortage while ~115k pages were still available. The arg
+  fixes the pool size and also skips XNU's raise of the limit to max_mem/16K
+  (`vm_compressor.c`). Why it was added is unknown (present since a94d4b8).
+  Exit criteria: pages-compressed limit ~381119 (computed, not measured), zero
+  space-shortage kills in the same scenario, no panic; late-frame ratio and
+  temperature re-measured. Cool-phone late frames and the non-writing swap stay
+  open and are deliberately not changed in this build.
 
 ## Permanent port infrastructure (not planned for removal)
 
