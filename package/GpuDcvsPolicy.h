@@ -344,7 +344,10 @@ static inline unsigned sheng_gpu_dcvs_poll_ms(bool panel_off, bool idle_at_floor
 {
     if (panel_off) return idle_at_floor ? 250u : 100u;
     if (trace_perf) return 16u;
-    return idle_at_floor ? 100u : 16u;
+    // Panel on: sample the floor every 8 ms as well. A 100 ms floor sleep let
+    // idle->burst GPU work (app launches, video start, post-touch animations)
+    // run tens of ms at 220 MHz before the first busy sample raised the vote.
+    return idle_at_floor ? 8u : 16u;
 }
 
 static inline bool sheng_gpu_dcvs_eligible(const ShengGpuDcvsConfig *cfg, bool cooling, int32_t gpu_mc, unsigned cur)

@@ -332,6 +332,10 @@ sleep-disabled = 1
 "kern.maxvnodes" = 66560
 # Stock V57AP /defaults VM_PAGER_FREEZER_WITH_SWAP (0x20); overridable via boot-arg vm_compressor=.
 "kern.vm_compressor" = 32
+# iOS 27 App Swap: suspended app memory is swapped to /private/var/vm/swapfileN by the
+# freezer instead of only being compressed/killed; scales swapfiles with the Data volume
+# and lifts the 2 GB/day freeze budget (kern.memorystatus_swap_all_apps=1).
+"kern.swap_all_apps" = 1
 
 [adt.product.string]
 model = "V57AP"

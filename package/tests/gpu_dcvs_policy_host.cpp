@@ -186,7 +186,7 @@ void test_ios_vs_macos_display_wake_defaults() {
 
 void test_poll_intervals_and_thermal_envelope() {
     assert(sheng_gpu_dcvs_poll_ms(false, false, false) == 16u);
-    assert(sheng_gpu_dcvs_poll_ms(false, true, false) == 100u);
+    assert(sheng_gpu_dcvs_poll_ms(false, true, false) == 8u);
     assert(sheng_gpu_dcvs_poll_ms(false, true, true) == 16u);
     assert(sheng_gpu_dcvs_poll_ms(true, false, false) == 100u);
     assert(sheng_gpu_dcvs_poll_ms(true, true, false) == 250u);

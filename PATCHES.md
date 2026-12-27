@@ -302,6 +302,28 @@ above in the same change.
   on the newest 1024 records with idle-gap exclusion, bumps FuxiCamera to
   22dc46b (upstream main), adds `fuxi-sh swipe … [step_ms]` for 120-250 Hz
   synthetic touch, and dlopens QuartzCore before CADisplay in `fuxi-sh display`.
+  latch27 result (boot 21:59, commit e80fc83, run 52148300761): NativeMetal v2
+  #139/#134 plus the new cache tag invalidated the AIR shader cache, so Weather
+  compiled 118 shaders on CPU (2 cores, 92-97 °C, thermal level 2) and Maps rose
+  to 523 MB RSS while available pages fell to ~94k; `kern.memorystatus_swap_all_apps`
+  stayed 0 and swap/frozen stayed 0. A controlled widget-swipe test showed
+  96-100 fps with 15-20% of active latch intervals at 11-14 ms; GPU jobs stayed
+  below 8 ms (`+o8=0`) and GPU busy was 2-17%, so the drops were CPU/compositor
+  and display pacing, not GPU saturation. Logstream itself added ~0.6 core
+  (diagnosticd/fuxi-sh/logd), so only short kernel-only captures were used.
+  Upstream audit: UniXNU/NativeMetal main moved to 7634a87 (#144/#145:
+  macOS YCbCr/XR10/UBWC fixes + A750 optimizations, live UBWC4/XR10 companion
+  protection + linear-anchor hotpath guard); our fork branch was 4 commits
+  behind and #145 changed the WindowServer IOSurface budget to 256 MiB. Branch
+  fuxi/ycbcr-csc-turnip and the old topic branches were already merged/reverted.
+  latch28: NativeMetal fork branch `fuxi-gmem-perf-v3` (d3ae54b = origin/main
+  7634a87 + #142/#138 + #139 + iOS cache budgets 96 MiB/env-overridable,
+  preserving #145 live-companion protection; #134 parked for a later A/B
+  because its cache tag change contributed to the cold-shader storm), ADT
+  `kern.swap_all_apps=1` to enable iOS 27 App Swap (swapfile scaling / freeze
+  budget), GPU DCVS idle floor poll 100 ms -> 8 ms so post-idle bursts do not
+  run at 220 MHz, and cache-budget validation. Outside low-bank RAM adoption
+  (~495 MiB candidate) is staged after latch28's swap/cache baseline.
 
 ## Permanent port infrastructure (not planned for removal)
 
