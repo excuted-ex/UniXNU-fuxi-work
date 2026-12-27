@@ -180,7 +180,7 @@ static int cmdHelp(int argc, char **argv) {
         "  sysctl [-w] <key[=val]...> Read or write int sysctl value(s) via sysctlbyname\n"
         "  openapp [--no-unlock] <bid> Launch iOS app (wakes/unlocks via FBS by default)\n"
         "  tap <x> <y> [hold_ms]       Inject touch tap (pixels or 0..1 normalized coords)\n"
-        "  swipe <x1> <y1> <x2> <y2> [ms] Inject touch drag/swipe gesture\n"
+        "  swipe <x1> <y1> <x2> <y2> [ms] [step_ms] Inject touch drag/swipe gesture\n"
         "  display                     Print CADisplay mode/refresh attributes\n"
         "  screenshot [path|-]         Capture LCD via CARenderServerRenderDisplay (PPM P6)\n"
         "  reboot-fastboot             Mark SDAM48=0x02 and reset into fastboot\n"
@@ -1780,6 +1780,7 @@ static int cmdTap(int argc, char **argv) {
 static int cmdDisplay(int argc, char **argv) {
     (void)argc; (void)argv;
     @autoreleasepool {
+        dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", RTLD_LAZY | RTLD_GLOBAL);
         Class cadCls = objc_getClass("CADisplay");
         id disp = nil;
         if (cadCls) {
@@ -1834,7 +1835,7 @@ static int cmdDisplay(int argc, char **argv) {
 
 static int cmdSwipe(int argc, char **argv) {
     if (argc < 5) {
-        fprintf(stderr, "usage: swipe <x1> <y1> <x2> <y2> [duration_ms]\n");
+        fprintf(stderr, "usage: swipe <x1> <y1> <x2> <y2> [duration_ms] [step_ms]\n");
         return 1;
     }
     char *e1 = NULL, *e2 = NULL, *e3 = NULL, *e4 = NULL;
@@ -1850,6 +1851,7 @@ static int cmdSwipe(int argc, char **argv) {
     int durMs = (argc >= 6) ? parseIntArg(argv[5], 300) : 300;
     if (durMs < 20) durMs = 20;
     if (durMs > 5000) durMs = 5000;
+    int stepMsArg = (argc >= 7) ? parseIntArg(argv[6], 0) : 0;
 
     @autoreleasepool {
         fx_hid_api hid;
@@ -1868,11 +1870,24 @@ static int cmdSwipe(int argc, char **argv) {
         normalizeTouchCoord(x1, y1, w, h, &nx1, &ny1);
         normalizeTouchCoord(x2, y2, w, h, &nx2, &ny2);
 
-        int steps = durMs / 16;
-        if (steps < 2) steps = 2;
-        if (steps > 120) steps = 120;
-        int stepMs = durMs / steps;
-        if (stepMs < 5) stepMs = 5;
+        int steps = 0;
+        int stepMs = 0;
+        if (stepMsArg >= 1) {
+            stepMs = stepMsArg > 250 ? 250 : stepMsArg;
+            steps = durMs / stepMs;
+            if (steps < 2) {
+                steps = 2;
+                stepMs = durMs / 2;
+                if (stepMs < 1) stepMs = 1;
+            }
+            if (steps > 600) steps = 600;
+        } else {
+            steps = durMs / 16;
+            if (steps < 2) steps = 2;
+            if (steps > 120) steps = 120;
+            stepMs = durMs / steps;
+            if (stepMs < 5) stepMs = 5;
+        }
 
         dispatchTouchEvent(&hid, client, nx1, ny1, 0x07u /* Range|Touch|Position */, true);
         for (int i = 1; i <= steps; ++i) {
@@ -1884,7 +1899,7 @@ static int cmdSwipe(int argc, char **argv) {
         sleepMs(16);
         dispatchTouchEvent(&hid, client, nx2, ny2, 0x03u /* Range|Touch */, false);
         CFRelease(client);
-        printf("swipe: (%.1f,%.1f)->(%.1f,%.1f) steps=%d dur=%dms\n", x1, y1, x2, y2, steps, durMs);
+        printf("swipe: (%.1f,%.1f)->(%.1f,%.1f) steps=%d step=%dms dur=%dms\n", x1, y1, x2, y2, steps, stepMs, durMs);
         return 0;
     }
 }

@@ -2084,16 +2084,15 @@ void publishMetal() {
     gMetalStage = 5;
     native_gpu_metal_stage = 5;
 }
-// Rows refreshed by the heartbeat thread: 6 = the stage chain, 7 = who reached the driver, 5 = the plugin's own report.
-// M a<addon stage>.<status> k<kext load> s<publish stage>/<status> r<registered>
-// D o<opened>/<busy>/<closed> p<property reads> <latest reader>><latest opener>   R<plugin report>
-// Is the launchd job's process alive? proc_iterate over every process, looking for the daemon by name (12 characters, "adrenoprobed").
+// Rows refreshed by the opt-in diagnostic heartbeat thread (gpu-diag-heartbeat=1).
+// Production boots skip the thread entirely: no 2 s proc_iterate scan, no global
+// kauth fileop/vnode listeners and no periodic GMU MMIO wakeups from this probe.
 volatile uint32_t gProcTotal, gDaemonSeen, gDaemonAlive, gDaemonPid;
 int scanProcess(void *proc, void *) {
     gProcTotal = gProcTotal + 1;
     const char *name = proc_name_address(proc);
-    if (name && !strncmp(name, "adrenoprobed", 12)) {gDaemonAlive = 1; gDaemonSeen = 1; gDaemonPid = gDaemonPid + 1;}   // pid not read: the header's proc_pid prototype differs
-    return 0;   // PROC_RETURNED: keep iterating
+    if (name && !strncmp(name, "adrenoprobed", 12)) {gDaemonAlive = 1; gDaemonSeen = 1; gDaemonPid = gDaemonPid + 1;}
+    return 0;
 }
 void metalRows() {
     if (!gMetalStage && !native_gpu_addon_stage) return;
@@ -2101,7 +2100,10 @@ void metalRows() {
     const NativeAdrenoMetalDiagView &d = native_adreno_metal_diag;
     gProcTotal = 0;
     gDaemonAlive = 0;
-    proc_iterate(1 /* PROC_ALLPROCLIST */, scanProcess, nullptr, nullptr, nullptr);
+    gDaemonSeen = 0;
+    gDaemonPid = 0;
+    if (bootArg("gpu-diag-observe", 0) != 0)
+        proc_iterate(1 /* PROC_ALLPROCLIST */, scanProcess, nullptr, nullptr, nullptr);
     // Row 6: both overlay mounts (stage.status; 5 = mounted and our own file visible), IOGPUFamily load, publication stage, plugin opens
     // granted/refused/closed, MetalPluginName reads, and the daemon process: d<ever seen><alive now>:<pid> of <process count>.
     static const char kFmtMRow[] GP_RO_CONST = "M a%d.%x/%d.%x k%x s%u/%x r%u o%u/%u/%u n%u d%u%u:%u/%u";
@@ -2203,6 +2205,9 @@ int vnodeObserver(void *, void *, unsigned action, uintptr_t, uintptr_t vnode, u
     return 3;
 }
 void registerExecObserver() {
+    // Bring-up diagnostics only: global kauth fileop/vnode listeners intercept every exec and vnode
+    // authorization in the system, so production boots leave them unregistered.
+    if (bootArg("gpu-diag-observe", 0) == 0) return;
     if (!gExecListener) gExecListener = kauth_listen_scope("com.apple.kauth.fileop", execObserver, nullptr);
     if (!gVnodeListener) gVnodeListener = kauth_listen_scope("com.apple.kauth.vnode", vnodeObserver, nullptr);
 }
@@ -3226,6 +3231,7 @@ void heartbeatThread(void *, wait_result_t) {heartbeat();}
 // The heartbeat runs on its own thread from the end of the zap, so the GPU rows keep refreshing even if a self-test below
 // stalls (int-027's first BoAlloc never returned and froze rows 4..7).
 void startHeartbeatThread() {
+    if (bootArg("gpu-diag-heartbeat", 0) == 0) return;
     thread_t thread = nullptr;
     if (kernel_thread_start(heartbeatThread, nullptr, &thread) == KERN_SUCCESS) {thread_deallocate(thread); gHeartbeatThread = true;}
 }
@@ -3379,7 +3385,7 @@ void gpuOn() {
     native_gpu_power_stage = gx ? 0x87 : 0x8f;
     if (gx && mode() >= 9) gpuStart();
     native_gpu_probe_done = 1;
-    if (gHeartbeatThread) for (;;) IOSleep(60000);
+    if (gHeartbeatThread || bootArg("gpu-diag-heartbeat", 0) == 0) for (;;) IOSleep(60000);
     heartbeat();
 }
 void gmuColdStart(const gpb_result &r) {

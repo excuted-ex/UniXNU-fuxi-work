@@ -99,7 +99,7 @@ extern "C" volatile int32_t native_backlight_stats[16] __attribute__((weak_impor
 extern "C" uint32_t fuxi_mm_rail_active_mask(void) __attribute__((weak_import));
 extern "C" uint32_t fuxi_mm_rail_clients_mask(void) __attribute__((weak_import));
 extern "C" volatile uint64_t native_adreno_fence_wake[8];
-extern "C" volatile uint64_t native_legacy_frame_lag[8] __attribute__((weak_import));
+extern "C" volatile uint32_t native_legacy_frame_lag[8] __attribute__((weak_import));
 extern "C" volatile uint64_t native_legacy_latch_stats[3] __attribute__((weak_import));
 extern "C" volatile uint64_t native_legacy_c2_stats[8] __attribute__((weak_import));
 extern "C" volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
@@ -791,13 +791,15 @@ static void fuxiLatchDiagLog(unsigned sec)
         return;
     }
     const FuxiP1LatchRec *rec = (const FuxiP1LatchRec *)((const uint8_t *)gFuxiLatchBuf + sizeof(FuxiP1Header));
+    // Analyze the newest 1024 records (~8.5 s at 120 Hz) so idle gaps in a 2048 window cannot hide active cadence.
+    const uint32_t first = n > 1024u ? n - 1024u : 0u;
     uint32_t hist[10] = {};
-    uint64_t cnt = 0, sum = 0, mx = 0, mn = 0, miss = 0;
-    for (uint32_t i = 1; i < n; ++i) {
+    uint64_t cnt = 0, sum = 0, mx = 0, mn = 0, miss = 0, gaps = 0;
+    for (uint32_t i = first + 1; i < n; ++i) {
         uint64_t a = rec[i - 1].latch_confirm_us, b = rec[i].latch_confirm_us;
         if (!a || b <= a) continue;
         uint64_t dt = b - a;
-        if (dt > 2000000ull) continue;
+        if (dt > 50000ull) { ++gaps; continue; }
         sum += dt; if (dt > mx) mx = dt; if (!mn || dt < mn) mn = dt; ++cnt;
         unsigned bin = dt < 3000 ? 0 : dt < 5000 ? 1 : dt < 6500 ? 2 : dt < 7600 ? 3 :
                        dt < 9200 ? 4 : dt < 11000 ? 5 : dt < 14000 ? 6 : dt < 18500 ? 7 :
@@ -821,9 +823,9 @@ static void fuxiLatchDiagLog(unsigned sec)
     uint64_t avg = cnt ? sum / cnt : 0;
     uint64_t subAvg = (n > 1) ? submitSpan / (n - 1) : 0;
     uint64_t latAvg = latCnt ? latSum / latCnt : 0;
-    printf("[fuxi-latch t=%u] n=%u span=%llums fps10=%llu.%llu avg=%uus min=%uus max=%uus miss12.5=%llu hist=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u sub_avg=%uus lat_avg=%uus lat_max=%uus flags=%u/%u wr=%llu drop=%u\n",
+    printf("[fuxi-latch t=%u] n=%u span=%llums fps10=%llu.%llu avg=%uus min=%uus max=%uus miss12.5=%llu gaps50=%llu hist=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u sub_avg=%uus lat_avg=%uus lat_max=%uus flags=%u/%u wr=%llu drop=%u\n",
            sec, n, (unsigned long long)(spanUs / 1000ull), (unsigned long long)(fps10 / 10ull), (unsigned long long)(fps10 % 10ull),
-           (unsigned)avg, (unsigned)mn, (unsigned)mx, (unsigned long long)miss,
+           (unsigned)avg, (unsigned)mn, (unsigned)mx, (unsigned long long)miss, (unsigned long long)gaps,
            hist[0], hist[1], hist[2], hist[3], hist[4], hist[5], hist[6], hist[7], hist[8], hist[9],
            (unsigned)subAvg, (unsigned)latAvg, (unsigned)latMax,
            rec[n - 1].flags, rec[n - 1].vsync_hz, (unsigned long long)hdr->total_written, hdr->dropped);

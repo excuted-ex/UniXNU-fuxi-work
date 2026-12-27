@@ -281,6 +281,27 @@ above in the same change.
   diagnostics (`phase1-obs=1 gpu-timeline=1 stall-diag=10`, `[fuxi-latch]`
   inter-present histogram, `[fuxi-jobs]` job table, `fuxi-sh display`) to
   measure 120 Hz cadence and attribute long GPU jobs before retiring them.
+  latch26 result (boot 20:41, commit 8dcf9eb, run 52138476413): synthetic
+  widget/App Store tests showed healthy cadence (widget swipe: 1919/2048
+  intervals 7.6-9.2 ms, ~112 latches/s; fence slow 6, e1 timeout 0) and zero
+  new >8 ms GPU jobs during the test windows (o8=18 since boot, max 13.2 ms);
+  same 16-swipe widget test cut CPU (SpringBoard 7.72->4.73 s,
+  WidgetRenderer 3.15->0.99 s, backboardd 5.47->5.77 s). Real-finger test still
+  reported laggy widget page and app-open/home-return drops: `[fuxi-job-slow]`
+  caught backboardd (pid 67, Ring 0, queue 1) 15.5 ms and 14.1 ms single-frame
+  jobs in that window with fence slow 6->9 and e1 timer timeout +1, while a
+  memorystatus idle-exit sweep also killed 86 processes/freed 1054 MB in
+  938 ms. Remaining drops are therefore long single-frame compositor GPU
+  passes (likely Liquid Glass compute blur / FMA-heavy shaders), not general
+  saturation. latch27 adds NativeMetal fork v2 2e9b89c (PR #139 WebKit GPU +
+  focused PR #134 ir3_nosalu VALU routing for FMA-heavy compute/fragment
+  shaders on top of #138/#142), removes inherited GpuPowerProbe runtime
+  overhead (2 s `proc_iterate` + global kauth fileop/vnode listeners; heartbeat
+  now opt-in via `gpu-diag-heartbeat=0`, observers via `gpu-diag-observe=0`),
+  fixes the `native_legacy_frame_lag` word width and focuses `[fuxi-latch]`
+  on the newest 1024 records with idle-gap exclusion, bumps FuxiCamera to
+  22dc46b (upstream main), adds `fuxi-sh swipe … [step_ms]` for 120-250 Hz
+  synthetic touch, and dlopens QuartzCore before CADisplay in `fuxi-sh display`.
 
 ## Permanent port infrastructure (not planned for removal)
 
