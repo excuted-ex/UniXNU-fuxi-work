@@ -26,9 +26,13 @@ on:
         type: string
         default: ""
       nativemetal_ref:
-        description: "UniXNU/NativeMetal ref (empty: pinned SHA 6e484f5)"
+        description: "NativeMetal ref (empty: pinned SHA 6e484f5)"
         type: string
         default: ""
+      nativemetal_repository:
+        description: "NativeMetal repository (default: UniXNU/NativeMetal)"
+        type: string
+        default: "UniXNU/NativeMetal"
       init_data:
         description: "Create a NEW installation Data seed if no saved seed exists"
         type: boolean
@@ -109,7 +113,7 @@ jobs:
           submodules: recursive
       - uses: actions/checkout@v4
         with:
-          repository: UniXNU/NativeMetal
+          repository: ${{ inputs.nativemetal_repository }}
           ref: ${{ steps.refs.outputs.nativemetal_ref }}
           path: NativeMetal
       - uses: actions/checkout@v4

@@ -99,6 +99,14 @@ extern "C" volatile int32_t native_backlight_stats[16] __attribute__((weak_impor
 extern "C" uint32_t fuxi_mm_rail_active_mask(void) __attribute__((weak_import));
 extern "C" uint32_t fuxi_mm_rail_clients_mask(void) __attribute__((weak_import));
 extern "C" volatile uint64_t native_adreno_fence_wake[8];
+extern "C" volatile uint64_t native_legacy_frame_lag[8] __attribute__((weak_import));
+extern "C" volatile uint64_t native_legacy_latch_stats[3] __attribute__((weak_import));
+extern "C" volatile uint64_t native_legacy_c2_stats[8] __attribute__((weak_import));
+extern "C" volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
+extern "C" uint32_t native_legacy_phase1_latch_snapshot(void *out, uint32_t max_bytes) __attribute__((weak_import));
+extern "C" volatile uint32_t native_adreno_job_time[8] __attribute__((weak_import));
+extern "C" volatile uint64_t native_adreno_long_jobs[8][8] __attribute__((weak_import));
+extern "C" volatile uint64_t native_adreno_slow_jobs[16][8] __attribute__((weak_import));
 extern "C" void native_legacy_direct_snapshot(void);
 extern "C" volatile uint32_t native_data_persist_state, native_data_persist_header, native_data_write_back;
 extern "C" volatile uint64_t native_data_persist_pages, native_data_persist_writes, native_data_persist_syncs,
@@ -675,6 +683,180 @@ static void fuxiDpuDiagLog(unsigned sec) {
           native_staged_apps_mib, native_staged_apps_failed, native_staged_apps_error);
 }
 
+// latch26: frame-cadence histograms from GopFramebuffer's phase1 latch ring (phase1-obs=1)
+// and Adreno740 GPU job tables (gpu-timeline=1). Diagnostic-only, no policy changes.
+struct FuxiP1Header {
+    char magic[8]; uint32_t version; uint32_t record_size;
+    uint64_t total_written; uint32_t record_count; uint32_t dropped;
+};
+struct FuxiP1LatchRec {
+    uint64_t latch_confirm_us, flip_submit_us, validated_us, content_hash64;
+    uint32_t content_gen, obs5_frame_id, fence_wait_us;
+    uint16_t vsync_hz; uint8_t slot; uint8_t flags;
+};
+static void *gFuxiLatchBuf = nullptr;
+static uint64_t gFuxiJobSlowLastNo = 0;
+static uint64_t gFuxiLongSig = 0;
+
+static void fuxiPrintJobRow(const char *tag, unsigned slot, const volatile uint64_t *w)
+{
+    const uint64_t meta = w[0];
+    const unsigned fence = (unsigned)(meta & 0xffffffffu);
+    const unsigned ibs = (unsigned)((meta >> 32) & 0xffu);
+    const unsigned ring = (unsigned)((meta >> 40) & 0xfu);
+    const int prio = (int)((meta >> 44) & 0xffu) - 1;
+    const unsigned src = (unsigned)((meta >> 52) & 0xfu);
+    const unsigned replays = (unsigned)((meta >> 56) & 0xffu);
+    const uint64_t w3 = w[3];
+    printf("[%s t=%u] dur=%lluus pid=%u role=%u lvl=%u q=%llu ibs=%u ib=%llu src=%u ring=%u pri=%d fence=%u replays=%u sub_us=%llu ret_us=%llu no=%llu\n",
+           tag, slot, (unsigned long long)w[1], (unsigned)(w3 & 0xffffffffu),
+           (unsigned)((w3 >> 32) & 0xffu), (unsigned)((w3 >> 40) & 0xffffu),
+           (unsigned long long)w[4], ibs, (unsigned long long)w[2], src, ring, prio,
+           fence, replays, (unsigned long long)w[5], (unsigned long long)w[6],
+           (unsigned long long)w[7]);
+}
+
+static void fuxiGpuJobsLog(unsigned sec)
+{
+    if (&native_adreno_job_time == nullptr) return;
+    static uint32_t prev[8];
+    uint32_t cur[8];
+    for (unsigned i = 0; i < 8; ++i) cur[i] = native_adreno_job_time[i];
+    uint32_t dn = cur[0] - prev[0], d8 = cur[2] - prev[2], d16 = cur[3] - prev[3], d33 = cur[4] - prev[4];
+    printf("[fuxi-jobs t=%u] n=%u cp=%u o8=%u o16=%u o33=%u o100=%u max=%uus | win +n=%u +o8=%u +o16=%u +o33=%u\n",
+           sec, cur[0], cur[1], cur[2], cur[3], cur[4], cur[5], cur[6], dn, d8, d16, d33);
+    for (unsigned i = 0; i < 8; ++i) prev[i] = cur[i];
+    if (&native_adreno_long_jobs != nullptr) {
+        uint64_t sig = 1469598103934665603ull;
+        for (unsigned i = 0; i < 8; ++i) {
+            uint64_t no = native_adreno_long_jobs[i][7], dur = native_adreno_long_jobs[i][1];
+            sig ^= no * 0x9e3779b97f4a7c15ull; sig *= 1099511628211ull;
+            sig ^= dur; sig *= 1099511628211ull;
+        }
+        if (sig != gFuxiLongSig) {
+            gFuxiLongSig = sig;
+            for (unsigned i = 0; i < 8; ++i) {
+                if (native_adreno_long_jobs[i][7] && native_adreno_long_jobs[i][1])
+                    fuxiPrintJobRow("fuxi-job-long", i, native_adreno_long_jobs[i]);
+            }
+        }
+    }
+    if (&native_adreno_slow_jobs != nullptr) {
+        uint64_t nos[16];
+        int hn = 0;
+        for (unsigned i = 0; i < 16; ++i) {
+            uint64_t no = native_adreno_slow_jobs[i][7];
+            if (no > gFuxiJobSlowLastNo) nos[hn++] = no;
+        }
+        for (int a = 1; a < hn; ++a) {
+            uint64_t v = nos[a];
+            int b = a - 1;
+            while (b >= 0 && nos[b] > v) { nos[b + 1] = nos[b]; --b; }
+            nos[b + 1] = v;
+        }
+        for (int k = 0; k < hn && k < 8; ++k) {
+            for (unsigned i = 0; i < 16; ++i) {
+                if (native_adreno_slow_jobs[i][7] == nos[k]) {
+                    fuxiPrintJobRow("fuxi-job-slow", i, native_adreno_slow_jobs[i]);
+                    break;
+                }
+            }
+        }
+        if (hn > 0) gFuxiJobSlowLastNo = nos[hn - 1];
+    }
+}
+
+static void fuxiLatchDiagLog(unsigned sec)
+{
+    if (&native_legacy_phase1_latch_snapshot == nullptr) return;
+    const uint32_t maxRecs = 2048u;
+    const uint32_t bufBytes = (uint32_t)(sizeof(FuxiP1Header) + maxRecs * sizeof(FuxiP1LatchRec));
+    if (!gFuxiLatchBuf) gFuxiLatchBuf = IOMalloc(bufBytes);
+    if (!gFuxiLatchBuf) return;
+    uint32_t got = native_legacy_phase1_latch_snapshot(gFuxiLatchBuf, bufBytes);
+    if (got < sizeof(FuxiP1Header)) {
+        printf("[fuxi-latch t=%u] off\n", sec);
+        return;
+    }
+    const FuxiP1Header *hdr = (const FuxiP1Header *)gFuxiLatchBuf;
+    if (__builtin_memcmp(hdr->magic, "P1DISP01", 8) != 0) {
+        printf("[fuxi-latch t=%u] badmagic\n", sec);
+        return;
+    }
+    uint32_t n = hdr->record_count;
+    if (n > maxRecs) n = maxRecs;
+    if (n < 2) {
+        printf("[fuxi-latch t=%u] n=%u written=%llu dropped=%u\n", sec, n,
+               (unsigned long long)hdr->total_written, hdr->dropped);
+        return;
+    }
+    const FuxiP1LatchRec *rec = (const FuxiP1LatchRec *)((const uint8_t *)gFuxiLatchBuf + sizeof(FuxiP1Header));
+    uint32_t hist[10] = {};
+    uint64_t cnt = 0, sum = 0, mx = 0, mn = 0, miss = 0;
+    for (uint32_t i = 1; i < n; ++i) {
+        uint64_t a = rec[i - 1].latch_confirm_us, b = rec[i].latch_confirm_us;
+        if (!a || b <= a) continue;
+        uint64_t dt = b - a;
+        if (dt > 2000000ull) continue;
+        sum += dt; if (dt > mx) mx = dt; if (!mn || dt < mn) mn = dt; ++cnt;
+        unsigned bin = dt < 3000 ? 0 : dt < 5000 ? 1 : dt < 6500 ? 2 : dt < 7600 ? 3 :
+                       dt < 9200 ? 4 : dt < 11000 ? 5 : dt < 14000 ? 6 : dt < 18500 ? 7 :
+                       dt < 30000 ? 8 : 9;
+        hist[bin]++;
+        if (dt >= 12500) ++miss;
+    }
+    uint64_t latSum = 0, latMax = 0, latCnt = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        uint64_t sub = rec[i].flip_submit_us, con = rec[i].latch_confirm_us;
+        if (sub && con >= sub) {
+            uint64_t l = con - sub;
+            latSum += l; ++latCnt; if (l > latMax) latMax = l;
+        }
+    }
+    uint64_t spanUs = (rec[n - 1].latch_confirm_us > rec[0].latch_confirm_us)
+        ? rec[n - 1].latch_confirm_us - rec[0].latch_confirm_us : 0;
+    uint64_t submitSpan = (rec[n - 1].flip_submit_us > rec[0].flip_submit_us)
+        ? rec[n - 1].flip_submit_us - rec[0].flip_submit_us : 0;
+    uint64_t fps10 = (cnt && sum) ? (cnt * 10000000ull) / sum : 0;
+    uint64_t avg = cnt ? sum / cnt : 0;
+    uint64_t subAvg = (n > 1) ? submitSpan / (n - 1) : 0;
+    uint64_t latAvg = latCnt ? latSum / latCnt : 0;
+    printf("[fuxi-latch t=%u] n=%u span=%llums fps10=%llu.%llu avg=%uus min=%uus max=%uus miss12.5=%llu hist=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u sub_avg=%uus lat_avg=%uus lat_max=%uus flags=%u/%u wr=%llu drop=%u\n",
+           sec, n, (unsigned long long)(spanUs / 1000ull), (unsigned long long)(fps10 / 10ull), (unsigned long long)(fps10 % 10ull),
+           (unsigned)avg, (unsigned)mn, (unsigned)mx, (unsigned long long)miss,
+           hist[0], hist[1], hist[2], hist[3], hist[4], hist[5], hist[6], hist[7], hist[8], hist[9],
+           (unsigned)subAvg, (unsigned)latAvg, (unsigned)latMax,
+           rec[n - 1].flags, rec[n - 1].vsync_hz, (unsigned long long)hdr->total_written, hdr->dropped);
+    if (&native_legacy_frame_lag != nullptr) {
+        printf("[fuxi-sync t=%u] lag=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu",
+               sec,
+               (unsigned long long)native_legacy_frame_lag[0], (unsigned long long)native_legacy_frame_lag[1],
+               (unsigned long long)native_legacy_frame_lag[2], (unsigned long long)native_legacy_frame_lag[3],
+               (unsigned long long)native_legacy_frame_lag[4], (unsigned long long)native_legacy_frame_lag[5],
+               (unsigned long long)native_legacy_frame_lag[6], (unsigned long long)native_legacy_frame_lag[7]);
+        if (&native_legacy_latch_stats != nullptr)
+            printf(" lst=%llu/%llu/%llu", (unsigned long long)native_legacy_latch_stats[0],
+                   (unsigned long long)native_legacy_latch_stats[1], (unsigned long long)native_legacy_latch_stats[2]);
+        if (&native_legacy_swapstat != nullptr)
+            printf(" sw=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu",
+                   (unsigned long long)native_legacy_swapstat[0], (unsigned long long)native_legacy_swapstat[1],
+                   (unsigned long long)native_legacy_swapstat[2], (unsigned long long)native_legacy_swapstat[3],
+                   (unsigned long long)native_legacy_swapstat[4], (unsigned long long)native_legacy_swapstat[5],
+                   (unsigned long long)native_legacy_swapstat[9], (unsigned long long)native_legacy_swapstat[10],
+                   (unsigned long long)native_legacy_swapstat[11], (unsigned long long)native_legacy_swapstat[15]);
+        if (&native_legacy_c2_stats != nullptr)
+            printf(" c2=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu",
+                   (unsigned long long)native_legacy_c2_stats[0], (unsigned long long)native_legacy_c2_stats[1],
+                   (unsigned long long)native_legacy_c2_stats[2], (unsigned long long)native_legacy_c2_stats[3],
+                   (unsigned long long)native_legacy_c2_stats[4], (unsigned long long)native_legacy_c2_stats[5],
+                   (unsigned long long)native_legacy_c2_stats[6], (unsigned long long)native_legacy_c2_stats[7]);
+        printf(" e1x=%llu/%llu/%llu/%llu/%llu/%llu\n",
+               (unsigned long long)native_legacy_e1_stats[0], (unsigned long long)native_legacy_e1_stats[2],
+               (unsigned long long)native_legacy_e1_stats[3], (unsigned long long)native_legacy_e1_stats[4],
+               (unsigned long long)native_legacy_e1_stats[7], (unsigned long long)native_legacy_e1_stats[8]);
+    }
+}
+
 static void fuxiLogIokitBusy(unsigned sec, bool &quietReported) {
     IOService *root = IOService::getServiceRoot();
     const UInt32 busy = root ? root->getBusyState() : 0;
@@ -852,6 +1034,8 @@ static void fuxiStallDiagThread(void *, wait_result_t) {
                     printf("[fuxi-snap-pwr t=%us] %s\n", sec, pbuf);
                 }
             }
+            fuxiLatchDiagLog(sec);
+            fuxiGpuJobsLog(sec);
         }
         {
             char abuf[256];

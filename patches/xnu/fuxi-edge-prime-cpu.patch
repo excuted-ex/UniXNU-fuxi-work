@@ -278,20 +278,24 @@ index 815dfc5..a1dd133 100644
  	/* We only need to migrate threads if this is the last active or last recommended processor in the pset */
  	if (pset->online_processor_count == 0 || !pset_is_recommended(pset)) {
  		atomic_bitmap_clear(sched_edge_available_pset_bitmask, pset->pset_id, memory_order_relaxed);
-@@ -4846,6 +4988,19 @@ sched_edge_pset_peek_steal_possible(
+@@ -4846,6 +4988,23 @@ sched_edge_pset_peek_steal_possible(
  		bitmap_t populated_queues = os_atomic_load(steal_silo->sess_populated_steal_queues, relaxed);
  		int highest_populated_bucket = lsb_first(populated_queues);
  		if (highest_populated_bucket != -1) {
 +#if __AMP__
-+			/* sheng R5: keep E-preferred UT/BG threads on A510 (VDD_APC0) instead of stealing onto
-+			 * Gold (VDD_APC1) while a GPU renderer is active on Prime X3. */
++			/* sheng R5 + fuxi power-save: keep E-preferred UT/BG background tasks on A510 (VDD_APC0)
++			 * instead of waking Gold/Prime (VDD_APC1) to steal them. Always keep BG on E; keep UT on E
++			 * while a GPU renderer is active or while E is not heavily backed up (<= 2x E cores). */
 +			if (sheng_edge_ep_bg_keep != 0 &&
 +			    idle_pset->pset_type == PSET_AMP_P &&
 +			    steal_from_pset->pset_type == PSET_AMP_E &&
 +			    silo_id != idle_pset->pset_id &&
 +			    highest_populated_bucket >= TH_BUCKET_SHARE_UT &&
 +			    pset_available_cpu_count(steal_from_pset) > 0 &&
-+			    sheng_sched_has_active_gpu_render()) {
++			    (sheng_sched_has_active_gpu_render() ||
++			     highest_populated_bucket >= TH_BUCKET_SHARE_BG ||
++			     os_atomic_load(&steal_from_pset->pset_runnable_depth[TH_BUCKET_SHARE_BG], relaxed) <=
++			         (uint32_t)pset_available_cpu_count(steal_from_pset) * 2u)) {
 +				continue;
 +			}
 +#endif
@@ -508,7 +512,7 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
 index b2aae03..38c42f2 100644
 --- a/osfmk/kern/sched_prim.c
 +++ b/osfmk/kern/sched_prim.c
-@@ -166,6 +166,331 @@ TUNABLE_DEV_WRITEABLE(int, safe_fixed_multiplier, "safe_fixed_multiplier", SAFE_
+@@ -166,6 +166,338 @@ TUNABLE_DEV_WRITEABLE(int, safe_fixed_multiplier, "safe_fixed_multiplier", SAFE_
  
  #define         MAX_POLL_QUANTA                 2
  TUNABLE(int, max_poll_quanta, "poll", MAX_POLL_QUANTA);
@@ -705,7 +709,7 @@ index b2aae03..38c42f2 100644
 +		return 2u;
 +	}
 +#endif
-+	if (thread->sched_pri >= BASEPRI_FOREGROUND) {
++	if (thread->sched_pri >= BASEPRI_DEFAULT) {
 +		return 1u;
 +	}
 +	return 0u;
@@ -742,17 +746,24 @@ index b2aae03..38c42f2 100644
 +	}
 +}
 +
++extern volatile uint32_t sheng_gpu_busy_pm __attribute__((weak_import));
++
 +#if __AMP__
-+/* R9: While an active GPU render thread (role >= 3) holds a lease and at least one Gold core is
-+ * recommended, reserve Prime X3 (CPU 7) for role >= 3 so WindowServer (role == 2, pri 79) and
-+ * FG/BG threads execute in parallel on A715 Gold instead of preempting Render and thrashing L1/L2.
-+ * Preserves desktop WindowServer -> CPU 7 when no GPU renderer is active, and never blocks RT. */
++/* R9: While an active GPU render thread (role >= 3) holds a lease under genuine 3D GPU load
++ * (sheng_gpu_busy_pm >= 250 pm, filtering out light 1-2% iOS SpringBoard/wallpaper flips) and
++ * at least one Gold core is recommended, reserve Prime X3 (CPU 7) for role >= 3 so WindowServer
++ * and FG/BG threads execute in parallel on A715 Gold instead of preempting Render.
++ * When GPU is not heavily loaded, single-core / FG / compute threads freely use Prime X3 (CPU 7). */
 +static inline bool
 +sheng_prime_reserved_for_render(processor_set_t pset, thread_t thread, uint32_t role)
 +{
 +	if (pset == PROCESSOR_SET_NULL || pset->pset_type != PSET_AMP_P ||
 +	    sheng_edge_prime_cpu < 0 || sheng_edge_prime_cpu >= 64 ||
 +	    !sheng_edge_gpu_render_boost || thread->sched_pri >= BASEPRI_RTQUEUES || role >= 3u) {
++		return false;
++	}
++	if (&sheng_gpu_busy_pm != NULL &&
++	    os_atomic_load(&sheng_gpu_busy_pm, relaxed) < 250u) {
 +		return false;
 +	}
 +	return (pset->recommended_bitmask & ~(1ULL << sheng_edge_prime_cpu)) != 0 &&

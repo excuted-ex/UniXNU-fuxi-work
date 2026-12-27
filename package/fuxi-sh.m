@@ -181,6 +181,7 @@ static int cmdHelp(int argc, char **argv) {
         "  openapp [--no-unlock] <bid> Launch iOS app (wakes/unlocks via FBS by default)\n"
         "  tap <x> <y> [hold_ms]       Inject touch tap (pixels or 0..1 normalized coords)\n"
         "  swipe <x1> <y1> <x2> <y2> [ms] Inject touch drag/swipe gesture\n"
+        "  display                     Print CADisplay mode/refresh attributes\n"
         "  screenshot [path|-]         Capture LCD via CARenderServerRenderDisplay (PPM P6)\n"
         "  reboot-fastboot             Mark SDAM48=0x02 and reset into fastboot\n"
         "  sleep <seconds>             Sleep for N seconds\n"
@@ -1776,6 +1777,61 @@ static int cmdTap(int argc, char **argv) {
     }
 }
 
+static int cmdDisplay(int argc, char **argv) {
+    (void)argc; (void)argv;
+    @autoreleasepool {
+        Class cadCls = objc_getClass("CADisplay");
+        id disp = nil;
+        if (cadCls) {
+            SEL mainSel = sel_registerName("mainDisplay");
+            if ([cadCls respondsToSelector:mainSel])
+                disp = ((id (*)(id, SEL))objc_msgSend)((id)cadCls, mainSel);
+        }
+        printf("display: CADisplay=%p main=%p\n", cadCls, disp);
+        if (!disp) return 1;
+        static const char *const keys[] = {
+            "name", "deviceName", "maximumFramesPerSecond", "refreshRate",
+            "bounds", "nativeBounds", "currentMode", "availableModes"
+        };
+        for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+            NSString *key = [NSString stringWithUTF8String:keys[i]];
+            SEL sel = NSSelectorFromString(key);
+            if (![disp respondsToSelector:sel]) {
+                printf("display: %s = (unsupported)\n", keys[i]);
+                continue;
+            }
+            @try {
+                id val = [disp valueForKey:key];
+                printf("display: %s = %s\n", keys[i], val ? [[val description] UTF8String] : "(nil)");
+            } @catch (NSException *ex) {
+                printf("display: %s = (exception %s)\n", keys[i], ex.reason ? ex.reason.UTF8String : "?");
+            }
+        }
+        SEL curSel = sel_registerName("currentMode");
+        if ([disp respondsToSelector:curSel]) {
+            id mode = ((id (*)(id, SEL))objc_msgSend)(disp, curSel);
+            if (mode) {
+                static const char *const mkeys[] = {"width", "height", "pixelSize", "refreshRate"};
+                for (unsigned i = 0; i < sizeof(mkeys) / sizeof(mkeys[0]); ++i) {
+                    NSString *mk = [NSString stringWithUTF8String:mkeys[i]];
+                    SEL s = NSSelectorFromString(mk);
+                    if (![mode respondsToSelector:s]) {
+                        printf("display: mode.%s = (unsupported)\n", mkeys[i]);
+                        continue;
+                    }
+                    @try {
+                        id v = [mode valueForKey:mk];
+                        printf("display: mode.%s = %s\n", mkeys[i], v ? [[v description] UTF8String] : "(nil)");
+                    } @catch (NSException *ex) {
+                        printf("display: mode.%s = (exception %s)\n", mkeys[i], ex.reason ? ex.reason.UTF8String : "?");
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 static int cmdSwipe(int argc, char **argv) {
     if (argc < 5) {
         fprintf(stderr, "usage: swipe <x1> <y1> <x2> <y2> [duration_ms]\n");
@@ -2032,6 +2088,7 @@ static const builtin_entry kBuiltins[] = {
     {"openapp",   cmdOpenApp},
     {"tap",       cmdTap},
     {"swipe",     cmdSwipe},
+    {"display",   cmdDisplay},
     {"screenshot", cmdScreenshot},
     {"reboot-fastboot", cmdRebootFastboot},
     {"camdbg",    cmdCamdbg},

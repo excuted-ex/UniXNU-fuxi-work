@@ -265,6 +265,22 @@ above in the same change.
   refresh cadence (`vsync-fixed=0`) so CoreAnimation can step the frame
   interval down (like ProMotion) instead of missing the locked 120 Hz
   deadline on heavy frames.
+  latch25 result: `vsync-fixed=0` published the 24–120 Hz IOMFBDisplayRefresh
+  range (step 0) and DPU9 scanout kept latching ~117 frames/s during an App
+  Store scroll with only +2 fence-slow/+0 e1-timeout; however backboardd's
+  display.primary thread still burned 55–74% CPU, AppStore reached one full
+  core, GPU jobs hit 10–12.5 ms @680 MHz, fence slow rose to 41, and the user
+  still felt the compositor was capped near 60 Hz. backboardd footprint also
+  grew to ~1 GB while App Store was open (IOKit 0.5 GB + CoreAnimation 0.45 GB)
+  and fell back to 134 MB after the app was killed. latch26 therefore adds
+  native CPU/kernel hotpath fixes (adopt upstream perf PRs #112/#115:
+  DEVELOPMENT sanitizer/debug-tracking strip, `edge-pe-spill=1`, Prime X3
+  reservation gated on >=25% GPU busy) plus NativeMetal GMEM policies (PRs
+  #142/#138: default-on GMEM clear UBWC and VSC multi-draw GMEM promotion,
+  fork `excuted-ex/NativeMetal` `fuxi-gmem-perf` 7bb993c), and temporary
+  diagnostics (`phase1-obs=1 gpu-timeline=1 stall-diag=10`, `[fuxi-latch]`
+  inter-present histogram, `[fuxi-jobs]` job table, `fuxi-sh display`) to
+  measure 120 Hz cadence and attribute long GPU jobs before retiring them.
 
 ## Permanent port infrastructure (not planned for removal)
 
