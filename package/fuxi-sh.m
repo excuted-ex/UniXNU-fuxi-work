@@ -282,11 +282,15 @@ static bool parsePositiveSeconds(const char *s, double *out) {
 static int cmdLogstream(int argc, char **argv) {
     uint32_t flags = 0;
     double timeoutSec = 0.0;
+    bool processOnly = false;
     int firstFilter = 1;
     while (firstFilter < argc && argv[firstFilter][0] == '-') {
         const char *arg = argv[firstFilter];
         if (strcmp(arg, "-d") == 0 || strcmp(arg, "-a") == 0) {
             flags = 0x100u | 0x20u; // OS_ACTIVITY_STREAM_INFO | OS_ACTIVITY_STREAM_DEBUG
+            firstFilter++;
+        } else if (strcmp(arg, "-p") == 0 || strcmp(arg, "--process-only") == 0) {
+            processOnly = true;
             firstFilter++;
         } else if (strcmp(arg, "-t") == 0 || strcmp(arg, "--timeout") == 0) {
             if (firstFilter + 1 >= argc || !parsePositiveSeconds(argv[firstFilter + 1], &timeoutSec)) {
@@ -308,7 +312,7 @@ static int cmdLogstream(int argc, char **argv) {
             }
             firstFilter++;
         } else if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0) {
-            fprintf(stderr, "usage: logstream [-d] [-t seconds] [--] [filter...]\n");
+            fprintf(stderr, "usage: logstream [-d] [-p] [-t seconds] [--] [filter...]\n");
             return 0;
         } else if (strcmp(arg, "--") == 0) {
             firstFilter++;
@@ -402,16 +406,18 @@ static int cmdLogstream(int argc, char **argv) {
         if (!path) return true;
         const char *name = strrchr(path, '/');
         name = name ? name + 1 : path;
-        char *text = formatted((uint8_t *)entry + msgOff);
-        if (!text) return true;
-
         bool match = (filterCount == 0);
         for (int i = 0; i < filterCount && !match; ++i) {
             const char *flt = (const char *)filterList[i].bytes;
-            if (containsInsensitive(name, flt) ||
-                containsInsensitive(path, flt) ||
-                containsInsensitive(text, flt)) {
-                match = true;
+            if (containsInsensitive(name, flt) || containsInsensitive(path, flt)) match = true;
+        }
+        if (processOnly && !match) return true;
+        char *text = formatted((uint8_t *)entry + msgOff);
+        if (!text) return true;
+        if (!match) {
+            for (int i = 0; i < filterCount && !match; ++i) {
+                const char *flt = (const char *)filterList[i].bytes;
+                if (containsInsensitive(text, flt)) match = true;
             }
         }
         bool stop = false;

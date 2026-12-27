@@ -258,6 +258,27 @@ appsync = true
 apple_auth_compat = true
 cellular = true
 
+# Reinstated in latch24 after latch23 telemetry showed compositor frame drops
+# (fence slow +126, e1 timeout +23 in Maps app launches) with upstream
+# NativeMetal defaults; keeps A740 1x compositor passes in GMEM, disables the
+# pre-VSC framebuffer guard and CA detached rendering in backboardd.
+[payload.runtime.launchd_job_environment."com.apple.backboardd"]
+NATIVE_METAL_PREFER_GMEM_1X = "1"
+NM_DISABLE_PRE_VSC_FB_GUARD = "1"
+CA_DISABLE_DETACHED = "1"
+
+[payload.runtime.launchd_job_environment."com.apple.SpringBoard"]
+NATIVE_METAL_PREFER_GMEM_1X = "1"
+NM_DISABLE_PRE_VSC_FB_GUARD = "1"
+
+[payload.runtime.launchd_job_environment."com.apple.PosterBoard"]
+NATIVE_METAL_PREFER_GMEM_1X = "1"
+NM_DISABLE_PRE_VSC_FB_GUARD = "1"
+
+[payload.runtime.launchd_job_environment."com.apple.iconservices.iconservicesagent"]
+NATIVE_METAL_PREFER_GMEM_1X = "1"
+NM_DISABLE_PRE_VSC_FB_GUARD = "1"
+
 # Boot-time CoreImage portrait/depth prewarming compiles thousands of kernels on
 # the CPU in cameracaptured (the sustained one-core hog measured after bring-up).
 # Skip that prewarm; on-demand camera graphs still build normally.

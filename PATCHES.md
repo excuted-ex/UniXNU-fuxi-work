@@ -29,6 +29,9 @@ yet), `Retired`.
 | P-010 | Camera daemon CPU hog | `package/BootWatchdogPolicy.c` `always_disabled_jobs` temporary section: `com.apple.cameracaptured` | Disables the `cameracaptured` LaunchDaemon while its H16/ISP path loops at ~100% of one CPU core (latch21: 155 s CPU in 3 min, 92–95 °C CPU thermal level 2). | Camera preview is still black and `cameracaptured` keeps issuing H16 ISP commands continuously even with `CI_SKIP_PREWARMING_SDOF_RENDERING=1` (P-002); disabling it frees a full core and cuts heat/lag until the camera pipeline is fixed. | Fix the `cameracaptured`/FuxiCamera H16 pipeline so the daemon idles when no camera client is active; then remove `com.apple.cameracaptured` from `always_disabled_jobs`. |
 | P-011 | PosterBoard / poster crash loop | `package/BootWatchdogPolicy.c` `always_disabled_jobs` temporary section: `com.apple.PosterBoard` | Disables PosterBoard (wallpapers/lock-screen poster rendering) to stop the poster extension crash loop: AegirPoster/WeatherPoster/PhotosPosterProvider launch repeatedly and abort with `CAMetalLayerInvalid: unsupported extended range format`; resets in latch21/22 occurred right after this loop (kernel t≈771 s / 441 s). | NativeMetal/QuartzCore currently cannot satisfy PosterKit's extended-range (`BGRA10_XR`-class) CAMetalLayer request and PosterBoard retries the failing extensions, burning CPU and triggering resets. UI/apps/widgets do not need PosterBoard; wallpaper is temporarily disabled. | Add real extended-range/X-Render Metal support (or stop PosterKit requesting it), verify poster extensions run without abort, then re-enable `com.apple.PosterBoard`. |
 | P-012 | Boot background indexing storm | `package/BootWatchdogPolicy.c` `always_disabled_jobs` temporary section: `com.apple.mediaanalysisd`, `com.apple.photoanalysisd`, `com.apple.momentsd`, `com.apple.duetexpertd`, `com.apple.coreduetd`, `com.apple.siriinferenced`, `com.apple.siriknowledged`, `com.apple.siriactionsd`, `com.apple.biomesyncd`, `com.apple.coresymbolicationd`, `com.apple.callintelligenced` | Disables photo/media analysis, suggestions/biome and Shortcuts/Call-Intelligence background indexing daemons that run on every boot. | Latch22 showed the first ~4 minutes burning 3–4 CPU cores at 90–95 °C (thermal lvl2, charge throttled) dominated by these jobs (mediaanalysisd 36%, momentsd 24%, BackgroundShortcutRunner 20%, duetexpertd 11%); this caused first-boot/app-launch lag. | Re-enable selectively once indexing has proper throttling/cache warm-up and boot stays below ~80 °C without frame drops. |
+| P-003 | GPU / NativeMetal GMEM 1X | `board.toml` launchd env `NATIVE_METAL_PREFER_GMEM_1X=1` for `backboardd`/`SpringBoard`/`PosterBoard`/`iconservicesagent` | Forces 1x compositor render passes to stay in on-chip GMEM (reinstated in latch24). | Latch23 telemetry showed fence-slow +126 / e1 timeout +23 / GPU max 11.8–16.7 ms @680 MHz during Maps/app launches with upstream NativeMetal defaults; latch20 with this env had a smoother compositor. | Remove once NativeMetal chooses GMEM for 1x passes natively and frame pacing stays clean without the env. |
+| P-004 | GPU / display sync | `board.toml` same launchd env: `NM_DISABLE_PRE_VSC_FB_GUARD=1` | Disables the pre-VSC framebuffer guard in NativeMetal emission (reinstated in latch24). | Guard previously caused display timing stalls on fuxi; remains disabled while GPU-DPU sync is stabilized. | Fix GPU-DPU fence/scanout timing so the guard can stay enabled, then remove. |
+| P-005 | CoreAnimation / compositor | `board.toml` `backboardd` env `CA_DISABLE_DETACHED=1` | Disables CoreAnimation detached rendering in backboardd (reinstated in latch24). | Host-verified backboardd compositing workaround; latch23 app-launch drops suggest keeping it while compositor timing is tuned. | Verify detached rendering with NativeMetal/display sync, fix root cause, then remove. |
 | P-008 | Apple shared-cache binary fixups | `board.toml` `[payload] text_fixups` (see table below) | Static dyld shared cache byte patches for V57AP `24A446`. | Binary patches are OS-build-specific and bypass Apple API/driver contracts; some may be replaceable by drivers, profiles, or runtime configuration. | Review each fixup below; replace with driver/device-tree/profile behavior where feasible, otherwise keep only with a per-build rebase test. |
 
 ### P-008 shared-cache `text_fixups` detail
@@ -219,7 +222,7 @@ above in the same change.
   `idle-ms=400`, `span=1`) in `GpuPowerProbe.cpp`, reverts GopFramebuffer to
   upstream `94af491` (#30) with upstream fuxi glue (dropping #32's PM-standby
   MMIO hook contract), and temporarily disables `com.apple.cameracaptured`
-  (P-010); P-003..P-006 stay retired.
+  (P-010); P-003..P-005 were reinstated in latch24 (see latch23 result below); P-006 stays retired.
   latch22 result (boot 15:58:05, reset ~16:06:00 at kernel t≈441 s; archived
   `latch22_final_reset_logstream.log.gz`, `latch22_perf_samples_snapshot.log`):
   cameracaptured is gone (`0` logs), display 5 s stalls are gone
@@ -236,6 +239,22 @@ above in the same change.
   indexing daemons (P-012) via the temporary `always_disabled_jobs` list,
   and raises `gpu-dcvs-boost-ms` 100 → 1000 for app launch/close/Home
   animations (one-second top OPP hold after HID/touch).
+  latch23 result (boot 16:40:43; continuous logs part1
+  `/tmp/opencode/live_logs/logstream-20261227-164110.log` + slimmed part2
+  `logstream-20261227-164328.log` + `latch22_perf_samples.log`): disabled
+  jobs took effect (disabled.plist confirmed; cameracaptured/PosterBoard/
+  indexing daemons absent), idle CPU temps fell to 36–47 °C lvl0, no 5 s
+  display stalls, no CAMetalLayerInvalid crash and no reset while observed
+  (>10 min). App/Maps launch window (t=425–455 s) still produced
+  fence-slow +126, e1 timeout +23, GPU max 11.8–16.7 ms @680 MHz,
+  backboardd 25–65% + SpringBoard 21–36% CPU and temps up to 89 °C lvl1;
+  `Maps` RSS 745–813 MB + compressor 324 MB (memory pressure level 1).
+  Logging observer overhead under active use was still ~0.4 core
+  (diagnosticd 19.6% + fuxi-sh 14.8% + logd 5.5% in 16:49 sample).
+  latch24: reinstate P-003/P-004/P-005 launchd env for the compositor,
+  add `logstream -p` process-only fast path in fuxi-sh.m (skip text
+  formatting for unmatched processes, use a slim process-only filter list)
+  to cut logging overhead, and test app-launch frame pacing again.
 
 ## Permanent port infrastructure (not planned for removal)
 
@@ -261,7 +280,4 @@ out of the shim count; upstreaming individual fixes is optional.
 | ID | Area | What it was | Retired by / reason |
 | --- | --- | --- | --- |
 | P-000 | Baseband Voice bind guard | `da6afd7` rejected excess host `Bind Subscription` requests locally with `QMI_ERR_CLIENT_IDS_EXHAUSTED`. It kept the modem from crashing but left CommCenter's MO Dial client unbound, so outgoing calls failed with `QMI_ERR_NO_SUBSCRIPTION (0x5f)`. | Replaced by P-001 (`418218e`, `c234575`): alias the extra host clients to the bound primary and drive the native call lease for MO/MT. |
-| P-003 | GPU / NativeMetal GMEM 1X | `board.toml` launchd env `NATIVE_METAL_PREFER_GMEM_1X=1` for `backboardd`/`SpringBoard`/`PosterBoard`/`iconservices`. | latch21: adopting upstream NativeMetal `6e484f5` (#140 UBWC companion/scanout lifecycle) and upstream GPU configuration; remove the env override and verify SYSMEM/thermal telemetry on the upstream path. |
-| P-004 | GPU / display sync | `board.toml` launchd env `NM_DISABLE_PRE_VSC_FB_GUARD=1`. | latch21: adopting upstream NativeMetal `6e484f5` + Adreno740 `9bf9160` (#48 scanout cancel/idle-return recovery); upstream still supports the kill switch if the guard regresses. |
-| P-005 | CoreAnimation detached | `board.toml` `backboardd` env `CA_DISABLE_DETACHED=1`. | latch21: removed for the clean upstream graphics/display reset test; re-evaluate only if detached rendering regresses with upstream NativeMetal/display drivers. |
 | P-006 | Display / DPU9 latch | `drivers/GopFramebuffer` fork `ec3e090` latch frame-counter fallback. | latch21 retried upstream `526b52c` (#30+#32); #32 introduced 5 s `IOMFB swap_wait_gated` stalls on fuxi, so latch22 pins upstream `94af491` (#30 HW VBlank CoarseOvershoot) with upstream fuxi glue instead; strict counter guard retained. |
