@@ -26,6 +26,7 @@ yet), `Retired`.
 | P-002 | Camera / CoreImage | `board.toml` `[payload.runtime.launchd_job_environment."com.apple.cameracaptured"]`: `CI_SKIP_PREWARMING_SDOF_RENDERING=1` | Skips boot-time CoreImage SDOF/portrait prewarming in `cameracaptured`. | Boot prewarm compiles thousands of kernels on CPU (measured sustained ~100% of one core in `cameracaptured`); skipping it did not eliminate the CPU hog or fix the black preview. | Fix the camera/ISP/CoreImage render path (including `warpFrameWithBlendingWeight`/LTM AIR shader failures) so prewarm completes cheaply and preview works. Exit when `cameracaptured` idle CPU/thermal is normal without this env override. |
 | P-007 | Sensors / sysfs seed | `drivers/QcomQshSensors/SensorsRpc.c` (commits `12b0308`, `88f29fd`) | Seeds SM8550 `/sys/devices/soc0` defaults and persist registry directories when absent from `sensors-pack.bin`. | `sensor_process` (`sns_registry_sensor`) crashed and dropped PMIC_RTR_ADSP_APPS when `/sys/devices/soc0/hw_platform` was absent. | Publish real SoC/platform attributes through the proper kernel/sysfs or SSC pack path, or confirm pack carries them; exit once sensors and proximity work without synthetic seeding. |
 | P-009 | Cellular Voice Audio | `package/AudioProbe.cpp`, `package/FuxiVoiceGraphData.h`, `drivers/QcomCs35l41Audio` (`7642edc`, `a983967`, `9050fdc`, `0118131`, `6384d34`, `60cc4cc`) | AudioProbe embeds stock Tutu ACDB RX/TX graph open/cal/persist/close payloads and sends them out-of-band over GPR, drives VCPM VSID/TX-channel/CAL-key/TDM/CODEC_DMA/HW-endpoint-format configs from `QcomFuxiAudioRt` (the stock GSL/PAL dynamic SET_CFG sequence: RX MFC output format on 0x465b/0x4411 or 0x448d/0x41c5, dynamic `HW_EP_MF_CFG` on the TDM sink and CODEC_DMA source, TX_CH=2, CODEC_DMA mask 0x0a, and the three AP-side VCPM CAL_KEYS), and quiesces/closes normal MIC/CAPTURE graphs before opening voice TX graphs. `rtGprSend` also waits synchronously for each in-band APM basic result (GSL PREPARE→result→START ordering) and records `GRAPH_START` failures for a boot-time START probe; a failed `GRAPH_START` is retried up to twice with a fresh token and a 5 ms pause after the synchronous result wait. | Userspace AudioReach PAL / audio HAL routing is not operational on this port yet; cellular calls need the APM VCPM graphs configured from the kernel to bring up the CS35L41 TDM downlink and WCD9385 CODEC_DMA TX3 uplink. | Replace kernel-side ACDB payload injection and VCPM sequencing with a native AudioReach/ACDB loader service and remove the OOB graph payloads from AudioProbe. Exit after MO/MT calls with handset, speakerphone, and microphone audio hardware-verified on the native path. |
+| P-010 | Camera daemon CPU hog | `package/BootWatchdogPolicy.c` `disable-jobs` includes `com.apple.cameracaptured` | Disables the `cameracaptured` LaunchDaemon while its H16/ISP path loops at ~100% of one CPU core (latch21: 155 s CPU in 3 min, 92–95 °C CPU thermal level 2). | Camera preview is still black and `cameracaptured` keeps issuing H16 ISP commands continuously even with `CI_SKIP_PREWARMING_SDOF_RENDERING=1` (P-002); disabling it frees a full core and cuts heat/lag until the camera pipeline is fixed. | Fix the `cameracaptured`/FuxiCamera H16 pipeline so the daemon idles when no camera client is active; then remove `com.apple.cameracaptured` from `disable-jobs`. |
 | P-008 | Apple shared-cache binary fixups | `board.toml` `[payload] text_fixups` (see table below) | Static dyld shared cache byte patches for V57AP `24A446`. | Binary patches are OS-build-specific and bypass Apple API/driver contracts; some may be replaceable by drivers, profiles, or runtime configuration. | Review each fixup below; replace with driver/device-tree/profile behavior where feasible, otherwise keep only with a per-build rebase test. |
 
 ### P-008 shared-cache `text_fixups` detail
@@ -199,6 +200,24 @@ above in the same change.
   `sheng_display_standby_wait_awake()`, both returning `true` because the
   fuxi iOS display path has no physical standby rail shutdown; this matches
   the previous weak-symbol-absent behavior.
+  latch21 result (kernel t=771 s before reset; archived
+  `/home/baris/opencode-archive/latch21_final_logstream.log.gz` and
+  `latch21_perf_telemetry.txt`): widget color corruption is fixed
+  (NativeMetal/Adreno UBWC/YCbCr), but UI lag and a new display/PM
+  regression appeared. GPU DCVS upstream defaults kept the GPU mostly at L1
+  220 MHz with 13–35 ms GPU jobs, `fence slow=22`, latch avg ~5.4 ms/max
+  8.7 ms; CPU averaged ~4 busy cores with `cameracaptured` at 99% of one
+  core, SpringBoard/backboardd ~61% each, 92–95 °C (`lvl=2`, charge
+  throttled to 300–500 mA). GopFramebuffer 526b52c produced 7×
+  `IOMFB swap_wait_gated: CommandWake didn't happen after 5 seconds`
+  (0 in latch20) plus backlight power toggling; the device still reset
+  during the PosterBoard extension crash loop (`WeatherPoster`/`AegirPoster`/
+  `PhotosPosterProvider`, repeated `Corpse allowed`). latch22 restores the
+  proven latch20 GPU DCVS defaults (`gpu-dcvs-min=3`, `active-min=6`,
+  `idle-ms=400`, `span=1`) in `GpuPowerProbe.cpp`, reverts GopFramebuffer to
+  upstream `94af491` (#30) with upstream fuxi glue (dropping #32's PM-standby
+  MMIO hook contract), and temporarily disables `com.apple.cameracaptured`
+  (P-010); P-003..P-006 stay retired.
 
 ## Permanent port infrastructure (not planned for removal)
 
@@ -227,4 +246,4 @@ out of the shim count; upstreaming individual fixes is optional.
 | P-003 | GPU / NativeMetal GMEM 1X | `board.toml` launchd env `NATIVE_METAL_PREFER_GMEM_1X=1` for `backboardd`/`SpringBoard`/`PosterBoard`/`iconservices`. | latch21: adopting upstream NativeMetal `6e484f5` (#140 UBWC companion/scanout lifecycle) and upstream GPU configuration; remove the env override and verify SYSMEM/thermal telemetry on the upstream path. |
 | P-004 | GPU / display sync | `board.toml` launchd env `NM_DISABLE_PRE_VSC_FB_GUARD=1`. | latch21: adopting upstream NativeMetal `6e484f5` + Adreno740 `9bf9160` (#48 scanout cancel/idle-return recovery); upstream still supports the kill switch if the guard regresses. |
 | P-005 | CoreAnimation detached | `board.toml` `backboardd` env `CA_DISABLE_DETACHED=1`. | latch21: removed for the clean upstream graphics/display reset test; re-evaluate only if detached rendering regresses with upstream NativeMetal/display drivers. |
-| P-006 | Display / DPU9 latch | `drivers/GopFramebuffer` fork `ec3e090` latch frame-counter fallback. | latch21: replaced by upstream `UniXNU/GopFramebuffer 526b52c` (#30 HW VBlank CoarseOvershoot + #32 PM standby lock DAG); verify latch cadence live and keep the strict counter guard. |
+| P-006 | Display / DPU9 latch | `drivers/GopFramebuffer` fork `ec3e090` latch frame-counter fallback. | latch21 retried upstream `526b52c` (#30+#32); #32 introduced 5 s `IOMFB swap_wait_gated` stalls on fuxi, so latch22 pins upstream `94af491` (#30 HW VBlank CoarseOvershoot) with upstream fuxi glue instead; strict counter guard retained. |
