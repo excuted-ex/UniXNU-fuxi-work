@@ -57,7 +57,7 @@
 	url = https://github.com/UniXNU/ArmCpu.git
 [submodule "drivers/GopFramebuffer"]
 	path = drivers/GopFramebuffer
-	url = https://github.com/excuted-ex/GopFramebuffer.git
+	url = https://github.com/UniXNU/GopFramebuffer.git
 [submodule "drivers/NativeMetal"]
 	path = drivers/NativeMetal
 	url = https://github.com/UniXNU/NativeMetal.git

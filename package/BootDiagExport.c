@@ -20,6 +20,8 @@ extern int fuxi_board_clock_monotonic_usecs(uint64_t sample[2]) __attribute__((w
 extern int boot_reset_bootloader(char *text, unsigned cap) __attribute__((weak_import));
 extern int boot_reset_mark_bootloader(char *text, unsigned cap) __attribute__((weak_import));
 extern char fuxi_ufs_prev_summary[3072] __attribute__((weak_import));
+/* TMP_CAMDBG */
+extern int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap) __attribute__((weak_import));
 
 static int unixnu_require_root(const struct sysctl_req *req) {
     if (!req->newptr) return 0;
@@ -221,3 +223,36 @@ static const char d_reboot_bootloader[] BDE_DC =
 SYSCTL_PROC(_hw, OID_AUTO, unixnu_reboot_bootloader,
             CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
             unixnu_reboot_bootloader, "I", d_reboot_bootloader);
+
+/* TMP_CAMDBG: temporary live camera MMIO/bisect debug sysctl (removed after bring-up) */
+static int unixnu_fuxi_cam_dbg SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    if (!&qcom_camera_dbg_cmd) return ENOTSUP;
+    char in[160];
+    in[0] = '\0';
+    if (req->newptr && req->newlen > 0) {
+        size_t n = req->newlen;
+        if (n >= sizeof(in)) n = sizeof(in) - 1;
+        const int err = SYSCTL_IN(req, in, n);
+        if (err) return err;
+        in[n] = '\0';
+    }
+    char out[1536];
+    out[0] = '\0';
+    (void)qcom_camera_dbg_cmd(in, out, (uint32_t)sizeof(out));
+    const size_t olen = strlen(out) + 1;
+    if (!req->oldptr) {
+        req->oldidx = olen;
+        return 0;
+    }
+    const size_t copy = olen < req->oldlen ? olen : req->oldlen;
+    return SYSCTL_OUT(req, out, copy);
+}
+
+static const char d_fuxi_cam_dbg[] BDE_DC =
+    "TMP_CAMDBG live camera MMIO/PERF/bisect debug command";
+SYSCTL_PROC(_hw, OID_AUTO, fuxi_cam_dbg,
+            CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_fuxi_cam_dbg, "A", d_fuxi_cam_dbg);

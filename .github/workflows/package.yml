@@ -26,7 +26,7 @@ on:
         type: string
         default: ""
       nativemetal_ref:
-        description: "UniXNU/NativeMetal ref (empty: pinned SHA 13fdbea)"
+        description: "UniXNU/NativeMetal ref (empty: pinned SHA 6e484f5)"
         type: string
         default: ""
       init_data:
@@ -90,7 +90,7 @@ jobs:
             fi
           }
           UNIXNU_REF=$(resolve_ref "UniXNU/UniXNU" "$INPUT_UNIXNU_REF")
-          NATIVEMETAL_REF="${INPUT_NATIVEMETAL_REF:-13fdbead63070f54d7f0a95dfbbac80874fc1c81}"
+          NATIVEMETAL_REF="${INPUT_NATIVEMETAL_REF:-6e484f522ef620d1fa93a58a32f3f27ea054b43e}"
           {
             echo "unixnu_ref=$UNIXNU_REF"
             echo "nativemetal_ref=$NATIVEMETAL_REF"
@@ -471,21 +471,9 @@ jobs:
             [ "$ok" = 1 ] || { echo "Ath12kWifi source fetch failed after retries" >&2; exit 1; }
           fi
 
-      - name: enable 128-thread resilient IPSW download (self-hosted)
+      - name: enable 128-thread IPSW download (self-hosted)
         if: runner.environment == 'self-hosted'
-        run: |
-          echo "UNIXNU_IPSW_JOBS=128" >> "$GITHUB_ENV"
-          python3 - <<'PY'
-          from pathlib import Path
-          ipsw = Path('UniXNU/scripts/unixnu/ipsw.py')
-          s = ipsw.read_text()
-          s = s.replace('1..64', '1..128').replace('<= 64', '<= 128')
-          s = s.replace('self.retries = 4', 'self.retries = 12')
-          s = s.replace('delay = 2 ** attempt', 'delay = min(15, 2 ** attempt)')
-          s = s.replace('deadline = time.monotonic() + 120', 'deadline = time.monotonic() + 300')
-          ipsw.write_text(s)
-          print('Patched runner-local ipsw.py: 128 threads, 12 retries, 300s range budget')
-          PY
+        run: echo "UNIXNU_IPSW_JOBS=128" >> "$GITHUB_ENV"
 
       - uses: actions/cache/restore@v4
         id: fp-engines-cache

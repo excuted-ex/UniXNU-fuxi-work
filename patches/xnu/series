@@ -21,8 +21,6 @@ fuxi-appsync-user-trust.patch
 fuxi-appsync-runtime.patch
 fuxi-apple-auth-store-mount.patch
 fuxi-apple-auth-store-inject.patch
-fuxi-csops-entitlements-teamid.patch
-fuxi-vm-apple-protect-decrypt-err.patch
 fuxi-vmm-present-proc-filter.patch
 fuxi-virtual-timebase-24m.patch
 fuxi-window-memory-excluded-ranges.patch

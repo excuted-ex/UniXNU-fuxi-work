@@ -258,26 +258,6 @@ appsync = true
 apple_auth_compat = true
 cellular = true
 
-# Keep A740 1x compositor render passes in on-chip GMEM instead of demoting
-# almost every backboardd pass to system memory (96% SYSMEM measured on build 7,
-# causing high LPDDR5X traffic, GPU frame spikes and ~47 C battery under UI/video).
-[payload.runtime.launchd_job_environment."com.apple.backboardd"]
-NATIVE_METAL_PREFER_GMEM_1X = "1"
-NM_DISABLE_PRE_VSC_FB_GUARD = "1"
-CA_DISABLE_DETACHED = "1"
-
-[payload.runtime.launchd_job_environment."com.apple.SpringBoard"]
-NATIVE_METAL_PREFER_GMEM_1X = "1"
-NM_DISABLE_PRE_VSC_FB_GUARD = "1"
-
-[payload.runtime.launchd_job_environment."com.apple.PosterBoard"]
-NATIVE_METAL_PREFER_GMEM_1X = "1"
-NM_DISABLE_PRE_VSC_FB_GUARD = "1"
-
-[payload.runtime.launchd_job_environment."com.apple.iconservices.iconservicesagent"]
-NATIVE_METAL_PREFER_GMEM_1X = "1"
-NM_DISABLE_PRE_VSC_FB_GUARD = "1"
-
 # Boot-time CoreImage portrait/depth prewarming compiles thousands of kernels on
 # the CPU in cameracaptured (the sustained one-core hog measured after bring-up).
 # Skip that prewarm; on-demand camera graphs still build normally.

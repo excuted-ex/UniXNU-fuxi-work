@@ -179,6 +179,8 @@ static int cmdHelp(int argc, char **argv) {
         "  ps                          List processes (PID, PPID, THR, RSS, CPU, NAME)\n"
         "  sysctl [-w] <key[=val]...> Read or write int sysctl value(s) via sysctlbyname\n"
         "  openapp [--no-unlock] <bid> Launch iOS app (wakes/unlocks via FBS by default)\n"
+        "  tap <x> <y> [hold_ms]       Inject touch tap (pixels or 0..1 normalized coords)\n"
+        "  swipe <x1> <y1> <x2> <y2> [ms] Inject touch drag/swipe gesture\n"
         "  screenshot [path|-]         Capture LCD via CARenderServerRenderDisplay (PPM P6)\n"
         "  reboot-fastboot             Mark SDAM48=0x02 and reset into fastboot\n"
         "  sleep <seconds>             Sleep for N seconds\n"
@@ -1617,6 +1619,214 @@ static int cmdOpenApp(int argc, char **argv) {
     }
 }
 
+static void queryMainDisplaySize(int *outW, int *outH) {
+    int width = 1080;
+    int height = 2400;
+    Class cadCls = objc_getClass("CADisplay");
+    SEL mainSel = sel_registerName("mainDisplay");
+    SEL modeSel = sel_registerName("currentMode");
+    SEL wSel = sel_registerName("width");
+    SEL hSel = sel_registerName("height");
+    if (cadCls && [cadCls respondsToSelector:mainSel]) {
+        id disp = ((id (*)(id, SEL))objc_msgSend)((id)cadCls, mainSel);
+        if (disp && [disp respondsToSelector:modeSel]) {
+            id mode = ((id (*)(id, SEL))objc_msgSend)(disp, modeSel);
+            if (mode && [mode respondsToSelector:wSel] && [mode respondsToSelector:hSel]) {
+                unsigned long mw = ((unsigned long (*)(id, SEL))objc_msgSend)(mode, wSel);
+                unsigned long mh = ((unsigned long (*)(id, SEL))objc_msgSend)(mode, hSel);
+                if (mw >= 64 && mw <= 8192 && mh >= 64 && mh <= 8192) {
+                    width = (int)mw;
+                    height = (int)mh;
+                }
+            }
+        }
+    }
+    if (outW) *outW = width;
+    if (outH) *outH = height;
+}
+
+typedef struct {
+    CFTypeRef (*ClientCreate)(CFAllocatorRef);
+    void (*ClientDispatch)(CFTypeRef, CFTypeRef);
+    CFTypeRef (*CreateDigitizer)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, uint32_t,
+                                 uint32_t, uint32_t, double, double, double, double, double,
+                                 bool, bool, uint32_t);
+    CFTypeRef (*CreateFinger)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, uint32_t,
+                              double, double, double, double, double, bool, bool, uint32_t);
+    void (*AppendEvent)(CFTypeRef, CFTypeRef, uint32_t);
+    void (*SetIntVal)(CFTypeRef, uint32_t, CFIndex);
+    void (*SetFloatVal)(CFTypeRef, uint32_t, double);
+    void (*SetSenderID)(CFTypeRef, uint64_t);
+} fx_hid_api;
+
+static bool loadHidApi(fx_hid_api *api) {
+    memset(api, 0, sizeof(*api));
+    void *h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY | RTLD_LOCAL);
+    if (!h) h = RTLD_DEFAULT;
+    api->ClientCreate    = (CFTypeRef (*)(CFAllocatorRef))dlsym(h, "IOHIDEventSystemClientCreate");
+    api->ClientDispatch  = (void (*)(CFTypeRef, CFTypeRef))dlsym(h, "IOHIDEventSystemClientDispatchEvent");
+    api->CreateDigitizer = (CFTypeRef (*)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, uint32_t,
+                                          uint32_t, uint32_t, double, double, double, double, double,
+                                          bool, bool, uint32_t))dlsym(h, "IOHIDEventCreateDigitizerEvent");
+    api->CreateFinger    = (CFTypeRef (*)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, uint32_t,
+                                          double, double, double, double, double, bool, bool, uint32_t))
+                               dlsym(h, "IOHIDEventCreateDigitizerFingerEvent");
+    api->AppendEvent     = (void (*)(CFTypeRef, CFTypeRef, uint32_t))dlsym(h, "IOHIDEventAppendEvent");
+    api->SetIntVal       = (void (*)(CFTypeRef, uint32_t, CFIndex))dlsym(h, "IOHIDEventSetIntegerValue");
+    api->SetFloatVal     = (void (*)(CFTypeRef, uint32_t, double))dlsym(h, "IOHIDEventSetFloatValue");
+    api->SetSenderID     = (void (*)(CFTypeRef, uint64_t))dlsym(h, "IOHIDEventSetSenderID");
+    return api->ClientCreate && api->ClientDispatch && api->CreateDigitizer &&
+           api->CreateFinger && api->AppendEvent && api->SetIntVal;
+}
+
+static void dispatchTouchEvent(const fx_hid_api *hid, CFTypeRef client,
+                               double nx, double ny, uint32_t mask, bool touching) {
+    if (nx < 0.0) nx = 0.0;
+    if (nx > 1.0) nx = 1.0;
+    if (ny < 0.0) ny = 0.0;
+    if (ny > 1.0) ny = 1.0;
+    uint64_t ts = mach_absolute_time();
+    CFTypeRef hand = hid->CreateDigitizer(
+        kCFAllocatorDefault, ts, 3u /* Hand */, 0u, 0u, mask, 0u,
+        nx, ny, 0.0, touching ? 1.0 : 0.0, 0.0, touching, touching, 0u);
+    if (!hand) return;
+    CFTypeRef finger = hid->CreateFinger(
+        kCFAllocatorDefault, ts, 1u, 2u, mask,
+        nx, ny, 0.0, touching ? 1.0 : 0.0, 0.0, touching, touching, 0u);
+    if (finger) {
+        if (hid->SetFloatVal) {
+            hid->SetFloatVal(finger, (11u << 16) | 20u /* MajorRadius */, 5.0);
+            hid->SetFloatVal(finger, (11u << 16) | 21u /* MinorRadius */, 5.0);
+        }
+        hid->SetIntVal(finger, (11u << 16) | 25u /* IsDisplayIntegrated */, 1);
+        hid->AppendEvent(hand, finger, 0u);
+        CFRelease(finger);
+    }
+    hid->SetIntVal(hand, 4u /* kIOHIDEventFieldIsBuiltIn */, 1);
+    hid->SetIntVal(hand, (11u << 16) | 25u /* IsDisplayIntegrated */, 1);
+    if (hid->SetSenderID) {
+        hid->SetSenderID(hand, 0x8000000817319372ULL);
+    }
+    hid->ClientDispatch(client, hand);
+    CFRelease(hand);
+}
+
+static void sleepMs(int ms) {
+    if (ms <= 0) return;
+    struct timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+    while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {}
+}
+
+static void normalizeTouchCoord(double x, double y, int w, int h, double *nx, double *ny) {
+    if (x >= 0.0 && x <= 1.0 && y >= 0.0 && y <= 1.0) {
+        *nx = x;
+        *ny = y;
+    } else {
+        *nx = (w > 0) ? (x / (double)w) : 0.5;
+        *ny = (h > 0) ? (y / (double)h) : 0.5;
+    }
+}
+
+static int cmdTap(int argc, char **argv) {
+    if (argc < 3) {
+        fprintf(stderr, "usage: tap <x> <y> [hold_ms]\n");
+        return 1;
+    }
+    char *ex = NULL, *ey = NULL;
+    double x = strtod(argv[1], &ex);
+    double y = strtod(argv[2], &ey);
+    if (!ex || *ex != '\0' || !ey || *ey != '\0' || !isfinite(x) || !isfinite(y)) {
+        fprintf(stderr, "tap: invalid coordinates '%s' '%s'\n", argv[1], argv[2]);
+        return 1;
+    }
+    int holdMs = (argc >= 4) ? parseIntArg(argv[3], 50) : 50;
+    if (holdMs < 10) holdMs = 10;
+    if (holdMs > 5000) holdMs = 5000;
+
+    @autoreleasepool {
+        fx_hid_api hid;
+        if (!loadHidApi(&hid)) {
+            fprintf(stderr, "tap: IOHIDEvent digitizer symbols unavailable\n");
+            return 1;
+        }
+        CFTypeRef client = hid.ClientCreate(kCFAllocatorDefault);
+        if (!client) {
+            fprintf(stderr, "tap: IOHIDEventSystemClientCreate failed\n");
+            return 1;
+        }
+        int w = 1080, h = 2400;
+        queryMainDisplaySize(&w, &h);
+        double nx = 0.5, ny = 0.5;
+        normalizeTouchCoord(x, y, w, h, &nx, &ny);
+
+        dispatchTouchEvent(&hid, client, nx, ny, 0x07u /* Range|Touch|Position */, true);
+        sleepMs(holdMs);
+        dispatchTouchEvent(&hid, client, nx, ny, 0x03u /* Range|Touch */, false);
+        CFRelease(client);
+        printf("tap: (%.1f, %.1f) -> norm(%.4f, %.4f) on %dx%d hold=%dms\n", x, y, nx, ny, w, h, holdMs);
+        return 0;
+    }
+}
+
+static int cmdSwipe(int argc, char **argv) {
+    if (argc < 5) {
+        fprintf(stderr, "usage: swipe <x1> <y1> <x2> <y2> [duration_ms]\n");
+        return 1;
+    }
+    char *e1 = NULL, *e2 = NULL, *e3 = NULL, *e4 = NULL;
+    double x1 = strtod(argv[1], &e1);
+    double y1 = strtod(argv[2], &e2);
+    double x2 = strtod(argv[3], &e3);
+    double y2 = strtod(argv[4], &e4);
+    if (!e1 || *e1 || !e2 || *e2 || !e3 || *e3 || !e4 || *e4 ||
+        !isfinite(x1) || !isfinite(y1) || !isfinite(x2) || !isfinite(y2)) {
+        fprintf(stderr, "swipe: invalid coordinates\n");
+        return 1;
+    }
+    int durMs = (argc >= 6) ? parseIntArg(argv[5], 300) : 300;
+    if (durMs < 20) durMs = 20;
+    if (durMs > 5000) durMs = 5000;
+
+    @autoreleasepool {
+        fx_hid_api hid;
+        if (!loadHidApi(&hid)) {
+            fprintf(stderr, "swipe: IOHIDEvent digitizer symbols unavailable\n");
+            return 1;
+        }
+        CFTypeRef client = hid.ClientCreate(kCFAllocatorDefault);
+        if (!client) {
+            fprintf(stderr, "swipe: IOHIDEventSystemClientCreate failed\n");
+            return 1;
+        }
+        int w = 1080, h = 2400;
+        queryMainDisplaySize(&w, &h);
+        double nx1 = 0.5, ny1 = 0.5, nx2 = 0.5, ny2 = 0.5;
+        normalizeTouchCoord(x1, y1, w, h, &nx1, &ny1);
+        normalizeTouchCoord(x2, y2, w, h, &nx2, &ny2);
+
+        int steps = durMs / 16;
+        if (steps < 2) steps = 2;
+        if (steps > 120) steps = 120;
+        int stepMs = durMs / steps;
+        if (stepMs < 5) stepMs = 5;
+
+        dispatchTouchEvent(&hid, client, nx1, ny1, 0x07u /* Range|Touch|Position */, true);
+        for (int i = 1; i <= steps; ++i) {
+            sleepMs(stepMs);
+            double t = (double)i / (double)steps;
+            dispatchTouchEvent(&hid, client, nx1 + (nx2 - nx1) * t, ny1 + (ny2 - ny1) * t,
+                               0x04u /* Position */, true);
+        }
+        sleepMs(16);
+        dispatchTouchEvent(&hid, client, nx2, ny2, 0x03u /* Range|Touch */, false);
+        CFRelease(client);
+        printf("swipe: (%.1f,%.1f)->(%.1f,%.1f) steps=%d dur=%dms\n", x1, y1, x2, y2, steps, durMs);
+        return 0;
+    }
+}
+
 static NSString *resolveIOSurfKey(void *iosLib, const char *symName, NSString *fallback) {
     CFStringRef *p = (CFStringRef *)dlsym(iosLib, symName);
     return (p && *p) ? (__bridge NSString *)(*p) : fallback;
@@ -1777,6 +1987,30 @@ static int cmdExit(int argc, char **argv) {
     return gExitCode;
 }
 
+/* TMP_CAMDBG: temporary live camera debug builtin (removed after bring-up) */
+static int cmdCamdbg(int argc, char **argv) {
+    char in[160];
+    size_t pos = 0;
+    in[0] = '\0';
+    for (int i = 1; i < argc; ++i) {
+        size_t l = strlen(argv[i]);
+        if (pos + l + 2 >= sizeof(in)) break;
+        if (pos > 0) in[pos++] = ' ';
+        memcpy(in + pos, argv[i], l);
+        pos += l;
+        in[pos] = '\0';
+    }
+    char out[2048];
+    memset(out, 0, sizeof(out));
+    size_t outLen = sizeof(out) - 1;
+    if (sysctlbyname("hw.fuxi_cam_dbg", out, &outLen, pos ? in : NULL, pos ? (pos + 1) : 0) != 0) {
+        fprintf(stderr, "camdbg: sysctl hw.fuxi_cam_dbg failed: %s\n", strerror(errno));
+        return 1;
+    }
+    fputs(out, stdout);
+    return 0;
+}
+
 // ---------------------------------------------------------------------------
 // Command dispatch, tokenizer, redirection, pipes, and chaining
 // ---------------------------------------------------------------------------
@@ -1790,8 +2024,11 @@ static const builtin_entry kBuiltins[] = {
     {"ps",        cmdPs},
     {"sysctl",    cmdSysctl},
     {"openapp",   cmdOpenApp},
+    {"tap",       cmdTap},
+    {"swipe",     cmdSwipe},
     {"screenshot", cmdScreenshot},
     {"reboot-fastboot", cmdRebootFastboot},
+    {"camdbg",    cmdCamdbg},
     {"sleep",     cmdSleep},
     {"ioreg",     cmdIoreg},
     {"kill",      cmdKill},
