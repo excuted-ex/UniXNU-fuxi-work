@@ -176,7 +176,7 @@ def check_configs():
     for required_builtin in ('acm_fastsim=1', 'exec-env=iconservicesagent:CI_ENABLE_MPS=0', 'ci-mps=0', 'no-lc=1',
                              'gpu-owned-coherent=1', 'log=1', 'vsync-fixed=1', 'wifi-aspm=1',
                              'native-ufs-ah8=15', 'armcpu-psci-idle=2', 'armcpu-edge=1',
-                             'gpu-dcvs-boost-ms=100', 'gpu-dcvs-hid-boost=1', 'lite=0'):
+                             'gpu-dcvs-boost-ms=1000', 'gpu-dcvs-hid-boost=1', 'lite=0'):
         if required_builtin not in joined_policy:
             raise CheckFailure(f'BootWatchdogPolicy.c missing built-in switch: {required_builtin}')
     if 'com.apple.centaurid' not in joined_policy:

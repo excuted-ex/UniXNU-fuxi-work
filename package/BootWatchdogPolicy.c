@@ -41,7 +41,14 @@ static const char policy_tail[] __attribute__((section("__DATA_CONST,__const")))
 // labels remain overridable via enable-jobs=.
 static const char always_disabled_jobs[] __attribute__((section("__DATA_CONST,__const"))) =
     "com.apple.fairplayd.H2,com.apple.fairplayd.A2,com.apple.lskdd,com.apple.nearbyd,"
-    "com.apple.filesystems.fskitd,com.apple.aonsensed,com.apple.centaurid";
+    "com.apple.filesystems.fskitd,com.apple.aonsensed,com.apple.centaurid,"
+    // Temporary performance/reset workarounds (P-010..P-012), overridable via enable-jobs=:
+    // cameracaptured & PosterBoard (poster extension CAMetalLayerInvalid crash loop / reset),
+    // and background analysis/indexing daemons that burn CPU+heat on every boot.
+    "com.apple.cameracaptured,com.apple.PosterBoard,com.apple.mediaanalysisd,"
+    "com.apple.photoanalysisd,com.apple.momentsd,com.apple.duetexpertd,com.apple.coreduetd,"
+    "com.apple.siriinferenced,com.apple.siriknowledged,com.apple.siriactionsd,"
+    "com.apple.biomesyncd,com.apple.coresymbolicationd,com.apple.callintelligenced";
 
 static const char lite_jobs[] __attribute__((section("__DATA_CONST,__const"))) =
     "com.apple.photoanalysisd,com.apple.mediaanalysisd,com.apple.mediastream.mstreamd,"
@@ -68,14 +75,14 @@ char PE_builtin_boot_args[] =
     "sched_preemption_disable_debug_mode=0 interrupt-masked-debug-mode=0 validation_disables=0x11040 "
     "timebase-user=1 cs-lazy=1 boot-payload-release=1 "
     "thermal=1 thermal-ms=100 cpufreq-boost=1 gpu-pool=0 "
-    "gpu-dcvs-boost-ms=100 gpu-dcvs-hid-boost=1 "
+    "gpu-dcvs-boost-ms=1000 gpu-dcvs-hid-boost=1 "
     "vsync-fixed=1 kernel_stack_pages=2 acm_fastsim=1 "
     "wifi-aspm=1 native-ufs-ah8=15 armcpu-psci-idle=2 armcpu-edge=1 "
     "exec-env=iconservicesagent:CI_ENABLE_MPS=0 ci-mps=0 "
     "gpu-owned-coherent=1 disable-watchdogd=1 offline-legacy-cpu-present=1 sheng-video=1 "
     "lite=0 no-lc=1 jetsam-min-mb=256 "
     "ios-auth-compat=1 ios-store-compat=1 unixnu-fp-pager=1 thid_should_crash=0 "
-    "disable-jobs=com.apple.ReportMemoryException,com.apple.cameracaptured"
+    "disable-jobs=com.apple.ReportMemoryException"
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     " gop-timed-present=1 platform-sleep=1 thermal-level=1 board-clock=7"
 #endif
