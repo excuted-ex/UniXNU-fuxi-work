@@ -255,6 +255,16 @@ above in the same change.
   add `logstream -p` process-only fast path in fuxi-sh.m (skip text
   formatting for unmatched processes, use a slim process-only filter list)
   to cut logging overhead, and test app-launch frame pacing again.
+  latch24 result: with P-003/P-004/P-005 active but continuous logstream
+  stopped, app switching/App Store scroll still dropped frames: AppStore
+  84%, backboardd 70% CPU / RSS peaks 772 MB, SpringBoard 32%, compressor
+  945 MB, GPU 11–15 ms @680 MHz, latch avg 5.2 ms/max 8.6 ms; logging
+  overhead under active use measured ~0.6 core (diagnosticd 35–40% +
+  fuxi-sh 13% + logd 10%) and removing it only slightly improved feel, so
+  the compositor/GPU/memory bottleneck is real. latch25 tests adaptive
+  refresh cadence (`vsync-fixed=0`) so CoreAnimation can step the frame
+  interval down (like ProMotion) instead of missing the locked 120 Hz
+  deadline on heavy frames.
 
 ## Permanent port infrastructure (not planned for removal)
 
