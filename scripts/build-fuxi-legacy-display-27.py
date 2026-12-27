@@ -434,7 +434,10 @@ extern "C" void sm8550_apps_smmu_unlock(void) {{IOLockUnlock(fuxi_apps_smmu_lock
 extern "C" void sheng_display_standby_notify(bool off) {{
     if (&qcom_dsi_backlight_display_power) qcom_dsi_backlight_display_power(!off);
 }}
-extern "C" void sheng_display_standby_wait_awake(void) {{}}
+/* fuxi iOS has no physical display standby rail path: report MMIO ready and
+ * treat the blocking wake wait as immediately complete (GopFramebuffer #32). */
+extern "C" bool sheng_display_standby_mmio_ready(void) {{ return true; }}
+extern "C" bool sheng_display_standby_wait_awake(void) {{ return true; }}
 extern "C" int boot_progress_prepare_scanout(void) {{return 1;}}
 extern "C" void boot_progress_cancel_scanout(void) {{}}
 extern "C" void boot_progress_stage(const char *) {{}}

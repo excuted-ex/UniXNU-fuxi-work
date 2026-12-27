@@ -193,6 +193,12 @@ above in the same change.
   with our dual-boot/data-seed and frozen voice patches only. The next test
   is a RAM-only boot with no calls, UI/PosterBoard load, to see whether the
   spontaneous reset persists with upstream fixes enabled.
+  latch21 link required the GopFramebuffer #32 standby contract in fuxi glue
+  (`scripts/build-fuxi-legacy-display-27.py`): provide
+  `sheng_display_standby_mmio_ready()` and a `bool`-returning
+  `sheng_display_standby_wait_awake()`, both returning `true` because the
+  fuxi iOS display path has no physical standby rail shutdown; this matches
+  the previous weak-symbol-absent behavior.
 
 ## Permanent port infrastructure (not planned for removal)
 
