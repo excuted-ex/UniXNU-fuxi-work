@@ -137,6 +137,9 @@ jobs:
           print('ShengUfs root partition lookup -> unixnu')
           PY
 
+      - name: patch FuxiFtsTouch report rate switch
+        run: git -C device/drivers/FuxiFtsTouch apply --verbose "$PWD/device/patches/drivers/fuxi-fts-touch-report-rate.patch"
+
       - name: select Xcode
         run: |
           XCODE_DEV=""

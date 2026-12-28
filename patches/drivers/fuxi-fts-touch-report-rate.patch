@@ -1,0 +1,162 @@
+diff --git a/FtsProtocol.c b/FtsProtocol.c
+index 72c843f..19069a6 100644
+--- a/FtsProtocol.c
++++ b/FtsProtocol.c
+@@ -134,6 +134,14 @@ int fts_set_scan(struct fts_chip *c, uint8_t mode, uint8_t settings) {
+     return xfer(c, 3);
+ }
+ 
++int fts_set_report_rate(struct fts_chip *c, uint8_t rate) {
++    if (!c || !c->tx) return FTS_ERR_PARAM;
++    c->tx[0] = FTS_OP_CUSTOM;
++    c->tx[1] = FTS_CUSTOM_REPORT_RATE;
++    c->tx[2] = rate;
++    return xfer(c, 3);
++}
++
+ int fts_start_sensing(struct fts_chip *c) {
+     int r = fts_set_scan(c, FTS_SCAN_ACTIVE, FTS_SCAN_SENSE_OFF);
+     if (r) return r;
+diff --git a/FtsProtocol.h b/FtsProtocol.h
+index 94d0e75..ba535e2 100644
+--- a/FtsProtocol.h
++++ b/FtsProtocol.h
+@@ -15,6 +15,8 @@ extern "C" {
+ #define FTS_OP_HW_REG_W 0xFA        // ftsHardware.h FTS_CMD_HW_REG_W
+ #define FTS_OP_HW_REG_R 0xFB        // FTS_CMD_HW_REG_R for SPI (0xFA is the I2C form)
+ #define FTS_OP_FIFO_READ 0x87       // FIFO_CMD_READALL and FIFO_CMD_READONE for SPI (0x86 for I2C)
++#define FTS_OP_CUSTOM 0xC0          // ftsSoftware.h FTS_CMD_CUSTOM
++#define FTS_CUSTOM_REPORT_RATE 0x20 // fts_set_report_rate: C0 20 <rate>
+ #define FTS_OP_SCAN_MODE 0xA0       // ftsSoftware.h FTS_CMD_SCAN_MODE: A0 <mode> <settings>
+ #define FTS_HW_ADDR_BYTES 4         // ADDR_SIZE_HW_REG = BITS_32, sent big-endian
+ #define FTS_DUMMY_BYTES 1           // DUMMY_HW_REG / DUMMY_FIFO: the first byte clocked in after the command is discarded
+@@ -123,6 +125,8 @@ int fts_wait_event(struct fts_chip *c, uint8_t id, unsigned timeout_ms);
+ // without firmware is told from a missing one (FTS_ERR_TIMEOUT with id 36 40, FTS_ERR_CHIP without).
+ int fts_reset(struct fts_chip *c);
+ int fts_set_scan(struct fts_chip *c, uint8_t mode, uint8_t settings);
++// fts_set_report_rate: the controller loses the value on every reset, so the caller sends it again after sensing starts.
++int fts_set_report_rate(struct fts_chip *c, uint8_t rate);
+ // fts_init_sensing with FTS_FOD_AREA_REPORT: sense off, wait 50 ms, sense on.
+ int fts_start_sensing(struct fts_chip *c);
+ 
+diff --git a/FuxiTouchProbe.cpp b/FuxiTouchProbe.cpp
+index 6860726..1e4afc4 100644
+--- a/FuxiTouchProbe.cpp
++++ b/FuxiTouchProbe.cpp
+@@ -46,6 +46,13 @@ volatile uint32_t native_touch_count;
+ volatile int native_touch_xs[kPublishSlots], native_touch_ys[kPublishSlots], native_touch_ids[kPublishSlots];
+ // [0] 0 not armed, 1 armed, 2 attach failed, [1] interrupts, [2] spurious, [3] attach status
+ volatile uint32_t native_touch_irq_stats[4];
++// Report rate byte wanted from the controller (C0 20 <rate>); negative: leave the controller's own. Boot-arg fuxi-touch-rate, then
++// kern.fuxi_touch_rate at run time. native_touch_rate_state: [0] last byte sent (-1 none), [1] its transfer status, [2] times sent.
++volatile int native_touch_rate_req = -1;
++volatile int native_touch_rate_state[3] = {-1, 0, 0};
++// Time between two controller reports that moved a finger already down: under 3, 5, 7, 9, 11, 14, 20, 50 ms, longer; [9] keepalive
++// repeats sent within 50 ms of such a report.
++volatile uint32_t native_touch_intervals[10];
+ extern volatile uint32_t native_touch_hid_multi[3];
+ extern volatile uint32_t native_touch_edge_install[3];
+ extern volatile uint32_t native_touch_edge_stats[4];
+@@ -140,6 +147,8 @@ struct Session {
+     uint32_t reads, drained, idleWakes, rearms, loggedEvents, keepalives;
+     uint64_t lastPublishAbs, keepaliveIntervalAbs;
+     uint8_t ditherPhase;
++    int rateSent;
++    uint64_t lastMoveAbs;
+ };
+ 
+ int busXfer(void *ctx, const uint8_t *tx, uint8_t *rx, size_t len) {
+@@ -248,6 +257,11 @@ void maybeKeepalive(Session &s) {
+     if (!n) return;
+     s.ditherPhase ^= 1u;
+     ++s.keepalives;
++    if (s.lastMoveAbs) {
++        uint64_t ns = 0;
++        absolutetime_to_nanoseconds(mach_absolute_time() - s.lastMoveAbs, &ns);
++        if (ns < 50000000ull) native_touch_intervals[9] = native_touch_intervals[9] + 1;
++    }
+     publish(s, n, pts, s.ditherPhase != 0);
+ }
+ 
+@@ -488,6 +502,31 @@ static void report(const Session &s) {
+            native_touch_rows[0], native_touch_rows[1], native_touch_rows[2], native_touch_rows[3]);
+ }
+ 
++static void countMove(Session &s, uint32_t before, uint32_t now) {
++    if (!now) { s.lastMoveAbs = 0; return; }
++    const uint64_t at = mach_absolute_time();
++    if (before && s.lastMoveAbs) {
++        uint64_t ns = 0;
++        absolutetime_to_nanoseconds(at - s.lastMoveAbs, &ns);
++        const uint64_t us = ns / 1000;
++        const unsigned bin = us < 3000 ? 0 : us < 5000 ? 1 : us < 7000 ? 2 : us < 9000 ? 3 : us < 11000 ? 4 :
++                             us < 14000 ? 5 : us < 20000 ? 6 : us < 50000 ? 7 : 8;
++        native_touch_intervals[bin] = native_touch_intervals[bin] + 1;
++    }
++    s.lastMoveAbs = at;
++}
++
++// Touch thread only: the SPI engine has no other user.
++static void applyRate(Session &s) {
++    const int want = native_touch_rate_req;
++    if (want < 0 || want > 255 || want == s.rateSent) return;
++    s.rateSent = want;
++    native_touch_rate_state[1] = fts_set_report_rate(&s.chip, static_cast<uint8_t>(want));
++    native_touch_rate_state[0] = want;
++    native_touch_rate_state[2] = native_touch_rate_state[2] + 1;
++    printf("[fuxi-touch] report rate %d rc=%d\n", want, native_touch_rate_state[1]);
++}
++
+ static bool drain(Session &s) {
+     for (unsigned round = 0; round < 8; ++round) {
+         unsigned count = 0;
+@@ -505,6 +544,7 @@ static bool drain(Session &s) {
+             native_touch_contacts = n;
+             if (n) { native_touch_last_x = pts[0].x; native_touch_last_y = pts[0].y; }
+             native_touch_frames = native_touch_frames + 1;
++            countMove(s, prevContacts, n);
+             s.ditherPhase = 0;
+             // Tap-to-Wake operates in native fuxi FTM5 coordinates [0, 10800) x [0, 24000).
+             int ttwX = 0, ttwY = 0;
+@@ -544,6 +584,7 @@ static bool drain(Session &s) {
+             s.core.reset_needed = 0;
+             s.resetRc = fts_reset(&s.chip);
+             s.senseRc = fts_start_sensing(&s.chip);
++            s.rateSent = -1;
+         }
+         if (!lineLow(s)) return true;
+     }
+@@ -556,7 +597,10 @@ static void touchThread(void *, wait_result_t) {
+     if (!s) { fail(0, -12); return; }
+     bzero(static_cast<void *>(s), sizeof *s);
+     s->idRc = s->resetRc = s->senseRc = 99;
++    s->rateSent = -1;
+     unsigned stage = native_touch_stage_req, hz = FTB_SPI_HZ, power = 1, tcs = 2, mapFlags = 0, ttwEnabled = 1;
++    int rate = -1;
++    if (PE_parse_boot_argn("fuxi-touch-rate", &rate, sizeof rate)) native_touch_rate_req = rate;
+     PE_parse_boot_argn("tap-to-wake", &ttwEnabled, sizeof ttwEnabled);
+     const TtwLockState ttwState = ttwLock();
+     fuxi_ttw_init(&gTtw, ttwEnabled != 0 ? 1u : 0u);
+@@ -610,6 +654,7 @@ static void touchThread(void *, wait_result_t) {
+         unsigned tick = 0;
+         for (;;) {
+             native_touch_loop_step = 1;
++            applyRate(*s);
+             if (irqArmed) {
+                 const uint32_t waitMs = native_touch_contacts ? 16u : 500u;
+                 assert_wait_timeout((event_t)&gTouchIrqEvents, THREAD_UNINT, waitMs, kMillisecondScale);
+diff --git a/tests/fts-protocol.c b/tests/fts-protocol.c
+index 6cd7ccf..fdaedc9 100644
+--- a/tests/fts-protocol.c
++++ b/tests/fts-protocol.c
+@@ -142,6 +142,10 @@ int main(void) {
+     CHECK(m.log_n == 2 && m.log_len[0] == 3 && m.log_len[1] == 3);
+     CHECK(m.log[0][0] == 0xA0 && m.log[0][1] == 0x00 && m.log[0][2] == 0x00);
+     CHECK(m.log[1][0] == 0xA0 && m.log[1][1] == 0x00 && m.log[1][2] == 0x01);
++    // Report rate: C0 20 <rate>.
++    m.log_n = 0;
++    CHECK(fts_set_report_rate(&c, 1) == FTS_OK);
++    CHECK(m.log_n == 1 && m.log_len[0] == 3 && m.log[0][0] == 0xC0 && m.log[0][1] == 0x20 && m.log[0][2] == 0x01);
+     CHECK(m.delays_ms == FTS_SENSE_OFF_WAIT_MS);
+ 
+     // FIFO: the head event announces two more, read in one second transfer of 1 + 1 + 16 bytes.

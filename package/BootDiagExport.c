@@ -20,6 +20,8 @@ extern int fuxi_board_clock_monotonic_usecs(uint64_t sample[2]) __attribute__((w
 extern int boot_reset_bootloader(char *text, unsigned cap) __attribute__((weak_import));
 extern int boot_reset_mark_bootloader(char *text, unsigned cap) __attribute__((weak_import));
 extern char fuxi_ufs_prev_summary[3072] __attribute__((weak_import));
+extern volatile int native_touch_rate_req __attribute__((weak_import));
+extern volatile int native_touch_rate_state[3] __attribute__((weak_import));
 /* TMP_CAMDBG */
 extern int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap) __attribute__((weak_import));
 
@@ -75,6 +77,25 @@ static const char d_console_log[] BDE_DC =
 SYSCTL_PROC(_hw, OID_AUTO, unixnu_console_log,
             CTLTYPE_STRING | CTLFLAG_WR | CTLFLAG_LOCKED, NULL, 0,
             unixnu_console_log, "A", d_console_log);
+
+// Touch controller report rate byte (patches/drivers/fuxi-fts-touch-report-rate.patch): reads the byte last sent, -1 for none; a write
+// from root is sent by the touch thread within half a second. 0 returns the controller to its normal rate.
+static int fuxi_sysctl_touch_rate SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    if (!&native_touch_rate_req || !&native_touch_rate_state) return ENOENT;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    int value = native_touch_rate_state[0];
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    if (value < 0 || value > 255) return EINVAL;
+    native_touch_rate_req = value;
+    return 0;
+}
+static const char d_touch_rate[] BDE_DC = "Touch controller report rate byte (-1: never sent)";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_touch_rate,
+            CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            fuxi_sysctl_touch_rate, "I", d_touch_rate);
 
 static int unixnu_prev_panic SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)

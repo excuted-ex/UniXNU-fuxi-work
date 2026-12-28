@@ -125,6 +125,8 @@ extern "C" void fuxi_stall_diag_tick(unsigned sec);
 extern "C" {extern volatile uint32_t native_wifi_stats[29]; extern volatile uint32_t native_wifi_ep[16]; extern volatile uint32_t native_wifi_mhi[16];}
 extern "C" volatile uint32_t native_touch_contacts, native_touch_hid_reports, native_touch_irq_stats[4];
 extern "C" volatile int native_touch_last_x, native_touch_last_y;
+extern "C" volatile int native_touch_rate_state[3] __attribute__((weak_import));
+extern "C" volatile uint32_t native_touch_intervals[10] __attribute__((weak_import));
 extern "C" volatile int32_t native_haptics_stats[10];
 extern "C" volatile int32_t native_modem_probe_stats[8] __attribute__((weak_import));
 extern "C" volatile int32_t native_sdx70_boot_stats[16] __attribute__((weak_import));
@@ -795,17 +797,24 @@ static void fuxiLatchDiagLog(unsigned sec)
     const uint32_t first = n > 1024u ? n - 1024u : 0u;
     uint32_t hist[10] = {};
     uint64_t cnt = 0, sum = 0, mx = 0, mn = 0, miss = 0, gaps = 0;
+    // Late frames split by position after the last idle gap: a motion's first 12 frames, or later; and how often two late frames touch.
+    uint32_t sinceGap = 0, startFrames = 0, startMiss = 0, midMiss = 0, pairMiss = 0;
+    bool prevLate = false;
     for (uint32_t i = first + 1; i < n; ++i) {
         uint64_t a = rec[i - 1].latch_confirm_us, b = rec[i].latch_confirm_us;
         if (!a || b <= a) continue;
         uint64_t dt = b - a;
-        if (dt > 50000ull) { ++gaps; continue; }
+        if (dt > 50000ull) { ++gaps; sinceGap = 0; prevLate = false; continue; }
         sum += dt; if (dt > mx) mx = dt; if (!mn || dt < mn) mn = dt; ++cnt;
         unsigned bin = dt < 3000 ? 0 : dt < 5000 ? 1 : dt < 6500 ? 2 : dt < 7600 ? 3 :
                        dt < 9200 ? 4 : dt < 11000 ? 5 : dt < 14000 ? 6 : dt < 18500 ? 7 :
                        dt < 30000 ? 8 : 9;
         hist[bin]++;
-        if (dt >= 12500) ++miss;
+        const bool isLate = dt >= 12500, isStart = gaps && sinceGap < 12u;
+        if (isStart) ++startFrames;
+        if (isLate) { ++miss; ++(isStart ? startMiss : midMiss); if (prevLate) ++pairMiss; }
+        prevLate = isLate;
+        ++sinceGap;
     }
     uint64_t latSum = 0, latMax = 0, latCnt = 0;
     for (uint32_t i = 0; i < n; ++i) {
@@ -829,6 +838,8 @@ static void fuxiLatchDiagLog(unsigned sec)
            hist[0], hist[1], hist[2], hist[3], hist[4], hist[5], hist[6], hist[7], hist[8], hist[9],
            (unsigned)subAvg, (unsigned)latAvg, (unsigned)latMax,
            rec[n - 1].flags, rec[n - 1].vsync_hz, (unsigned long long)hdr->total_written, hdr->dropped);
+    printf("[fuxi-late t=%u] start=%u/%u mid=%u/%llu pair=%u\n", sec, startMiss, startFrames, midMiss,
+           (unsigned long long)(cnt - startFrames), pairMiss);
     if (&native_legacy_frame_lag != nullptr) {
         printf("[fuxi-sync t=%u] lag=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu",
                sec,
@@ -1038,6 +1049,12 @@ static void fuxiStallDiagThread(void *, wait_result_t) {
             }
             fuxiLatchDiagLog(sec);
             fuxiGpuJobsLog(sec);
+            if (&native_touch_intervals && &native_touch_rate_state) {
+                const volatile uint32_t *v = native_touch_intervals;
+                printf("[fuxi-touch-iv t=%u] rate=%d rc=%d sent=%d iv=%u/%u/%u/%u/%u/%u/%u/%u/%u ka=%u\n", sec,
+                       native_touch_rate_state[0], native_touch_rate_state[1], native_touch_rate_state[2],
+                       v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9]);
+            }
         }
         {
             char abuf[256];

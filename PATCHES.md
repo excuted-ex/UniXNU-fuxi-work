@@ -370,6 +370,14 @@ above in the same change.
   bytes as upstream. cameracaptured stays in always_disabled_jobs (P-010); the
   camera is tested with a separate `enable-jobs=com.apple.cameracaptured`
   image. Upstream's host suites pass here; not yet run on the device.
+  latch33: `patches/drivers/fuxi-fts-touch-report-rate.patch`, applied to
+  FuxiFtsTouch by package.yml. Xiaomi's fts_spi driver sets the controller's
+  report rate with C0 20 <rate>; ours never sent it. The command is off by
+  default and sent at run time with `kern.fuxi_touch_rate` (or the boot-arg
+  `fuxi-touch-rate`). New log lines: [fuxi-touch-iv] (time between real finger
+  reports, repeats sent while moving) and [fuxi-late] (late frames at the start
+  of a motion or later). Its effect on the device is not known yet. Remove the
+  patch when upstream FuxiFtsTouch carries the command.
 
 ## Permanent port infrastructure (not planned for removal)
 
