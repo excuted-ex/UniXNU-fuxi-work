@@ -7,6 +7,7 @@ Stages:
   <output>/bin/dropbear
   <output>/daemons/org.unixnu.fuxi.dropbear.plist
   <output>/daemons/org.unixnu.fuxi.bootlog.plist
+  <output>/daemons/org.unixnu.fuxi.shadercache.plist
   <output>/etc/dropbear/authorized_keys   (only when UNIXNU_SSH_PUBKEY env var is set)
 
 Supports --target ios27 (default, arm64e-apple-ios27.0 + iphoneos SDK + 16 KiB codesign)
@@ -504,6 +505,17 @@ def main() -> None:
         'ProcessType': 'Interactive',
     }
     (daemons_dir / 'org.unixnu.fuxi.bootlog.plist').write_bytes(plistlib.dumps(bootlog))
+    # Puts iconservicesagent's shader cache back at boot and saves what it added after the boot load has passed (ShaderCacheKeep.h).
+    keep = {
+        'Label': 'org.unixnu.fuxi.shadercache',
+        'ProgramArguments': ['/usr/libexec/fuxi-sh', '-c', 'shadercache restore; sleep 150; shadercache save'],
+        'RunAtLoad': True,
+        'UserName': 'root',
+        'ProcessType': 'Interactive',
+        'StandardOutPath': '/private/var/tmp/fuxi-shadercache.log',
+        'StandardErrorPath': '/private/var/tmp/fuxi-shadercache.log',
+    }
+    (daemons_dir / 'org.unixnu.fuxi.shadercache.plist').write_bytes(plistlib.dumps(keep))
 
     report = {
         'built': True,

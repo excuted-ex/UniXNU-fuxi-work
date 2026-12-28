@@ -511,8 +511,17 @@ above in the same change.
   latch, gaps under a moving finger). A root write to `kern.fuxi_touch_play`
   (decimal AABBCCDDD, see `package/BootDiagExport.c`) plays a drag at the
   controller's pace through the same path,
-  because `fuxi-sh swipe` injects in user space and skips this driver. Not run
-  on the device yet.
+  because `fuxi-sh swipe` injects in user space and skips this driver. Runs on
+  the device (29 Dec): 10.5-12.3 ms from a new position to its frame, 15-28 ms
+  from finger down to the first frame, without the panel's own delay. Remove
+  once the scroll lag seen with a real finger is explained.
+  latch49: `package/ShaderCacheKeep.h` with the launchd job
+  `org.unixnu.fuxi.shadercache`. `iconservicesagent` can only write below
+  `/var/tmp`, which iOS empties at boot, so it compiled about 340 GPU shaders
+  on every boot. The job puts the saved cache back at boot and saves it again
+  150 s later. Remove once NativeMetal has a cache place that this process can
+  write and that survives a boot. Host test:
+  `scripts/test-shader-cache-keep.py`. Job not run on the device yet.
 
 ## Permanent port infrastructure (not planned for removal)
 

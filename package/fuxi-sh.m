@@ -36,6 +36,10 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#if __APPLE__
+#include <sys/clonefile.h>
+#include "ShaderCacheKeep.h"
+#endif
 
 // Resolve IOKit symbols at runtime via dlopen so fuxi-sh compiles and links
 // cleanly against iPhoneOS SDKs that omit public IOKit.framework TBDs.
@@ -187,6 +191,7 @@ static int cmdHelp(int argc, char **argv) {
         "  reboot-fastboot             Mark SDAM48=0x02 and reset into fastboot\n"
         "  sleep <seconds>             Sleep for N seconds\n"
         "  bootlog                     Boot job: 40 s of log if /private/var/db/dropbear/bootlog exists\n"
+        "  shadercache restore|save    Boot job: keep iconservicesagent's GPU shader cache across boots\n"
         "  ioreg [-t] [-p] [filter]    Walk IOService (-t IODeviceTree, -p props)\n"
         "  kill [-SIG] <pid...>        Send signal (default SIGTERM) to PIDs\n"
         "  killall [-SIG] <name>       Send signal to processes matching name\n"
@@ -923,6 +928,41 @@ static int cmdBootlog(int argc, char **argv) {
     fflush(stdout);
     return rc;
 }
+
+// ---------------------------------------------------------------------------
+// Builtin: shadercache restore|save (launchd job org.unixnu.fuxi.shadercache)
+// ---------------------------------------------------------------------------
+#if __APPLE__
+static int cloneTree(const char *from, const char *to) { return clonefile(from, to, CLONE_NOFOLLOW); }
+
+static int cmdShadercache(int argc, char **argv) {
+    static const char *const names[] = {"air-v3-276", "pso-v1-276"};
+    static const char kStore[] = "/private/var/db/fuxi-shadercache"; // root only: the agent reads what is put back
+    const uid_t agent = 276;                                         // _iconservices
+    const bool save = argc == 2 && strcmp(argv[1], "save") == 0;
+    if (!save && (argc != 2 || strcmp(argv[1], "restore") != 0)) {
+        fprintf(stderr, "usage: shadercache restore|save\n");
+        return 2;
+    }
+    struct stat st;
+    if (mkdir(kStore, 0700) != 0 && errno != EEXIST) return 1;
+    if (lstat(kStore, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != 0) return 1;
+    int rc = 0;
+    // iOS may still empty /var/tmp when the job starts, so restore looks again for 6 s. The agent needs its cache at about 30 s.
+    for (int turn = 0; turn < (save ? 1 : 12); ++turn) {
+        if (turn) usleep(500000);
+        for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+            char saved[PATH_MAX], live[PATH_MAX];
+            snprintf(saved, sizeof(saved), "%s/%s", kStore, names[i]);
+            snprintf(live, sizeof(live), "/private/var/tmp/%s", names[i]);
+            const int r = save ? fuxi_cache_save(live, saved, agent, cloneTree) : fuxi_cache_restore(saved, live, agent, cloneTree);
+            if (r) printf("shadercache %s %s: %d errno=%d\n", argv[1], names[i], r, r < 0 ? errno : 0);
+            if (r < 0) rc = 1;
+        }
+    }
+    return rc;
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Filesystem builtins
@@ -2162,6 +2202,9 @@ static const builtin_entry kBuiltins[] = {
     {"camdbg",    cmdCamdbg},
     {"sleep",     cmdSleep},
     {"bootlog",   cmdBootlog},
+#if __APPLE__
+    {"shadercache", cmdShadercache},
+#endif
     {"ioreg",     cmdIoreg},
     {"kill",      cmdKill},
     {"killall",   cmdKillall},
