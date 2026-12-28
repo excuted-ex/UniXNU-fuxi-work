@@ -397,6 +397,13 @@ above in the same change.
   activity, computed when read). In a 20 s widget-page test, our own live log
   stream, shell and spindump took about 38 s of CPU, so they skewed the result;
   the sysctl replaces the log stream. Host-tested, not yet run on the device.
+  latch37 (experiment): `patches/drivers/fuxi-camera-ipe-one-in-flight.patch`,
+  applied to FuxiCamera 76a4c1c in CI. On 3dd6e44 the ICP firmware log shows
+  "CDM received an invalid command" and frame error 0xa0008, after which the
+  IPE stops. All in-flight frames of a stream use the same CDM buffer and
+  scratch memory, so the patch submits a frame only when the IPE is idle. The
+  overlap is a suspect, not a proven cause. `camdbg cfg2 0x4000000` restores
+  it; `camdbg cfg2 0x8000000` also skips frames the app gave no buffer for.
 
 ## Permanent port infrastructure (not planned for removal)
 
