@@ -491,6 +491,12 @@ above in the same change.
     the dual-camera preview stitching off. It computes a zero-height rotation
     rectangle, which gives the flat green preview. Upstream saw a normal picture
     after clearing the same fields at run time; the fixup form is unverified.
+  - NativeMetal (excuted-ex fork): textures of the private formats 540 and 543 are
+    bound in the native (Cr, Y, Cb) order. VideoToolbox's scaling shader applies
+    `.gbra` itself, so the driver's own rotation (added in latch42) shifted the
+    channels twice. A dark frame then shows as flat green. Test on a latch46
+    image with only the eight text fixups: the flat colour changed from
+    (0, 223, 118) to (115, 173, 0), as one pass less of that shift predicts.
   Host tests: 14 of 14 pass. Not run on the device yet.
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
