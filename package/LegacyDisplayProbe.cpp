@@ -846,6 +846,45 @@ extern "C" unsigned fuxi_frames_row(unsigned window_ms, char *out, unsigned cap)
     return len;
 }
 
+// One late frame as "age_ms:interval/request_interval/request_to_flip/fence_wait/flip_to_latch " in us; 0 = not recorded.
+static unsigned fuxiLateFrame(const FuxiP1LatchRec &p, const FuxiP1LatchRec &r, uint64_t last, char *out, unsigned cap)
+{
+    auto d = [](uint64_t from, uint64_t to) { return from && to > from ? (unsigned long long)(to - from) : 0ull; };
+    const int w = snprintf(out, cap, "%llu:%llu/%llu/%llu/%u/%llu ", (unsigned long long)((last - r.latch_confirm_us) / 1000ull),
+                           d(p.latch_confirm_us, r.latch_confirm_us), d(p.validated_us, r.validated_us),
+                           d(r.validated_us, r.flip_submit_us), r.fence_wait_us, d(r.flip_submit_us, r.latch_confirm_us));
+    return w <= 0 || (unsigned)w >= cap ? 0u : (unsigned)w;
+}
+
+// kern.fuxi_late (BootDiagExport.c): the late frames that kern.fuxi_frames counts, newest first, as many as fit.
+extern "C" unsigned fuxi_late_row(unsigned window_ms, char *out, unsigned cap)
+{
+    if (&native_legacy_phase1_latch_snapshot == nullptr || !out || !cap) return 0;
+    const uint32_t maxRecs = 2048u;
+    const uint32_t bytes = (uint32_t)(sizeof(FuxiP1Header) + maxRecs * sizeof(FuxiP1LatchRec));
+    void *buf = IOMalloc(bytes);
+    if (!buf) return 0;
+    unsigned len = 0;
+    out[0] = 0;
+    const FuxiP1Header *hdr = (const FuxiP1Header *)buf;
+    if (native_legacy_phase1_latch_snapshot(buf, bytes) >= sizeof(FuxiP1Header) &&
+        __builtin_memcmp(hdr->magic, "P1DISP01", 8) == 0) {
+        const FuxiP1LatchRec *rec = (const FuxiP1LatchRec *)((const uint8_t *)buf + sizeof(FuxiP1Header));
+        const uint32_t n = hdr->record_count > maxRecs ? maxRecs : hdr->record_count;
+        const uint64_t last = n ? rec[n - 1].latch_confirm_us : 0, win = (uint64_t)window_ms * 1000ull;
+        for (uint32_t i = n; i-- > 1;) {
+            const uint64_t a = rec[i - 1].latch_confirm_us, b = rec[i].latch_confirm_us;
+            if (!a || last - a > win) break;
+            if (b <= a || b - a < 12500ull || b - a > 50000ull) continue;
+            const unsigned w = fuxiLateFrame(rec[i - 1], rec[i], last, out + len, cap - len);
+            if (!w) { out[len] = 0; break; }
+            len += w;
+        }
+    }
+    IOFree(buf, bytes);
+    return len;
+}
+
 static void fuxiLatchDiagLog(unsigned sec)
 {
     if (&native_legacy_phase1_latch_snapshot == nullptr) return;

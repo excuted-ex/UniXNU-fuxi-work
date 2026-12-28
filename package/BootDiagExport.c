@@ -7,6 +7,7 @@
 #include <kern/clock.h>
 #include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
+#include <IOKit/IOLib.h>
 
 #define BDE_DC __attribute__((section("__DATA_CONST,__const")))
 
@@ -23,6 +24,7 @@ extern char fuxi_ufs_prev_summary[3072] __attribute__((weak_import));
 extern volatile int native_touch_rate_req __attribute__((weak_import));
 extern volatile int native_touch_rate_state[3] __attribute__((weak_import));
 extern unsigned fuxi_frames_row(unsigned window_ms, char *out, unsigned cap) __attribute__((weak_import));
+extern unsigned fuxi_late_row(unsigned window_ms, char *out, unsigned cap) __attribute__((weak_import));
 /* TMP_CAMDBG */
 extern int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap) __attribute__((weak_import));
 
@@ -108,6 +110,23 @@ static int fuxi_sysctl_frames SYSCTL_HANDLER_ARGS {
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_frames,
             CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
             fuxi_sysctl_frames, "A", "Frame cadence of the last 10 s");
+
+// The late frames of that window one by one, with the time each stage took.
+static int fuxi_sysctl_late SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    const unsigned size = 4096;
+    if (!&fuxi_late_row) return ENOENT;
+    char *row = (char *)IOMallocData(size);
+    if (!row) return ENOMEM;
+    row[0] = 0;
+    (void)fuxi_late_row(10000u, row, size);
+    const int error = sysctl_handle_string(oidp, row, (int)size, req);
+    IOFreeData(row, size);
+    return error;
+}
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_late,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            fuxi_sysctl_late, "A", "Late frames of the last 10 s");
 
 static int unixnu_prev_panic SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
