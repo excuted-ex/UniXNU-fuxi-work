@@ -498,6 +498,14 @@ above in the same change.
     image with only the eight text fixups: the flat colour changed from
     (0, 223, 118) to (115, 173, 0), as one pass less of that shift predicts.
   Host tests: 14 of 14 pass. Not run on the device yet.
+  latch49: `patches/drivers/fuxi-camera-ipe-input-width.patch`. The IPE reads the
+  next smaller input width of 1920, 2400, 3200 and 4000. Every front camera job
+  failed with 0xa0007 because the driver's stripe layout does not work for 3264
+  pixels. Found by changing the front input width on latch46 (29 Dec): 1920,
+  2400 and 3200 ran at 30 fps with no error and a 2112x2112 output at 2400 and
+  3200; 16 other widths failed. The front view loses 64 of 3264 columns. Remove
+  once upstream computes stripes that work for every width. Host tests: 14 of 14
+  pass. The automatic choice has not run on the device yet.
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so

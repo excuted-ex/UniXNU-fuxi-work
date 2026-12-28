@@ -161,6 +161,9 @@ jobs:
       - name: patch FuxiCamera IPE tone mapping in the dark and one job at a time
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-ipe-ltm-serial.patch"
 
+      - name: patch FuxiCamera IPE input width
+        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-ipe-input-width.patch"
+
       - name: select Xcode
         run: |
           XCODE_DEV=""
