@@ -1,0 +1,64 @@
+FuxiCamera: route IMX800 4096x3072@30 to a single IFE
+
+The Dual-IFE route delivers no frame for this mode on the device; the same
+stream runs on one IFE. Dual-IFE stays for 8192, 7680 and 6528 px modes and for
+rates above 785 MHz.
+
+diff --color -ru k115/src/QcomCamIfe780.c k116/src/QcomCamIfe780.c
+--- a/src/QcomCamIfe780.c	2026-12-28 14:38:42.000000000 +0300
++++ b/src/QcomCamIfe780.c	2026-12-28 16:40:57.892222306 +0300
+@@ -379,12 +379,13 @@
+     if (mode->pd_vc > 3U) rx_cfg1 |= CSID780_RX_CFG1_VC_MODE;
+     out_route->csid_rx_cfg1 = rx_cfg1;
+ 
+-    /* Dual-IFE trigger: line buffer > 4000 px (IMX800 4096x3072 -> Dual-IFE; OV13B10 4000x3000,
+-     * S5K3K1 3648x2736, OV32C 3264x2448 -> Single-IFE) OR sustained IFE pixel rate > 785 MHz. */
++    /* Dual-IFE trigger: line buffer > 4608 px (IMX800 8192x6144 -> Dual-IFE; IMX800 4096x3072,
++     * OV13B10 4000x3000, S5K3K1 3648x2736, OV32C 3264x2448 -> Single-IFE) OR sustained IFE pixel rate > 785 MHz. */
+     const uint64_t fps = (uint64_t)(mode->max_fps ? mode->max_fps : 30U);
+     const uint64_t eff_rate = (((uint64_t)mode->raw_width * (uint64_t)mode->raw_height * fps) * 115ULL) / 100ULL;
++    /* 4096x3072@30 fits one 4608 px line buffer; as a Dual-IFE pair it delivered no frame on the device. */
+     const int need_dual = (prefer_full_ife &&
+-                           (mode->raw_width > IFE780_DUAL_TRIGGER_MAX_W ||
++                           (mode->raw_width > IFE780_SINGLE_LINE_BUF_MAX ||
+                             eff_rate > IFE780_MAX_CLK_HZ)) ? 1 : 0;
+ 
+     if (need_dual) {
+@@ -423,6 +424,10 @@
+             else if (eff_rate <= 594000000ULL) out_route->recommended_corner = QCOM_CAM_CLK_SVS;
+             else if (eff_rate <= 675000000ULL) out_route->recommended_corner = QCOM_CAM_CLK_SVS_L1;
+             else                               out_route->recommended_corner = QCOM_CAM_CLK_NOMINAL;
++            /* Wider than the usual single-IFE modes: keep the corner the Dual-IFE route used. */
++            if (mode->raw_width > IFE780_DUAL_TRIGGER_MAX_W) {
++                out_route->recommended_corner = QCOM_CAM_CLK_NOMINAL;
++            }
+             return 0;
+         }
+         /* All 3 Full IFEs occupied -> 4th simultaneous stream gracefully falls back to IFE_LITE RDI */
+diff --color -ru k115/tests/cam_ife780_host.c k116/tests/cam_ife780_host.c
+--- a/tests/cam_ife780_host.c	2026-12-28 14:38:42.000000000 +0300
++++ b/tests/cam_ife780_host.c	2026-12-28 16:41:28.864880853 +0300
+@@ -437,7 +437,7 @@
+         QcomCamIfe780Route route;
+         qcom_cam_ife780_router_init(&router);
+         assert(qcom_cam_ife780_router_alloc(&router, sid, md, 1, &route) == 0);
+-        assert(route.is_lite == 0U && route.is_dual_ife == ((md->raw_width > IFE780_DUAL_TRIGGER_MAX_W) ? 1U : 0U));
++        assert(route.is_lite == 0U && route.is_dual_ife == ((md->raw_width > IFE780_SINGLE_LINE_BUF_MAX) ? 1U : 0U));
+ 
+         for (uint32_t fseq = 0U; fseq < 2U; fseq++) {
+             QcomCamIfe780PipeCfg cfg;
+@@ -1213,6 +1213,14 @@
+         const QcomCamSensorModeDesc *md4k = qcom_cam_sensor_mode_desc(QCOM_CAM_REAR_MAIN, QCOM_CAM_MODE_STILL_4_3_30);
+         assert(md4k != NULL);
+         assert(qcom_cam_ife780_router_alloc(&rtr4k, QCOM_CAM_REAR_MAIN, md4k, 1, &rt4k) == 0);
++        /* 4096x3072@30 is routed to one IFE; take the pair for the emission check from the 50MP mode. */
++        assert(rt4k.is_dual_ife == 0U && rt4k.is_lite == 0U);
++        assert(rt4k.recommended_corner == QCOM_CAM_CLK_NOMINAL);
++        qcom_cam_ife780_router_free(&rtr4k, &rt4k);
++        const QcomCamSensorModeDesc *md50r = qcom_cam_sensor_mode_desc(QCOM_CAM_REAR_MAIN, QCOM_CAM_MODE_STILL_FULL_RES);
++        assert(md50r != NULL);
++        assert(qcom_cam_ife780_router_alloc(&rtr4k, QCOM_CAM_REAR_MAIN, md50r, 1, &rt4k) == 0);
++        assert(rt4k.is_dual_ife == 1U);
+         uint32_t words4k[4096];
+         QcomCamCdmBuf cbuf4k;
+         QcomCamIfe780PipeCfg pcfg;

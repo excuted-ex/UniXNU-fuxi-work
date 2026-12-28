@@ -143,6 +143,9 @@ jobs:
       - name: patch FuxiCamera one-IPE-frame debug flag
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-ipe-one-in-flight.patch"
 
+      - name: patch FuxiCamera main camera to a single IFE
+        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-main-single-ife.patch"
+
       - name: select Xcode
         run: |
           XCODE_DEV=""

@@ -412,7 +412,16 @@ above in the same change.
   CMCapture processBuffer, called by the autofocus processor. The driver
   announced a frame histogram without its green channel; #114 stops announcing
   it. #115 turns off horizontal AA on dual-IFE, fixes the AE/AWB statistics
-  layout and drains the IPE before teardown. Not yet run on the device.
+  layout and drains the IPE before teardown. On the device (28 Dec) the crash on
+  the first frame is gone and the ultra-wide runs, but the main camera
+  delivers no frame and the preview is black.
+  latch39: `patches/drivers/fuxi-camera-main-single-ife.patch`, applied to
+  FuxiCamera in CI. IMX800 4096x3072@30 no longer uses the Dual-IFE route,
+  which delivered at most 4 frames before NoDataTimeout in every session.
+  Forcing one IFE on latch38 (`camdbg cfg 0x200`) gave 130 zero-copy frames in
+  the same boot. One IFE handles lines up to 4608 px. 50MP, 8K and 32MP modes
+  keep the Dual-IFE route, which has not been shown to work on the device. The
+  preview is still black; that is a separate, open problem.
 
 ## Permanent port infrastructure (not planned for removal)
 
