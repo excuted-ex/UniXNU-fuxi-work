@@ -146,6 +146,9 @@ jobs:
       - name: patch FuxiCamera main camera to a single IFE
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-main-single-ife.patch"
 
+      - name: patch FuxiCamera sensor start timestamps
+        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-sof-timestamps.patch"
+
       - name: select Xcode
         run: |
           XCODE_DEV=""

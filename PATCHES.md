@@ -422,6 +422,12 @@ above in the same change.
   the same boot. One IFE handles lines up to 4608 px. 50MP, 8K and 32MP modes
   keep the Dual-IFE route, which has not been shown to work on the device. The
   preview is still black; that is a separate, open problem.
+  latch39: `patches/drivers/fuxi-camera-sof-timestamps.patch`. Frames carry the
+  sensor start time from the CSID latch instead of the time the IPE finished,
+  and ultra-wide frames take the start time of the nearest main frame (`camdbg
+  cfg2 0x10000000` turns that off, `0x20000000` restores completion stamps).
+  latch39 NativeMetal: MTLPixelFormat 540/543 bind read-only. Both target the
+  black preview; neither has run on the device yet.
 
 ## Permanent port infrastructure (not planned for removal)
 

@@ -1,0 +1,351 @@
+FuxiCamera: stamp frames with the sensor start time
+
+captureTimestamp was the time the IPE finished. On the device those stamps came
+in bursts (0-3 ms apart, then 30 and 100 ms), and iOS pairs the main and
+ultra-wide frames of its synchronized group by timestamp. Use the CSID SOF latch
+and give an ultra-wide frame the start time of the nearest main frame, because
+the two sensors run free. camdbg cfg2 0x10000000 turns the alignment off, and
+0x20000000 restores completion stamps. The camdbg ipe line gains the SOF age.
+
+diff --color -ru k116/include/FuxiAppleH16Abi.h k118/include/FuxiAppleH16Abi.h
+--- a/include/FuxiAppleH16Abi.h
++++ b/include/FuxiAppleH16Abi.h
+@@ -1052,6 +1052,7 @@
+                                            uint32_t strobe_cct);
+ size_t   fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t frame_seq,
+                                  uint8_t is_still, uint16_t out_w, uint16_t out_h,
++                                 uint64_t capture_ts, /* mach_continuous ticks, 0 = now */
+                                  uint8_t *meta_buf, size_t meta_len);
+ 
+ #ifdef __cplusplus
+diff --color -ru k116/include/QcomCamPipeline.h k118/include/QcomCamPipeline.h
+--- a/include/QcomCamPipeline.h
++++ b/include/QcomCamPipeline.h
+@@ -218,6 +218,12 @@
+ #define QCOM_CAM_DBG2_NO_IPE_SUBMIT   (1U << 25) /* TMP_CAMDBG: skip auto IPE submit for clean icpw/icpgo hot-inject */
+ #define QCOM_CAM_DBG2_IPE_ONE         (1U << 26) /* TMP_CAMDBG: submit an IPE frame only when none is in flight */
+ #define QCOM_CAM_DBG2_IPE_NO_SCRATCH  (1U << 27) /* TMP_CAMDBG: skip the IPE when the app has queued no target */
++#define QCOM_CAM_DBG2_NO_SOF_ALIGN    (1U << 28) /* TMP_CAMDBG: do not align ultra-wide timestamps to the main camera */
++#define QCOM_CAM_DBG2_TS_DONE         (1U << 29) /* TMP_CAMDBG: stamp frames at completion, as before */
++
++/* Snap a free-running camera's SOF to the nearest frame start of the reference camera.
++ * Returns sof unchanged when the reference is stale or its period is not plausible. */
++uint64_t qcom_cam_pipeline_align_sof(uint64_t sof, uint64_t ref_curr, uint64_t ref_prev);
+ 
+ typedef enum QcomCamHwExecPath {
+     QCOM_CAM_HW_PATH_NONE        = 0,
+@@ -255,6 +261,7 @@
+     uint32_t app_width;
+     uint32_t app_height;
+     uint64_t app_job_cookie;
++    uint64_t sof_qtimer;         /* Sensor start-of-frame of the delivered frame (19.2 MHz QTimer ticks, 0 = unknown) */
+ } QcomCamZeroCopyTarget;
+ 
+ /* Live pure-hardware pipeline telemetry (exported via QcomCameraInfo & telemetry getters) */
+@@ -599,6 +606,7 @@
+ 
+     uint64_t                 last_sof_qtimer;
+     uint64_t                 prev_sof_qtimer;
++    uint64_t                 frame_sof_qtimer;  /* SOF of the frame the IFE finished last */
+     uint64_t                 last_bps_raw_iova;
+     uint32_t                 last_bps_raw_stride;
+     uint32_t                 pad1;
+diff --color -ru k116/kernel/FuxiAppleH16CamIn.cpp k118/kernel/FuxiAppleH16CamIn.cpp
+--- a/kernel/FuxiAppleH16CamIn.cpp
++++ b/kernel/FuxiAppleH16CamIn.cpp
+@@ -1279,9 +1279,33 @@
+         return (FUXI_H16_POOL_TYPE(pool_id) == FUXI_H16_POOL_TYPE_SECONDARY);
+     }
+ 
++    /* Convert a CSID SOF latch to mach_continuous ticks through its age. CNTVCT_EL0 and the CSID latch
++     * share the 19.2 MHz QTimer. An implausible age returns 0, and the caller then uses the current time. */
++    static uint64_t sofToContinuous(uint32_t stream_idx, uint64_t sof_qtimer) {
++#if defined(__aarch64__) && !defined(QCOM_CAM_HOST_STUB)
++        if (sof_qtimer == 0ULL || qcom_camera_stamp_at_done()) return 0ULL;
++        uint64_t cnt = 0ULL;
++        __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(cnt));
++        const uint64_t cont = mach_continuous_time();
++        if (cnt <= sof_qtimer || cnt - sof_qtimer > 19200000ULL) {
++            qcom_camera_note_sof_age(stream_idx, 0xFFFFFFFFU);
++            return 0ULL;
++        }
++        const uint64_t age_ns = qcom_cam_csid_qtimer_to_ns(cnt - sof_qtimer);
++        qcom_camera_note_sof_age(stream_idx, static_cast<uint32_t>(age_ns / 1000ULL));
++        uint64_t age_abs = 0ULL;
++        nanoseconds_to_absolutetime(age_ns, &age_abs);
++        return (cont > age_abs) ? (cont - age_abs) : 0ULL;
++#else
++        (void)stream_idx;
++        (void)sof_qtimer;
++        return 0ULL;
++#endif
++    }
++
+     /* Populate a small 79-slot V57AP META / STILL_META buffer on CPU & flush ONLY metadata bytes. */
+     void fillMetaSurface(uint32_t ch, uint32_t frame_seq, bool is_still,
+-                         uint16_t paired_w, uint16_t paired_h,
++                         uint16_t paired_w, uint16_t paired_h, uint64_t capture_ts,
+                          OSObject *surf, uint8_t *va, IOByteCount len) {
+         if (!surf) return;
+         IOMemoryMap *tmp_map = nullptr;
+@@ -1301,7 +1325,7 @@
+                 CtrlLockGuard cg(this);
+                 wrote = fuxi_h16_ctrl_fill_meta(
+                     fCtrl, ch, frame_seq, is_still ? 1U : 0U,
+-                    paired_w, paired_h, va, static_cast<size_t>(len));
++                    paired_w, paired_h, capture_ts, va, static_cast<size_t>(len));
+             }
+             if (wrote > 0U) {
+                 flushMetaForClient(va, static_cast<uint64_t>(wrote));
+@@ -1315,7 +1339,6 @@
+      * IPE FRAME_PROCESS_DONE or Path B IFE DISPLAY_FULL BUF_DONE — ZERO CPU pixel work!).
+      */
+     void onHwFrameComplete(uint32_t stream_idx, const QcomCamZeroCopyTarget *target, int status) {
+-        (void)stream_idx;
+         if (!target || target->job_cookie == 0ULL) return;
+ 
+         InflightHwJob job{};
+@@ -1401,6 +1424,7 @@
+         if (job.has_meta && job.meta_surface) {
+             if (status == 0) {
+                 fillMetaSurface(job.channel, seq, job.is_still, job.px_w, job.px_h,
++                                sofToContinuous(stream_idx, target->sof_qtimer),
+                                 job.meta_surface, job.meta_va, job.meta_len);
+             }
+             if (job.meta_map) job.meta_map->release();
+diff --color -ru k116/kernel/QcomCameraDarwin.cpp k118/kernel/QcomCameraDarwin.cpp
+--- a/kernel/QcomCameraDarwin.cpp
++++ b/kernel/QcomCameraDarwin.cpp
+@@ -1683,6 +1683,18 @@
+                                         iova, bytes);
+ }
+ 
++static uint32_t gCamSofAgeUs[QCOM_CAM_ACTIVE_STREAMS];
++
++extern "C" void qcom_camera_note_sof_age(uint32_t idx, uint32_t age_us)
++{
++    if (idx < QCOM_CAM_ACTIVE_STREAMS) __atomic_store_n(&gCamSofAgeUs[idx], age_us, __ATOMIC_RELAXED);
++}
++
++extern "C" int qcom_camera_stamp_at_done(void)
++{
++    return (__atomic_load_n(&gCam.pipe.dbg_flags2, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG2_TS_DONE) != 0U;
++}
++
+ extern "C" void qcom_camera_set_completion_cb(QcomCamHwDoneFn cb, void *ctx)
+ {
+     if (!gCam.irqLock) return;
+@@ -3086,7 +3098,7 @@
+         const uint32_t gr_gfarh = gCam.pipe.smmu.initialized ? mmioRd32(&gCam, QCOM_CAM_REG_APPS_SMMU, QCOM_CAM_SMMU_GR0_GFAR_HI) : 0u;
+         uint32_t pos = static_cast<uint32_t>(snprintf(out, cap,
+             "path=%u icp_rdy=%u sys=%u sess=%u st=%u fwh=%#x inf=%u serr=%#x io_cfg=%u\n"
+-            "cnt: ife=%u ipe=%u zc=%u zcq=%u sdrop=%u cfg_cnt=%u sub_cnt=%u done_cnt=%u\n"
++            "cnt: ife=%u ipe=%u zc=%u zcq=%u sdrop=%u cfg_cnt=%u sub_cnt=%u done_cnt=%u age=%u/%u/%u\n"
+             "rc: cfg_rc=%d sub_rc=%d cfg_err=%#x done_err=%#x sreq=%#x creq=%#x\n"
+             "buf: tp10=%#x work=%#x/%#x is_scr=%u y=%#x uv=%#x wh=%ux%u fmt=%#x\n"
+             "hfi: tx=%u rx=%u q0=%u/%u q1=%u/%u q2=%u/%u\n"
+@@ -3098,6 +3110,9 @@
+             __atomic_load_n(&gCam.pipe.dbg_ipe_cfg_cnt, __ATOMIC_RELAXED),
+             __atomic_load_n(&gCam.pipe.dbg_ipe_sub_cnt, __ATOMIC_RELAXED),
+             __atomic_load_n(&gCam.pipe.dbg_ipe_done_cnt, __ATOMIC_RELAXED),
++            __atomic_load_n(&gCamSofAgeUs[0], __ATOMIC_RELAXED),
++            __atomic_load_n(&gCamSofAgeUs[1], __ATOMIC_RELAXED),
++            __atomic_load_n(&gCamSofAgeUs[2], __ATOMIC_RELAXED),
+             __atomic_load_n(&gCam.pipe.dbg_ipe_cfg_rc, __ATOMIC_RELAXED),
+             __atomic_load_n(&gCam.pipe.dbg_ipe_sub_rc, __ATOMIC_RELAXED),
+             __atomic_load_n(&gCam.pipe.dbg_ipe_cfg_err, __ATOMIC_RELAXED),
+diff --color -ru k116/kernel/QcomCameraDarwin.h k118/kernel/QcomCameraDarwin.h
+--- a/kernel/QcomCameraDarwin.h
++++ b/kernel/QcomCameraDarwin.h
+@@ -223,6 +223,9 @@
+ int      qcom_camera_attach_zero_copy_video(uint32_t idx, uint64_t primary_cookie,
+                                             const QcomCamZeroCopyTarget *video_fields);
+ void     qcom_camera_flush_zero_copy_jobs(uint32_t idx, int status);
++/* Debug: age of the last delivered frame (SOF to completion), and the camdbg switch back to completion stamps. */
++void     qcom_camera_note_sof_age(uint32_t idx, uint32_t age_us);
++int      qcom_camera_stamp_at_done(void);
+ int      qcom_camera_capture_still_zero_copy(uint32_t idx, const QcomCamZeroCopyTarget *target,
+                                              uint32_t timeout_ms, uint32_t *out_flash_fired,
+                                              uint32_t *out_strobe_ma, uint32_t *out_strobe_cct);
+diff --color -ru k116/src/FuxiAppleH16Abi.c k118/src/FuxiAppleH16Abi.c
+--- a/src/FuxiAppleH16Abi.c
++++ b/src/FuxiAppleH16Abi.c
+@@ -3911,7 +3911,7 @@
+ 
+ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t frame_seq,
+                                uint8_t is_still, uint16_t out_w, uint16_t out_h,
+-                               uint8_t *meta_buf, size_t meta_len)
++                               uint64_t capture_ts, uint8_t *meta_buf, size_t meta_len)
+ {
+     if (ctrl == NULL || meta_buf == NULL || ch >= FUXI_H16_MAX_CHANNELS) {
+         return 0U;
+@@ -3967,7 +3967,7 @@
+     snap.manual_focus_tag  = cs->manual_focus_tag;
+     snap.af_now_tag        = cs->af_now_tag;
+     snap.manual_awb_tag    = cs->manual_awb_tag;
+-    snap.capture_ts        = ctrl_now_cont(ctrl);
++    snap.capture_ts        = (capture_ts != 0ULL) ? capture_ts : ctrl_now_cont(ctrl);
+     snap.torch_on_ts       = cs->torch_on_ts;
+     snap.torch_off_ts      = cs->torch_off_ts;
+     snap.preflash_on_ts    = cs->preflash_on_ts;
+diff --color -ru k116/src/QcomCamPipeline.c k118/src/QcomCamPipeline.c
+--- a/src/QcomCamPipeline.c
++++ b/src/QcomCamPipeline.c
+@@ -126,6 +126,8 @@
+     }
+ }
+ 
++static uint64_t pipeline_frame_sof(QcomCamPipeline *p, uint32_t idx);
++
+ static void pipeline_icp_on_frame_done(void *ctx, uint32_t session_idx, uint64_t frame_cookie,
+                                        uint32_t err, uint32_t hang_addr, uint32_t hang_size)
+ {
+@@ -1608,7 +1610,7 @@
+     wcfg.inv_f_vpx_q24 = (f_vpx > 0U) ? (uint32_t)((1ULL << 24) / (uint64_t)f_vpx) : 5592U;
+     wcfg.eis_scale_q16 = hw->eis_enabled ? 58982U : 65536U; /* 0.90x EIS crop margin or 1.0x */
+ 
+-    const uint64_t sof_ticks = hw->last_sof_qtimer;
++    const uint64_t sof_ticks = hw->frame_sof_qtimer ? hw->frame_sof_qtimer : hw->last_sof_qtimer;
+     const uint64_t sof_ns    = qcom_cam_csid_qtimer_to_ns(sof_ticks);
+     QcomCamGyroSample gyro_buf[32];
+     uint32_t gyro_cnt = 0U;
+@@ -2184,6 +2186,7 @@
+     }
+ 
+     hw->inflight_ipe[if_slot]             = *target;
++    hw->inflight_ipe[if_slot].sof_qtimer  = use_bps_tp10 ? hw->last_sof_qtimer : pipeline_frame_sof(p, idx);
+     hw->inflight_ipe_scratch[if_slot]     = is_scratch ? 1U : 0U;
+     hw->inflight_ipe_tp10_slot[if_slot]   = (uint8_t)tp10_slot;
+     hw->inflight_ipe_is_bps_still[if_slot] = use_bps_tp10 ? 1U : 0U;
+@@ -2943,6 +2946,9 @@
+     hw->cdm_bank              = 0U;
+     hw->tp10_hw_slot          = 0U;
+     hw->tp10_ready_slot       = 0U;
++    hw->last_sof_qtimer       = 0ULL;
++    hw->prev_sof_qtimer       = 0ULL;
++    hw->frame_sof_qtimer      = 0ULL;
+     hw->tp10_armed_slot       = 0U;
+     hw->tp10_next_armed       = 0U;
+     hw->ife_next_armed        = 0U;
+@@ -3616,6 +3622,30 @@
+ static uint32_t pipeline_pick_free_tp10_slot(const QcomCamStreamHwState *hw, uint32_t base_slot,
+                                              uint32_t extra_busy_mask);
+ 
++uint64_t qcom_cam_pipeline_align_sof(uint64_t sof, uint64_t ref_curr, uint64_t ref_prev)
++{
++    if (sof == 0ULL || ref_curr == 0ULL || ref_prev == 0ULL || ref_curr <= ref_prev) return sof;
++    const uint64_t period = ref_curr - ref_prev;
++    /* 8..100 ms at 19.2 MHz, and the reference must have started a frame within the last 10 periods. */
++    if (period < 153600ULL || period > 1920000ULL) return sof;
++    const uint64_t dist = (sof > ref_curr) ? (sof - ref_curr) : (ref_curr - sof);
++    if (dist > period * 10ULL) return sof;
++    const uint64_t n = (dist + period / 2ULL) / period;
++    return (sof > ref_curr) ? (ref_curr + n * period) : (ref_curr - n * period);
++}
++
++/* iOS runs the main and ultra-wide cameras as one synchronized group and pairs their frames by timestamp.
++ * The two sensors run free here, so give the ultra-wide frame the start time of the main frame next to it. */
++static uint64_t pipeline_frame_sof(QcomCamPipeline *p, uint32_t idx)
++{
++    const uint64_t sof = p->streams[idx].hw.frame_sof_qtimer;
++    if (idx != 2U || (__atomic_load_n(&p->dbg_flags2, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG2_NO_SOF_ALIGN) != 0U ||
++        !__atomic_load_n(&p->streams[0].streaming, __ATOMIC_ACQUIRE)) {
++        return sof;
++    }
++    return qcom_cam_pipeline_align_sof(sof, p->streams[0].hw.last_sof_qtimer, p->streams[0].hw.prev_sof_qtimer);
++}
++
+ static uint32_t pipeline_dispatch_ife_comp_done(QcomCamPipeline *p, QcomCamStreamState *s,
+                                                 uint32_t comp_mask, int is_titan780_csid_bd)
+ {
+@@ -3722,6 +3752,10 @@
+         /* Titan 780 Full-IFE BUS_WR comp_grp 0..11 BUF_DONE IRQs arrive in CSID780_BUF_DONE_IRQ_STATUS (0x008C)
+          * (verified verbatim in camera.ko cam_vfe_bus_ver3_acquire_vfe_out 0xaec24 & cam_ife_csid_ver2_start 0x83b48)! */
+         if (is_pri && !is_lite && (ev.buf_done_status & 0x0FFFU) != 0U) {
++            /* When one interrupt carries both, the SOF already belongs to the next frame. */
++            if ((ev.buf_done_status & ((1U << IFE780_COMP_GRP_VIDEO_FULL) | (1U << IFE780_COMP_GRP_DISPLAY_FULL))) != 0U) {
++                hw->frame_sof_qtimer = ev.ipp_sof ? hw->prev_sof_qtimer : hw->last_sof_qtimer;
++            }
+             if (pipeline_dispatch_ife_comp_done(p, s, ev.buf_done_status & 0x0FFFU, 1) != 0U) {
+                 if (out_stream_mask) *out_stream_mask |= (1U << i);
+             }
+@@ -3847,6 +3881,7 @@
+         }
+ 
+         if (bev.comp_group_mask != 0U) {
++            hw->frame_sof_qtimer = hw->last_sof_qtimer;
+             (void)pipeline_dispatch_ife_comp_done(p, s, bev.comp_group_mask, 0);
+         }
+         if (out_stream_idx) *out_stream_idx = i;
+@@ -3985,6 +4020,7 @@
+     if ((ev & QCOM_CAM_HWEVT_IFE_DISP) != 0U && hw->exec_path == QCOM_CAM_HW_PATH_B_IFE_DIR) {
+         if (!hw->active_ife_is_scratch) {
+             __atomic_add_fetch(&hw->zero_copy_done, 1U, __ATOMIC_RELAXED);
++            hw->active_ife_target.sof_qtimer = pipeline_frame_sof(p, idx);
+             (void)pipeline_done_push(p, idx, &hw->active_ife_target, 0);
+         }
+         if (hw->ife_next_armed) {
+diff --color -ru k116/tests/h16_protocol_host.cpp k118/tests/h16_protocol_host.cpp
+--- a/tests/h16_protocol_host.cpp
++++ b/tests/h16_protocol_host.cpp
+@@ -477,8 +477,10 @@
+ 
+     auto *metaBuf = static_cast<uint8_t *>(calloc(1U, 128U * 1024U));
+     assert(metaBuf != nullptr);
+-    const size_t mw = fuxi_h16_ctrl_fill_meta(ctrl, 0U, 99U, 1U, 4096U, 3072U, metaBuf, 128U * 1024U);
++    const size_t mw = fuxi_h16_ctrl_fill_meta(ctrl, 0U, 99U, 1U, 4096U, 3072U, 0x123456789ULL, metaBuf, 128U * 1024U);
+     assert(mw > 0x14000U);
++    /* The sensor start time goes out as captureTimestamp (+0x04). */
++    assert(mockGetLe32(metaBuf + 0x04U) == 0x23456789U && mockGetLe32(metaBuf + 0x08U) == 0x1U);
+     const uint32_t off0  = mockGetLe32(metaBuf + 0x14U + 0U * 4U);
+     const uint32_t off1  = mockGetLe32(metaBuf + 0x14U + 1U * 4U);
+     const uint32_t off2  = mockGetLe32(metaBuf + 0x14U + 2U * 4U);
+diff --color -ru k116/tools/check.sh k118/tools/check.sh
+--- a/tools/check.sh
++++ b/tools/check.sh
+@@ -32,7 +32,7 @@
+ )
+ 
+ echo "[1/2] Compiling and running host unit tests (ASan + UBSan + -Werror)..."
+-for t in cam_cci_host cam_csiphy_host cam_csid_vfe_host cam_smmu_cdm_host cam_ife780_host cam_icp_ipe_host cam_isp_host cam_focus_host cam_fuxi_host h16_camin_abi_host; do
++for t in cam_cci_host cam_csiphy_host cam_csid_vfe_host cam_smmu_cdm_host cam_ife780_host cam_icp_ipe_host cam_isp_host cam_focus_host cam_fuxi_host h16_camin_abi_host cam_sof_align_host; do
+   "$CC" $CFLAGS "${CORE_SRCS[@]}" "$ROOT/tests/$t.c" -o "$BUILD/$t"
+   "$BUILD/$t"
+ done
+--- /dev/null
++++ b/tests/cam_sof_align_host.c
+@@ -0,0 +1,34 @@
++/* Frame timestamps of the synchronized camera group: the free-running ultra-wide takes the main camera's frame start. */
++#undef NDEBUG
++#include <assert.h>
++#include <stdio.h>
++
++#include "QcomCamPipeline.h"
++
++int main(void)
++{
++    const uint64_t T = 640000ULL; /* 33.3 ms at 19.2 MHz */
++    const uint64_t r1 = 100000000ULL, r0 = r1 - T;
++
++    /* Same start, and offsets below half a period on either side. */
++    assert(qcom_cam_pipeline_align_sof(r1, r1, r0) == r1);
++    assert(qcom_cam_pipeline_align_sof(r1 + T / 3U, r1, r0) == r1);
++    assert(qcom_cam_pipeline_align_sof(r1 - T / 3U, r1, r0) == r1);
++    /* Neighbouring frames keep their distance and stay ordered. */
++    uint64_t prev = 0ULL;
++    for (uint64_t k = 0ULL; k < 8ULL; k++) {
++        const uint64_t a = qcom_cam_pipeline_align_sof(r1 - 4ULL * T + k * T + 200000ULL, r1, r0);
++        assert(a == r1 - 4ULL * T + k * T);
++        assert(a > prev);
++        prev = a;
++    }
++    /* No usable reference: unchanged. */
++    assert(qcom_cam_pipeline_align_sof(r1 + 5U, 0ULL, 0ULL) == r1 + 5U);
++    assert(qcom_cam_pipeline_align_sof(r1 + 5U, r0, r1) == r1 + 5U);
++    assert(qcom_cam_pipeline_align_sof(r1 + 5U, r1, r1 - 100ULL) == r1 + 5U);
++    assert(qcom_cam_pipeline_align_sof(r1 + 5U, r1, r1 - 4000000ULL) == r1 + 5U);
++    assert(qcom_cam_pipeline_align_sof(r1 + 11ULL * T + 5U, r1, r0) == r1 + 11ULL * T + 5U);
++    assert(qcom_cam_pipeline_align_sof(0ULL, r1, r0) == 0ULL);
++    printf("cam_sof_align_host: OK\n");
++    return 0;
++}
