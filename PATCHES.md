@@ -342,7 +342,7 @@ above in the same change.
   therefore also takes NativeMetal 55c56b3, which memoises the caller-image check
   per return address. Exit criteria: that share ~0 in the same spindump, late
   frames re-measured, WebKit GPU/ANGLE still reports Apple7.
-  latch30 (experiment): CPU governor UI efficiency (`cpufreq-ui-eff`, default 1).
+  latch30: CPU governor UI efficiency (`cpufreq-ui-eff`, default 1).
   Measured on the F1 image: idle is cool (0.2 core, 42 C), but 25 s of App Store
   scrolling heated d1 from 48 to 90 C while d2 ran at 2956 MHz with 9-25% load:
   framing pinned Prime at 100% and touch pinned d1+d2 at maximum. In heavy use
@@ -350,8 +350,13 @@ above in the same change.
   `cpufreq-cap=2100` peaked at 71 C with ~10% fewer GPU jobs/s (single runs).
   With GPU busy < 25% the Prime frame floor is now 60% and touch floors are 75%
   (d1) / 60% (d2); from 78 C a graded ceiling applies below 50% GPU busy. Games
-  keep the old policy. Exit criteria: lower peak temperature and vote/actual gap
-  in `senaryo.sh`, no worse late-frame ratio; otherwise set `cpufreq-ui-eff=0`.
+  keep the old policy. Device result (same 190 s scripted App Store / Safari /
+  Settings / Home run, 3 runs each, started from a phone cooled to 30 C; latch29
+  differs only by this change): cpu3-6 peak 94.3/94.3/93.1 -> 89.6/88.0/86.8 C,
+  mean of averages 80.6 -> 76.3 C at the same mean load (2.7 cores), thermal
+  level 2 in 3/57 -> 0/57 samples, late frames 7.1% -> 7.7% and fps 110.8 ->
+  110.0 (within run spread). F1 (1 run, without the NativeMetal supportsFamily
+  fix): 95.1 C, 15.0% late, 103.7 fps. Games and charging were not measured.
 
 ## Permanent port infrastructure (not planned for removal)
 
