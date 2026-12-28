@@ -1,0 +1,24 @@
+List the sealed /usr/libexec entries below the boot-time runtime mounts.
+
+native-union-readdir-eof.patch keeps getdirentries64 from ending a union directory early only for the root union, so a listing of
+/usr/libexec returned the runtime files alone. gamed looks its model up with [NSBundle mainBundle]: GKCentralCache.momd opens by
+path but was not listed, the URL was nil and CoreData aborted it (11 times in four 190 s runs), each with a ReportCrash pass.
+Other union mounts keep the single-load rule. Requires native-union-readdir-eof.patch.
+
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -11297,6 +11297,13 @@
+ 	    (user_ssize_t)bufsize != uio_resid(auio)) {
+ 		*eofflag = 0;
+ 	}
++#if DEVELOPMENT || DEBUG
++	/* The boot-time runtime mounts on /usr/libexec hide the sealed names (GKCentralCache.momd) from readdir the same way. */
++	if (*eofflag && (vp->v_mount->mnt_flag & MNT_UNION) && (user_ssize_t)bufsize != uio_resid(auio) &&
++	    strcmp(vp->v_mount->mnt_vfsstat.f_mntonname, "/usr/libexec") == 0) {
++		*eofflag = 0;
++	}
++#endif /* DEVELOPMENT || DEBUG */
+ #endif /* CONFIG_UNION_MOUNTS */
+ 
+ 	vnode_put(vp);

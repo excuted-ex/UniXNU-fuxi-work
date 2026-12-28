@@ -357,6 +357,13 @@ above in the same change.
   level 2 in 3/57 -> 0/57 samples, late frames 7.1% -> 7.7% and fps 110.8 ->
   110.0 (within run spread). F1 (1 run, without the NativeMetal supportsFamily
   fix): 95.1 C, 15.0% late, 103.7 fps. Games and charging were not measured.
+  latch31: `fuxi-libexec-union-readdir.patch`. The three runtime mounts on
+  /usr/libexec made readdir stop at our files, so gamed could not find its
+  bundled GKCentralCache.momd (nil URL, CoreData abort): 11 crashes in four
+  190 s runs; ReportCrashService used 2.1 s CPU in an 8 s App Store launch
+  profile. Not yet verified on device. Exit criterion: `ls /usr/libexec` lists
+  gamed and gamed stops aborting. /usr/lib, /usr/sbin and
+  /System/Library/Extensions still list only the runtime files.
 
 ## Permanent port infrastructure (not planned for removal)
 
