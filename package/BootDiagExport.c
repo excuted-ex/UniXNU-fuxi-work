@@ -22,6 +22,7 @@ extern int boot_reset_mark_bootloader(char *text, unsigned cap) __attribute__((w
 extern char fuxi_ufs_prev_summary[3072] __attribute__((weak_import));
 extern volatile int native_touch_rate_req __attribute__((weak_import));
 extern volatile int native_touch_rate_state[3] __attribute__((weak_import));
+extern unsigned fuxi_frames_row(unsigned window_ms, char *out, unsigned cap) __attribute__((weak_import));
 /* TMP_CAMDBG */
 extern int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap) __attribute__((weak_import));
 
@@ -96,6 +97,17 @@ static const char d_touch_rate[] BDE_DC = "Touch controller report rate byte (-1
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_touch_rate,
             CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
             fuxi_sysctl_touch_rate, "I", d_touch_rate);
+
+// Frame cadence of the last 10 s of screen activity (LegacyDisplayProbe.cpp), computed on read.
+static int fuxi_sysctl_frames SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    char row[384];
+    if (!&fuxi_frames_row || !fuxi_frames_row(10000u, row, sizeof(row))) return ENOENT;
+    return sysctl_handle_string(oidp, row, (int)sizeof(row), req);
+}
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_frames,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            fuxi_sysctl_frames, "A", "Frame cadence of the last 10 s");
 
 static int unixnu_prev_panic SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)

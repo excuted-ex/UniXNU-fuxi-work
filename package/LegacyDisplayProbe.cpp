@@ -768,6 +768,69 @@ static void fuxiGpuJobsLog(unsigned sec)
     }
 }
 
+// Cadence of the records after `first`. Late frames are split by position after the last idle gap: a motion's first 12 frames, or
+// later; pairMiss counts late frames that follow a late frame.
+struct FuxiLatchCadence {
+    uint32_t hist[10];
+    uint64_t cnt, sum, mx, mn, miss, gaps;
+    uint32_t startFrames, startMiss, midMiss, pairMiss;
+};
+static void fuxiLatchCadence(const FuxiP1LatchRec *rec, uint32_t first, uint32_t n, FuxiLatchCadence &s)
+{
+    s = {};
+    uint32_t sinceGap = 0;
+    bool prevLate = false;
+    for (uint32_t i = first + 1; i < n; ++i) {
+        uint64_t a = rec[i - 1].latch_confirm_us, b = rec[i].latch_confirm_us;
+        if (!a || b <= a) continue;
+        uint64_t dt = b - a;
+        if (dt > 50000ull) { ++s.gaps; sinceGap = 0; prevLate = false; continue; }
+        s.sum += dt; if (dt > s.mx) s.mx = dt; if (!s.mn || dt < s.mn) s.mn = dt; ++s.cnt;
+        unsigned bin = dt < 3000 ? 0 : dt < 5000 ? 1 : dt < 6500 ? 2 : dt < 7600 ? 3 :
+                       dt < 9200 ? 4 : dt < 11000 ? 5 : dt < 14000 ? 6 : dt < 18500 ? 7 :
+                       dt < 30000 ? 8 : 9;
+        s.hist[bin]++;
+        const bool isLate = dt >= 12500, isStart = s.gaps && sinceGap < 12u;
+        if (isStart) ++s.startFrames;
+        if (isLate) { ++s.miss; ++(isStart ? s.startMiss : s.midMiss); if (prevLate) ++s.pairMiss; }
+        prevLate = isLate;
+        ++sinceGap;
+    }
+}
+
+// kern.fuxi_frames (BootDiagExport.c): cadence of the frames latched in the last window_ms of screen activity, computed when it is
+// read, so that a measurement needs no live log stream. Returns the text length, or 0 when the display keeps no records.
+extern "C" unsigned fuxi_frames_row(unsigned window_ms, char *out, unsigned cap)
+{
+    if (&native_legacy_phase1_latch_snapshot == nullptr || !out || !cap) return 0;
+    const uint32_t maxRecs = 2048u;
+    const uint32_t bytes = (uint32_t)(sizeof(FuxiP1Header) + maxRecs * sizeof(FuxiP1LatchRec));
+    void *buf = IOMalloc(bytes);
+    if (!buf) return 0;
+    unsigned len = 0;
+    const FuxiP1Header *hdr = (const FuxiP1Header *)buf;
+    if (native_legacy_phase1_latch_snapshot(buf, bytes) >= sizeof(FuxiP1Header) &&
+        __builtin_memcmp(hdr->magic, "P1DISP01", 8) == 0) {
+        const FuxiP1LatchRec *rec = (const FuxiP1LatchRec *)((const uint8_t *)buf + sizeof(FuxiP1Header));
+        const uint32_t n = hdr->record_count > maxRecs ? maxRecs : hdr->record_count;
+        const uint64_t last = n ? rec[n - 1].latch_confirm_us : 0, win = (uint64_t)window_ms * 1000ull;
+        uint32_t first = n ? n - 1u : 0u;
+        while (first > 0 && rec[first - 1].latch_confirm_us && last - rec[first - 1].latch_confirm_us <= win) --first;
+        FuxiLatchCadence s;
+        fuxiLatchCadence(rec, first, n, s);
+        const int w = snprintf(out, cap,
+                               "wr=%llu last_us=%llu frames=%llu active_us=%llu max_us=%llu late=%llu gaps=%llu start=%u/%u mid=%u pair=%u hist=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u",
+                               (unsigned long long)hdr->total_written, (unsigned long long)last, (unsigned long long)s.cnt,
+                               (unsigned long long)s.sum, (unsigned long long)s.mx, (unsigned long long)s.miss,
+                               (unsigned long long)s.gaps, s.startMiss, s.startFrames, s.midMiss, s.pairMiss,
+                               s.hist[0], s.hist[1], s.hist[2], s.hist[3], s.hist[4], s.hist[5], s.hist[6], s.hist[7], s.hist[8],
+                               s.hist[9]);
+        len = w <= 0 ? 0u : (unsigned)w >= cap ? cap - 1u : (unsigned)w;
+    }
+    IOFree(buf, bytes);
+    return len;
+}
+
 static void fuxiLatchDiagLog(unsigned sec)
 {
     if (&native_legacy_phase1_latch_snapshot == nullptr) return;
@@ -794,28 +857,8 @@ static void fuxiLatchDiagLog(unsigned sec)
     }
     const FuxiP1LatchRec *rec = (const FuxiP1LatchRec *)((const uint8_t *)gFuxiLatchBuf + sizeof(FuxiP1Header));
     // Analyze the newest 1024 records (~8.5 s at 120 Hz) so idle gaps in a 2048 window cannot hide active cadence.
-    const uint32_t first = n > 1024u ? n - 1024u : 0u;
-    uint32_t hist[10] = {};
-    uint64_t cnt = 0, sum = 0, mx = 0, mn = 0, miss = 0, gaps = 0;
-    // Late frames split by position after the last idle gap: a motion's first 12 frames, or later; and how often two late frames touch.
-    uint32_t sinceGap = 0, startFrames = 0, startMiss = 0, midMiss = 0, pairMiss = 0;
-    bool prevLate = false;
-    for (uint32_t i = first + 1; i < n; ++i) {
-        uint64_t a = rec[i - 1].latch_confirm_us, b = rec[i].latch_confirm_us;
-        if (!a || b <= a) continue;
-        uint64_t dt = b - a;
-        if (dt > 50000ull) { ++gaps; sinceGap = 0; prevLate = false; continue; }
-        sum += dt; if (dt > mx) mx = dt; if (!mn || dt < mn) mn = dt; ++cnt;
-        unsigned bin = dt < 3000 ? 0 : dt < 5000 ? 1 : dt < 6500 ? 2 : dt < 7600 ? 3 :
-                       dt < 9200 ? 4 : dt < 11000 ? 5 : dt < 14000 ? 6 : dt < 18500 ? 7 :
-                       dt < 30000 ? 8 : 9;
-        hist[bin]++;
-        const bool isLate = dt >= 12500, isStart = gaps && sinceGap < 12u;
-        if (isStart) ++startFrames;
-        if (isLate) { ++miss; ++(isStart ? startMiss : midMiss); if (prevLate) ++pairMiss; }
-        prevLate = isLate;
-        ++sinceGap;
-    }
+    FuxiLatchCadence s;
+    fuxiLatchCadence(rec, n > 1024u ? n - 1024u : 0u, n, s);
     uint64_t latSum = 0, latMax = 0, latCnt = 0;
     for (uint32_t i = 0; i < n; ++i) {
         uint64_t sub = rec[i].flip_submit_us, con = rec[i].latch_confirm_us;
@@ -828,18 +871,18 @@ static void fuxiLatchDiagLog(unsigned sec)
         ? rec[n - 1].latch_confirm_us - rec[0].latch_confirm_us : 0;
     uint64_t submitSpan = (rec[n - 1].flip_submit_us > rec[0].flip_submit_us)
         ? rec[n - 1].flip_submit_us - rec[0].flip_submit_us : 0;
-    uint64_t fps10 = (cnt && sum) ? (cnt * 10000000ull) / sum : 0;
-    uint64_t avg = cnt ? sum / cnt : 0;
+    uint64_t fps10 = (s.cnt && s.sum) ? (s.cnt * 10000000ull) / s.sum : 0;
+    uint64_t avg = s.cnt ? s.sum / s.cnt : 0;
     uint64_t subAvg = (n > 1) ? submitSpan / (n - 1) : 0;
     uint64_t latAvg = latCnt ? latSum / latCnt : 0;
     printf("[fuxi-latch t=%u] n=%u span=%llums fps10=%llu.%llu avg=%uus min=%uus max=%uus miss12.5=%llu gaps50=%llu hist=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u sub_avg=%uus lat_avg=%uus lat_max=%uus flags=%u/%u wr=%llu drop=%u\n",
            sec, n, (unsigned long long)(spanUs / 1000ull), (unsigned long long)(fps10 / 10ull), (unsigned long long)(fps10 % 10ull),
-           (unsigned)avg, (unsigned)mn, (unsigned)mx, (unsigned long long)miss, (unsigned long long)gaps,
-           hist[0], hist[1], hist[2], hist[3], hist[4], hist[5], hist[6], hist[7], hist[8], hist[9],
+           (unsigned)avg, (unsigned)s.mn, (unsigned)s.mx, (unsigned long long)s.miss, (unsigned long long)s.gaps,
+           s.hist[0], s.hist[1], s.hist[2], s.hist[3], s.hist[4], s.hist[5], s.hist[6], s.hist[7], s.hist[8], s.hist[9],
            (unsigned)subAvg, (unsigned)latAvg, (unsigned)latMax,
            rec[n - 1].flags, rec[n - 1].vsync_hz, (unsigned long long)hdr->total_written, hdr->dropped);
-    printf("[fuxi-late t=%u] start=%u/%u mid=%u/%llu pair=%u\n", sec, startMiss, startFrames, midMiss,
-           (unsigned long long)(cnt - startFrames), pairMiss);
+    printf("[fuxi-late t=%u] start=%u/%u mid=%u/%llu pair=%u\n", sec, s.startMiss, s.startFrames, s.midMiss,
+           (unsigned long long)(s.cnt - s.startFrames), s.pairMiss);
     if (&native_legacy_frame_lag != nullptr) {
         printf("[fuxi-sync t=%u] lag=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu",
                sec,

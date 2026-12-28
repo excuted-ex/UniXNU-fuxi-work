@@ -392,6 +392,11 @@ above in the same change.
   the IPE finished exactly 3 jobs per session start (15 in 5 starts), then
   cameracaptured logged NoDataTimeout and restarted. Upstream reports three
   consecutive frames without IPE errors for #113; not yet run here.
+  latch36: `package/LegacyDisplayProbe.cpp` + `package/BootDiagExport.c` add
+  the read-only `kern.fuxi_frames` (frame cadence of the last 10 s of screen
+  activity, computed when read). In a 20 s widget-page test, our own live log
+  stream, shell and spindump took about 38 s of CPU, so they skewed the result;
+  the sysctl replaces the log stream. Host-tested, not yet run on the device.
 
 ## Permanent port infrastructure (not planned for removal)
 
