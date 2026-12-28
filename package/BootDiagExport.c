@@ -131,26 +131,42 @@ SYSCTL_PROC(_kern, OID_AUTO, fuxi_late,
             CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
             fuxi_sysctl_late, "A", "Late frames of the last 10 s");
 
-// Touch report to frame times. Root writes "x1 y1 x2 y2 ms" (1/1000 of the panel, 3000 ms at most) to have the touch thread play a drag.
+// Touch report to frame times of the last 1024 reports (LegacyDisplayProbe.cpp), computed on read.
 static int fuxi_sysctl_touch_lag SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
     char row[512];
+    if (!&fuxi_touch_lag_row || !fuxi_touch_lag_row(row, sizeof(row))) return ENOENT;
+    return sysctl_handle_string(oidp, row, (int)sizeof(row), req);
+}
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_touch_lag,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            fuxi_sysctl_touch_lag, "A", "Touch report to frame times");
+
+// Root writes a drag for the touch thread to play, as one decimal number AABBCCDDD: from BB to CC percent along the panel's height at AA
+// percent of its width, in DDD * 10 ms (300 at most). Negative: along the width at AA percent of the height. fuxi-sh sysctl writes integers.
+static int fuxi_sysctl_touch_play SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
     const int auth = unixnu_require_root(req);
     if (auth) return auth;
-    if (!&fuxi_touch_lag_row || !&native_touch_play || !&native_touch_play_seq) return ENOENT;
-    row[0] = 0;
-    if (!req->newptr) (void)fuxi_touch_lag_row(row, sizeof(row));
-    const int error = sysctl_handle_string(oidp, row, (int)sizeof(row), req);
+    if (!&native_touch_play || !&native_touch_play_seq) return ENOENT;
+    int value = 0;
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
     if (error || !req->newptr) return error;
-    int v[5];
-    if (sscanf(row, "%d %d %d %d %d", &v[0], &v[1], &v[2], &v[3], &v[4]) != 5) return EINVAL;
-    for (unsigned i = 0; i < 5; ++i) native_touch_play[i] = v[i];
+    if (value < -999999999 || value > 999999999) return EINVAL;
+    const int v = value < 0 ? -value : value, across = value < 0;
+    const int at = v / 10000000 * 10, from = v / 100000 % 100 * 10, to = v / 1000 % 100 * 10, ms = v % 1000 * 10;
+    if (ms < 10 || ms > 3000) return EINVAL;
+    native_touch_play[0] = across ? from : at;
+    native_touch_play[1] = across ? at : from;
+    native_touch_play[2] = across ? to : at;
+    native_touch_play[3] = across ? at : to;
+    native_touch_play[4] = ms;
     __atomic_add_fetch(&native_touch_play_seq, 1u, __ATOMIC_RELEASE);
     return 0;
 }
-SYSCTL_PROC(_kern, OID_AUTO, fuxi_touch_lag,
-            CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
-            fuxi_sysctl_touch_lag, "A", "Touch report to frame times");
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_touch_play,
+            CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            fuxi_sysctl_touch_play, "I", "Play a drag from the touch thread");
 
 static int unixnu_prev_panic SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)

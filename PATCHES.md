@@ -484,8 +484,9 @@ above in the same change.
   FuxiFtsTouch after the report-rate patch. The touch thread logs each contact
   set it hands to the HID source; `kern.fuxi_touch_lag` joins that log with the
   frame records (finger down to first frame, age of the newest position at the
-  latch, gaps under a moving finger). Root can write "x1 y1 x2 y2 ms" (1/1000
-  of the panel) to play a drag at the controller's pace through the same path,
+  latch, gaps under a moving finger). A root write to `kern.fuxi_touch_play`
+  (decimal AABBCCDDD, see `package/BootDiagExport.c`) plays a drag at the
+  controller's pace through the same path,
   because `fuxi-sh swipe` injects in user space and skips this driver. Not run
   on the device yet.
 
