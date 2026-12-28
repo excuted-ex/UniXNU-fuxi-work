@@ -390,19 +390,29 @@ above in the same change.
   3dd6e44 (latch33 camera image): preview stays green. IFE ran 603 frames, but
   the IPE finished exactly 3 jobs per session start (15 in 5 starts), then
   cameracaptured logged NoDataTimeout and restarted. Upstream reports three
-  consecutive frames without IPE errors for #113; not yet run here.
+  consecutive frames without IPE errors for #113. Device result of 76a4c1c:
+  black preview, cameracaptured crashes on the first frame of each session
+  (see latch38).
   latch36: `package/LegacyDisplayProbe.cpp` + `package/BootDiagExport.c` add
   the read-only `kern.fuxi_frames` (frame cadence of the last 10 s of screen
   activity, computed when read). In a 20 s widget-page test, our own live log
   stream, shell and spindump took about 38 s of CPU, so they skewed the result;
-  the sysctl replaces the log stream. Host-tested, not yet run on the device.
+  the sysctl replaces the log stream. The sysctl works on the device (28 Dec).
   latch37 (experiment): `patches/drivers/fuxi-camera-ipe-one-in-flight.patch`,
-  applied to FuxiCamera 76a4c1c in CI. On 3dd6e44 the ICP firmware log shows
+  applied to FuxiCamera in CI. On 3dd6e44 the ICP firmware log shows
   "CDM received an invalid command" and frame error 0xa0008, after which the
   IPE stops. All in-flight frames of a stream use the same CDM buffer and
-  scratch memory, so the patch submits a frame only when the IPE is idle. The
-  overlap is a suspect, not a proven cause. `camdbg cfg2 0x4000000` restores
-  it; `camdbg cfg2 0x8000000` also skips frames the app gave no buffer for.
+  scratch memory. The overlap is a suspect, not a proven cause. The patch is
+  off by default (it breaks the 4-frames-in-flight case of cam_darwin_host):
+  `camdbg cfg2 0x4000000` submits a frame only when the IPE is idle, and
+  `camdbg cfg2 0x8000000` skips frames the app gave no buffer for. latch37 was
+  not built.
+  latch38: FuxiCamera 76a4c1c (#113) -> d238be7 (#115). Crash reports from the
+  device (3dd6e44, and the same fault on 76a4c1c): CFDataGetBytePtr(NULL) in
+  CMCapture processBuffer, called by the autofocus processor. The driver
+  announced a frame histogram without its green channel; #114 stops announcing
+  it. #115 turns off horizontal AA on dual-IFE, fixes the AE/AWB statistics
+  layout and drains the IPE before teardown. Not yet run on the device.
 
 ## Permanent port infrastructure (not planned for removal)
 

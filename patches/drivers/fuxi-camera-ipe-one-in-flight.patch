@@ -1,21 +1,6 @@
-diff --git a/include/QcomCamPipeline.h b/include/QcomCamPipeline.h
-index 8094d2e..0493309 100644
---- a/include/QcomCamPipeline.h
-+++ b/include/QcomCamPipeline.h
-@@ -216,6 +216,8 @@ extern "C" {
- #define QCOM_CAM_DBG2_NO_TF_DSX_MFH   (1U << 23) /* TMP_CAMDBG: zero Tf, Dsx, Mfhdr CDM array addrs */
- #define QCOM_CAM_DBG2_SKIP_PST24      (1U << 24) /* TMP_CAMDBG: set PST[1](0x12)/PST[2](0x13) type=SKIP(0xFF) */
- #define QCOM_CAM_DBG2_NO_IPE_SUBMIT   (1U << 25) /* TMP_CAMDBG: skip auto IPE submit for clean icpw/icpgo hot-inject */
-+#define QCOM_CAM_DBG2_IPE_OVERLAP     (1U << 26) /* TMP_CAMDBG: submit IPE frames while another one is in flight */
-+#define QCOM_CAM_DBG2_IPE_NO_SCRATCH  (1U << 27) /* TMP_CAMDBG: skip the IPE when the app has queued no target */
- 
- typedef enum QcomCamHwExecPath {
-     QCOM_CAM_HW_PATH_NONE        = 0,
-diff --git a/src/QcomCamPipeline.c b/src/QcomCamPipeline.c
-index 02471da..a65ea34 100644
---- a/src/QcomCamPipeline.c
-+++ b/src/QcomCamPipeline.c
-@@ -1389,6 +1389,14 @@ static int pipeline_ipe_has_inflight(const QcomCamStreamHwState *hw)
+--- a/src/QcomCamPipeline.c	2026-12-28 14:38:42.000000000 +0300
++++ b/src/QcomCamPipeline.c	2026-12-28 14:43:22.043203846 +0300
+@@ -1403,6 +1403,14 @@
      return 0;
  }
  
@@ -30,7 +15,7 @@ index 02471da..a65ea34 100644
  static int pipeline_ensure_ipe_configured(QcomCamPipeline *p, uint32_t idx,
                                            const QcomCamZeroCopyTarget *target,
                                            int use_bps_tp10)
-@@ -3916,17 +3924,24 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
+@@ -3945,17 +3953,24 @@
  
      /* 4. Path A (IFE VIDEO_FULL UBWC TP10 BUF_DONE -> ICA411 + IPE 680 -> pinned IOSurface(s)) */
      if ((ev & QCOM_CAM_HWEVT_IFE_VIDEO) != 0U && hw->exec_path == QCOM_CAM_HW_PATH_A_IFE_IPE) {
@@ -39,11 +24,11 @@ index 02471da..a65ea34 100644
 -        if (!pipeline_pop_zc_target(hw, &tgt)) {
 -            pipeline_make_scratch_target(hw, m, &tgt);
 -            is_scratch = 1;
-+        /* All IPE frames of a stream use one firmware CDM buffer (OFF_IPE_FW_CDM) and one scratch buffer, and a
-+         * 4096x3072 frame needs 0x14f2190 of the 0x2000000 CDM bytes. Submit only when no IPE frame of any stream is
-+         * in flight; the app's target stays queued for the next frame. */
++        /* All IPE frames of a stream use one firmware CDM buffer (OFF_IPE_FW_CDM) and one scratch buffer. To test whether
++         * that overlap breaks the CDM program, QCOM_CAM_DBG2_IPE_ONE submits only when no IPE frame of any stream is in
++         * flight; the app's target then stays queued for the next frame. Off by default. */
 +        const uint32_t ipe_f2 = __atomic_load_n(&p->dbg_flags2, __ATOMIC_ACQUIRE);
-+        if (((ipe_f2 & QCOM_CAM_DBG2_IPE_OVERLAP) == 0U && pipeline_ipe_any_inflight(p)) ||
++        if (((ipe_f2 & QCOM_CAM_DBG2_IPE_ONE) != 0U && pipeline_ipe_any_inflight(p)) ||
 +            ((ipe_f2 & QCOM_CAM_DBG2_IPE_NO_SCRATCH) != 0U && hw->zc_count == 0U)) {
              hw->scratch_drops++;
 -        }
@@ -65,3 +50,14 @@ index 02471da..a65ea34 100644
                  (void)pipeline_done_push(p, idx, &tgt, -5);
              }
          }
+--- a/include/QcomCamPipeline.h	2026-12-28 14:38:42.000000000 +0300
++++ b/include/QcomCamPipeline.h	2026-12-28 14:43:22.041670149 +0300
+@@ -216,6 +216,8 @@
+ #define QCOM_CAM_DBG2_NO_TF_DSX_MFH   (1U << 23) /* TMP_CAMDBG: zero Tf, Dsx, Mfhdr CDM array addrs */
+ #define QCOM_CAM_DBG2_SKIP_PST24      (1U << 24) /* TMP_CAMDBG: set PST[1](0x12)/PST[2](0x13) type=SKIP(0xFF) */
+ #define QCOM_CAM_DBG2_NO_IPE_SUBMIT   (1U << 25) /* TMP_CAMDBG: skip auto IPE submit for clean icpw/icpgo hot-inject */
++#define QCOM_CAM_DBG2_IPE_ONE         (1U << 26) /* TMP_CAMDBG: submit an IPE frame only when none is in flight */
++#define QCOM_CAM_DBG2_IPE_NO_SCRATCH  (1U << 27) /* TMP_CAMDBG: skip the IPE when the app has queued no target */
+ 
+ typedef enum QcomCamHwExecPath {
+     QCOM_CAM_HW_PATH_NONE        = 0,
