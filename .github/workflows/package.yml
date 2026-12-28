@@ -149,6 +149,9 @@ jobs:
       - name: patch FuxiCamera front IPE input lines
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-front-input.patch"
 
+      - name: patch FuxiCamera IPE ispConfig word 0x284
+        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-ipe-no-ispcfg-284.patch"
+
       - name: select Xcode
         run: |
           XCODE_DEV=""

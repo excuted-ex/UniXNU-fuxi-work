@@ -1,0 +1,39 @@
+--- a/include/QcomCamPipeline.h
++++ b/include/QcomCamPipeline.h
+@@ -219,6 +219,8 @@
+ #define QCOM_CAM_DBG2_IPE_ONE         (1U << 26) /* TMP_CAMDBG: submit an IPE frame only when none is in flight */
+ #define QCOM_CAM_DBG2_IPE_NO_SCRATCH  (1U << 27) /* TMP_CAMDBG: skip the IPE when the app has queued no target */
+ #define QCOM_CAM_DBG2_NO_SOF_ALIGN    (1U << 28) /* TMP_CAMDBG: do not align ultra-wide timestamps to the main camera */
++#define QCOM_CAM_DBG2_ISPCFG_284      (1U << 30) /* TMP_CAMDBG: ispConfig +0x284 = 1 (upstream 2a0da9d) */
++#define QCOM_CAM_DBG2_GAMMA_LINEAR    (1U << 31) /* TMP_CAMDBG: linear IFE gamma on the IPE path, as before 2a0da9d */
+ #define QCOM_CAM_DBG2_TS_DONE         (1U << 29) /* TMP_CAMDBG: stamp frames at completion, as before */
+ 
+ /* Snap a free-running camera's SOF to the nearest frame start of the reference camera.
+--- a/src/QcomCamPipeline.c
++++ b/src/QcomCamPipeline.c
+@@ -401,7 +401,12 @@
+     uint32_t *gam_r = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_R / 4U);
+     uint32_t *gam_g = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_G / 4U);
+     uint32_t *gam_b = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_B / 4U);
+-    qcom_cam_ife780_pack_gamma151_lut(s->sensor_id, gam_r);
++    if (hw->exec_path == QCOM_CAM_HW_PATH_A_IFE_IPE &&
++        (__atomic_load_n(&p->dbg_flags2, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG2_GAMMA_LINEAR) != 0U) {
++        qcom_cam_ife780_pack_gamma151_linear_lut(gam_r);
++    } else {
++        qcom_cam_ife780_pack_gamma151_lut(s->sensor_id, gam_r);
++    }
+     memcpy(gam_g, gam_r, IFE780_GAMMA151_DMI_BYTES);
+     memcpy(gam_b, gam_r, IFE780_GAMMA151_DMI_BYTES);
+     pipe_zero(hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_IHIST_ZERO / 4U), 1024U);
+@@ -2054,6 +2059,11 @@
+     if (dbgf2 != 0U) {
+         QcomCamIpeStripingOutMultiFrame *mf = (QcomCamIpeStripingOutMultiFrame *)(void *)(hw->bufs.icp_work_va + off_stripe);
+         if ((dbgf2 & QCOM_CAM_DBG2_RECALC_0) != 0U) mf->recalculate = 0U;
++        /* fuxi: with ispConfig +0x284 = 1 (upstream 2a0da9d) the IPE's CDM reports an invalid command on the first job
++         * and nothing drains after it. That this word is the cause is not proven: cfg2 bit 30 sets it again. */
++        if (mf->frame.numPassesUsed == 3U && (dbgf2 & QCOM_CAM_DBG2_ISPCFG_284) == 0U) {
++            ((uint32_t *)(void *)mf->ispConfig)[(0x0284U - 4U) / 4U] = 0U;
++        }
+         if ((dbgf2 & QCOM_CAM_DBG2_OLD_FMT) != 0U) {
+             mf->formats[0] = 14; mf->formats[1] = 14;
+             mf->formats[19] = 0; mf->formats[20] = 20; mf->formats[21] = 20;

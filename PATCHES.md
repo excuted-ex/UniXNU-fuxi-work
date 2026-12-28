@@ -451,6 +451,14 @@ above in the same change.
   (cfg2 0x800000, which the rear camera tolerates). That the odd line count is
   the cause is not proven. `camdbg frontin <w<<16|h>` sets another input size at
   run time; 0xcc00990 restores 3264x2448.
+  latch43 result: the rear camera stops after 2-3 IPE jobs (3 of 3 boots; the
+  ICP log says "CDM received an invalid command"); latch40 in the same test
+  finished 84 of 84. So the Slot 1 rects and the front input size are not
+  tested yet.
+  latch44 (experiment): `patches/drivers/fuxi-camera-ipe-no-ispcfg-284.patch`
+  clears ispConfig word 0x284, the only change to the IPE job between the two
+  (upstream 2a0da9d). That it is the cause is not proven: `camdbg cfg2
+  0x40000000` sets it again, `cfg2 0x80000000` restores the linear IFE gamma.
 
 ## Permanent port infrastructure (not planned for removal)
 
