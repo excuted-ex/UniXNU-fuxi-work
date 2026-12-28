@@ -376,8 +376,9 @@ above in the same change.
   default and sent at run time with `kern.fuxi_touch_rate` (or the boot-arg
   `fuxi-touch-rate`). New log lines: [fuxi-touch-iv] (time between real finger
   reports, repeats sent while moving) and [fuxi-late] (late frames at the start
-  of a motion or later). Its effect on the device is not known yet. Remove the
-  patch when upstream FuxiFtsTouch carries the command.
+  of a motion or later). Device result (28 Dec, finger): the command returns 0
+  but changes nothing, report intervals stay 7-9 ms with rate 0 (94.6%) and
+  1 (90.6%). It stays off; only the counters are useful.
 
 ## Permanent port infrastructure (not planned for removal)
 
