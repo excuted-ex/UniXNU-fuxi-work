@@ -379,14 +379,13 @@ above in the same change.
   of a motion or later). Device result (28 Dec, finger): the command returns 0
   but changes nothing, report intervals stay 7-9 ms with rate 0 (94.6%) and
   1 (90.6%). It stays off; only the counters are useful.
-  latch34: `fuxi-staged-apps-browse.patch`, an experiment that does nothing
-  without boot-arg `ls-keep=1`. fuxi-staged-apps-union.patch deletes the
-  LaunchServices store at every boot and lsd rebuilds it (39 s of CPU in the
-  first minute). Keeping it (`ls-keep=1`, latch33) lost every staged system
-  app on the next boot: Weather, Calendar, Notes, Maps, Safari and App Store
-  were refused. The patch clears MNT_DONTBROWSE on the /Applications union,
-  which bindfs forces on. Not yet tested on the device; remove it if the apps
-  are still lost.
+  latch34 (removed): `fuxi-staged-apps-browse.patch` cleared MNT_DONTBROWSE on
+  the /Applications union with boot-arg `ls-keep=1`, to stop lsd losing the
+  staged system apps when its store is kept across boots. Device result (28
+  Dec): the mount no longer showed nobrowse, but Weather, Calendar, Notes,
+  Maps, Safari and App Store were still refused on two boots in a row (lsd 1.2 s
+  of CPU). A normal boot opened all six (lsd 41 s). The store is still deleted
+  at every boot.
   latch35: FuxiCamera 3dd6e44 (#112) -> 76a4c1c (#113). Device result of
   3dd6e44 (latch33 camera image): preview stays green. IFE ran 603 frames, but
   the IPE finished exactly 3 jobs per session start (15 in 5 starts), then
