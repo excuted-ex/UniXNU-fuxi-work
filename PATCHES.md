@@ -435,7 +435,15 @@ above in the same change.
   into the frame metadata; without them iOS cannot pair the main and ultra-wide
   frames. #117 keeps IPE output surfaces below 4 GiB and routes 4096x3072 to one
   IFE, so fuxi-camera-main-single-ife.patch is removed. ArmCpu has 64 SPI slots
-  instead of 24. The timestamp patch is rebased. Not run on the device yet.
+  instead of 24. The timestamp patch is rebased. On the device (28 Dec) 1 of 240
+  main frames is dropped at 30 fps and the preview reaches the display, but it is
+  plain green: iOS gets an empty valid rectangle, its rotation step fails with
+  -12914, and NativeMetal refuses a compute dispatch in the same frames. The
+  front camera still stops after one frame (IPE read hang, firmware 0xa0007).
+  latch43: FuxiCamera b7313ce -> 7e87b79 (#118, #119, #120), which writes the
+  valid rectangles into the frame metadata and corrects the exposure and white
+  balance scale. NativeMetal 702fc29 skips empty dispatches. Not run on the
+  device yet.
 
 ## Permanent port infrastructure (not planned for removal)
 
