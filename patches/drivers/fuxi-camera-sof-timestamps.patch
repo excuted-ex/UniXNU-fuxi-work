@@ -1,16 +1,6 @@
-FuxiCamera: stamp frames with the sensor start time
-
-captureTimestamp was the time the IPE finished. On the device those stamps came
-in bursts (0-3 ms apart, then 30 and 100 ms), and iOS pairs the main and
-ultra-wide frames of its synchronized group by timestamp. Use the CSID SOF latch
-and give an ultra-wide frame the start time of the nearest main frame, because
-the two sensors run free. camdbg cfg2 0x10000000 turns the alignment off, and
-0x20000000 restores completion stamps. The camdbg ipe line gains the SOF age.
-
-diff --color -ru k116/include/FuxiAppleH16Abi.h k118/include/FuxiAppleH16Abi.h
 --- a/include/FuxiAppleH16Abi.h
 +++ b/include/FuxiAppleH16Abi.h
-@@ -1052,6 +1052,7 @@
+@@ -1061,6 +1061,7 @@
                                             uint32_t strobe_cct);
  size_t   fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t frame_seq,
                                   uint8_t is_still, uint16_t out_w, uint16_t out_h,
@@ -18,7 +8,6 @@ diff --color -ru k116/include/FuxiAppleH16Abi.h k118/include/FuxiAppleH16Abi.h
                                   uint8_t *meta_buf, size_t meta_len);
  
  #ifdef __cplusplus
-diff --color -ru k116/include/QcomCamPipeline.h k118/include/QcomCamPipeline.h
 --- a/include/QcomCamPipeline.h
 +++ b/include/QcomCamPipeline.h
 @@ -218,6 +218,12 @@
@@ -50,7 +39,6 @@ diff --color -ru k116/include/QcomCamPipeline.h k118/include/QcomCamPipeline.h
      uint64_t                 last_bps_raw_iova;
      uint32_t                 last_bps_raw_stride;
      uint32_t                 pad1;
-diff --color -ru k116/kernel/FuxiAppleH16CamIn.cpp k118/kernel/FuxiAppleH16CamIn.cpp
 --- a/kernel/FuxiAppleH16CamIn.cpp
 +++ b/kernel/FuxiAppleH16CamIn.cpp
 @@ -1279,9 +1279,33 @@
@@ -113,7 +101,6 @@ diff --color -ru k116/kernel/FuxiAppleH16CamIn.cpp k118/kernel/FuxiAppleH16CamIn
                                  job.meta_surface, job.meta_va, job.meta_len);
              }
              if (job.meta_map) job.meta_map->release();
-diff --color -ru k116/kernel/QcomCameraDarwin.cpp k118/kernel/QcomCameraDarwin.cpp
 --- a/kernel/QcomCameraDarwin.cpp
 +++ b/kernel/QcomCameraDarwin.cpp
 @@ -1683,6 +1683,18 @@
@@ -154,7 +141,6 @@ diff --color -ru k116/kernel/QcomCameraDarwin.cpp k118/kernel/QcomCameraDarwin.c
              __atomic_load_n(&gCam.pipe.dbg_ipe_cfg_rc, __ATOMIC_RELAXED),
              __atomic_load_n(&gCam.pipe.dbg_ipe_sub_rc, __ATOMIC_RELAXED),
              __atomic_load_n(&gCam.pipe.dbg_ipe_cfg_err, __ATOMIC_RELAXED),
-diff --color -ru k116/kernel/QcomCameraDarwin.h k118/kernel/QcomCameraDarwin.h
 --- a/kernel/QcomCameraDarwin.h
 +++ b/kernel/QcomCameraDarwin.h
 @@ -223,6 +223,9 @@
@@ -167,10 +153,9 @@ diff --color -ru k116/kernel/QcomCameraDarwin.h k118/kernel/QcomCameraDarwin.h
  int      qcom_camera_capture_still_zero_copy(uint32_t idx, const QcomCamZeroCopyTarget *target,
                                               uint32_t timeout_ms, uint32_t *out_flash_fired,
                                               uint32_t *out_strobe_ma, uint32_t *out_strobe_cct);
-diff --color -ru k116/src/FuxiAppleH16Abi.c k118/src/FuxiAppleH16Abi.c
 --- a/src/FuxiAppleH16Abi.c
 +++ b/src/FuxiAppleH16Abi.c
-@@ -3911,7 +3911,7 @@
+@@ -3988,7 +3988,7 @@
  
  size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t frame_seq,
                                 uint8_t is_still, uint16_t out_w, uint16_t out_h,
@@ -179,7 +164,7 @@ diff --color -ru k116/src/FuxiAppleH16Abi.c k118/src/FuxiAppleH16Abi.c
  {
      if (ctrl == NULL || meta_buf == NULL || ch >= FUXI_H16_MAX_CHANNELS) {
          return 0U;
-@@ -3967,7 +3967,7 @@
+@@ -4044,7 +4044,7 @@
      snap.manual_focus_tag  = cs->manual_focus_tag;
      snap.af_now_tag        = cs->af_now_tag;
      snap.manual_awb_tag    = cs->manual_awb_tag;
@@ -188,7 +173,6 @@ diff --color -ru k116/src/FuxiAppleH16Abi.c k118/src/FuxiAppleH16Abi.c
      snap.torch_on_ts       = cs->torch_on_ts;
      snap.torch_off_ts      = cs->torch_off_ts;
      snap.preflash_on_ts    = cs->preflash_on_ts;
-diff --color -ru k116/src/QcomCamPipeline.c k118/src/QcomCamPipeline.c
 --- a/src/QcomCamPipeline.c
 +++ b/src/QcomCamPipeline.c
 @@ -126,6 +126,8 @@
@@ -285,34 +269,7 @@ diff --color -ru k116/src/QcomCamPipeline.c k118/src/QcomCamPipeline.c
              (void)pipeline_done_push(p, idx, &hw->active_ife_target, 0);
          }
          if (hw->ife_next_armed) {
-diff --color -ru k116/tests/h16_protocol_host.cpp k118/tests/h16_protocol_host.cpp
---- a/tests/h16_protocol_host.cpp
-+++ b/tests/h16_protocol_host.cpp
-@@ -477,8 +477,10 @@
- 
-     auto *metaBuf = static_cast<uint8_t *>(calloc(1U, 128U * 1024U));
-     assert(metaBuf != nullptr);
--    const size_t mw = fuxi_h16_ctrl_fill_meta(ctrl, 0U, 99U, 1U, 4096U, 3072U, metaBuf, 128U * 1024U);
-+    const size_t mw = fuxi_h16_ctrl_fill_meta(ctrl, 0U, 99U, 1U, 4096U, 3072U, 0x123456789ULL, metaBuf, 128U * 1024U);
-     assert(mw > 0x14000U);
-+    /* The sensor start time goes out as captureTimestamp (+0x04). */
-+    assert(mockGetLe32(metaBuf + 0x04U) == 0x23456789U && mockGetLe32(metaBuf + 0x08U) == 0x1U);
-     const uint32_t off0  = mockGetLe32(metaBuf + 0x14U + 0U * 4U);
-     const uint32_t off1  = mockGetLe32(metaBuf + 0x14U + 1U * 4U);
-     const uint32_t off2  = mockGetLe32(metaBuf + 0x14U + 2U * 4U);
-diff --color -ru k116/tools/check.sh k118/tools/check.sh
---- a/tools/check.sh
-+++ b/tools/check.sh
-@@ -32,7 +32,7 @@
- )
- 
- echo "[1/2] Compiling and running host unit tests (ASan + UBSan + -Werror)..."
--for t in cam_cci_host cam_csiphy_host cam_csid_vfe_host cam_smmu_cdm_host cam_ife780_host cam_icp_ipe_host cam_isp_host cam_focus_host cam_fuxi_host h16_camin_abi_host; do
-+for t in cam_cci_host cam_csiphy_host cam_csid_vfe_host cam_smmu_cdm_host cam_ife780_host cam_icp_ipe_host cam_isp_host cam_focus_host cam_fuxi_host h16_camin_abi_host cam_sof_align_host; do
-   "$CC" $CFLAGS "${CORE_SRCS[@]}" "$ROOT/tests/$t.c" -o "$BUILD/$t"
-   "$BUILD/$t"
- done
---- /dev/null
+--- a/tests/cam_sof_align_host.c
 +++ b/tests/cam_sof_align_host.c
 @@ -0,0 +1,34 @@
 +/* Frame timestamps of the synchronized camera group: the free-running ultra-wide takes the main camera's frame start. */
@@ -349,3 +306,50 @@ diff --color -ru k116/tools/check.sh k118/tools/check.sh
 +    printf("cam_sof_align_host: OK\n");
 +    return 0;
 +}
+--- a/tests/h16_camin_abi_host.c
++++ b/tests/h16_camin_abi_host.c
+@@ -1268,8 +1268,8 @@
+     assert(m0 != NULL && m4 != NULL);
+ 
+     for (uint32_t f = 1U; f <= 3U; ++f) {
+-        assert(fuxi_h16_ctrl_fill_meta(ctrl, FUXI_H16_CH_REAR_WIDE, f, 0U, 2304U, 1650U, m0, FUXI_H16_META_BUF_SIZE) > 0U);
+-        assert(fuxi_h16_ctrl_fill_meta(ctrl, FUXI_H16_CH_REAR_ULTRAWIDE, f, 0U, 2304U, 1650U, m4, FUXI_H16_META_BUF_SIZE) > 0U);
++        assert(fuxi_h16_ctrl_fill_meta(ctrl, FUXI_H16_CH_REAR_WIDE, f, 0U, 2304U, 1650U, 0ULL, m0, FUXI_H16_META_BUF_SIZE) > 0U);
++        assert(fuxi_h16_ctrl_fill_meta(ctrl, FUXI_H16_CH_REAR_ULTRAWIDE, f, 0U, 2304U, 1650U, 0ULL, m4, FUXI_H16_META_BUF_SIZE) > 0U);
+         const uint8_t *s0_w = m0 + rd32(m0, 0x14U);
+         const uint8_t *s0_u = m4 + rd32(m4, 0x14U);
+         const uint32_t sw_w = rd32(s0_w, 0x01F8U);
+@@ -1283,7 +1283,7 @@
+     }
+ 
+     /* Standalone front camera (ch2) outside sync group leaves Slot 0 +0x1F8 == 0 */
+-    assert(fuxi_h16_ctrl_fill_meta(ctrl, FUXI_H16_CH_FRONT, 1U, 0U, 1920U, 1440U, m0, FUXI_H16_META_BUF_SIZE) > 0U);
++    assert(fuxi_h16_ctrl_fill_meta(ctrl, FUXI_H16_CH_FRONT, 1U, 0U, 1920U, 1440U, 0ULL, m0, FUXI_H16_META_BUF_SIZE) > 0U);
+     assert(rd32(m0 + rd32(m0, 0x14U), 0x01F8U) == 0U);
+ 
+     free(m0);
+--- a/tests/h16_protocol_host.cpp
++++ b/tests/h16_protocol_host.cpp
+@@ -477,8 +477,10 @@
+ 
+     auto *metaBuf = static_cast<uint8_t *>(calloc(1U, 128U * 1024U));
+     assert(metaBuf != nullptr);
+-    const size_t mw = fuxi_h16_ctrl_fill_meta(ctrl, 0U, 99U, 1U, 4096U, 3072U, metaBuf, 128U * 1024U);
++    const size_t mw = fuxi_h16_ctrl_fill_meta(ctrl, 0U, 99U, 1U, 4096U, 3072U, 0x123456789ULL, metaBuf, 128U * 1024U);
+     assert(mw > 0x14000U);
++    /* The sensor start time goes out as captureTimestamp (+0x04). */
++    assert(mockGetLe32(metaBuf + 0x04U) == 0x23456789U && mockGetLe32(metaBuf + 0x08U) == 0x1U);
+     const uint32_t off0  = mockGetLe32(metaBuf + 0x14U + 0U * 4U);
+     const uint32_t off1  = mockGetLe32(metaBuf + 0x14U + 1U * 4U);
+     const uint32_t off2  = mockGetLe32(metaBuf + 0x14U + 2U * 4U);
+--- a/tools/check.sh
++++ b/tools/check.sh
+@@ -32,7 +32,7 @@
+ )
+ 
+ echo "[1/2] Compiling and running host unit tests (ASan + UBSan + -Werror)..."
+-for t in cam_cci_host cam_csiphy_host cam_csid_vfe_host cam_smmu_cdm_host cam_ife780_host cam_icp_ipe_host cam_isp_host cam_focus_host cam_fuxi_host h16_camin_abi_host; do
++for t in cam_cci_host cam_csiphy_host cam_csid_vfe_host cam_smmu_cdm_host cam_ife780_host cam_icp_ipe_host cam_isp_host cam_focus_host cam_fuxi_host h16_camin_abi_host cam_sof_align_host; do
+   "$CC" $CFLAGS "${CORE_SRCS[@]}" "$ROOT/tests/$t.c" -o "$BUILD/$t"
+   "$BUILD/$t"
+ done

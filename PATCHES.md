@@ -426,8 +426,16 @@ above in the same change.
   sensor start time from the CSID latch instead of the time the IPE finished,
   and ultra-wide frames take the start time of the nearest main frame (`camdbg
   cfg2 0x10000000` turns that off, `0x20000000` restores completion stamps).
-  latch39 NativeMetal: MTLPixelFormat 540/543 bind read-only. Both target the
-  black preview; neither has run on the device yet.
+  latch39 NativeMetal: MTLPixelFormat 540/543 bind read-only. On the device
+  (28 Dec) iOS logs no dropped preview frame (638 with latch38) and no refused
+  540/543 texture, but the rear preview is still black, the main camera runs at
+  22.6 fps, and the front camera shows a green picture and stops after one frame.
+  latch40: FuxiCamera d238be7 -> b7313ce (#116, #117) and ArmCpu 3c8744f ->
+  eac4e92 (#18). #116 writes the multi-camera sync ID and primary-stream flag
+  into the frame metadata; without them iOS cannot pair the main and ultra-wide
+  frames. #117 keeps IPE output surfaces below 4 GiB and routes 4096x3072 to one
+  IFE, so fuxi-camera-main-single-ife.patch is removed. ArmCpu has 64 SPI slots
+  instead of 24. The timestamp patch is rebased. Not run on the device yet.
 
 ## Permanent port infrastructure (not planned for removal)
 
