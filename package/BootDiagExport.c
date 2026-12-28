@@ -230,7 +230,7 @@ static int unixnu_fuxi_cam_dbg SYSCTL_HANDLER_ARGS {
     const int auth = unixnu_require_root(req);
     if (auth) return auth;
     if (!&qcom_camera_dbg_cmd) return ENOTSUP;
-    char in[160];
+    char in[512];
     in[0] = '\0';
     if (req->newptr && req->newlen > 0) {
         size_t n = req->newlen;

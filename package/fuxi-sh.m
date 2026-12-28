@@ -2066,7 +2066,7 @@ static int cmdExit(int argc, char **argv) {
 
 /* TMP_CAMDBG: temporary live camera debug builtin (removed after bring-up) */
 static int cmdCamdbg(int argc, char **argv) {
-    char in[160];
+    char in[512];
     size_t pos = 0;
     in[0] = '\0';
     for (int i = 1; i < argc; ++i) {

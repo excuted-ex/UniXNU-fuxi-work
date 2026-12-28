@@ -365,6 +365,11 @@ above in the same change.
   instead of 6, gamed stays up with no abort; late frames 7.4%, fps 110.6 and
   d1 peaks 84.8/91.5 C are within the latch30 spread. /usr/lib, /usr/sbin and
   /System/Library/Extensions still list only the runtime files.
+  latch32: FuxiCamera 22dc46b (#92) -> 3dd6e44 (#112), upstream's 3-pass IPE,
+  native 4096x3072 dual-IFE and per-slot IPE DMI work; camdbg input 160 -> 512
+  bytes as upstream. cameracaptured stays in always_disabled_jobs (P-010); the
+  camera is tested with a separate `enable-jobs=com.apple.cameracaptured`
+  image. Upstream's host suites pass here; not yet run on the device.
 
 ## Permanent port infrastructure (not planned for removal)
 
