@@ -444,6 +444,13 @@ above in the same change.
   valid rectangles into the frame metadata and corrects the exposure and white
   balance scale. NativeMetal 702fc29 skips empty dispatches. Not run on the
   device yet.
+  latch43 (experiment): `patches/drivers/fuxi-camera-front-input.patch`. The IPE
+  reads 2432 instead of 2448 lines of a front frame, so that the 1/16 image has
+  an even number of lines (152; 153 was declared as 154). The first 3264x2448
+  frame hangs in the IPE read stage, also with the TF/DSX/MFHDR programs off
+  (cfg2 0x800000, which the rear camera tolerates). That the odd line count is
+  the cause is not proven. `camdbg frontin <w<<16|h>` sets another input size at
+  run time; 0xcc00990 restores 3264x2448.
 
 ## Permanent port infrastructure (not planned for removal)
 

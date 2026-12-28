@@ -146,6 +146,9 @@ jobs:
       - name: patch FuxiCamera sensor start timestamps
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-sof-timestamps.patch"
 
+      - name: patch FuxiCamera front IPE input lines
+        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-front-input.patch"
+
       - name: select Xcode
         run: |
           XCODE_DEV=""
