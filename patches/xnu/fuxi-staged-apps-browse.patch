@@ -1,0 +1,30 @@
+Experiment, inert without boot-arg ls-keep=1: show the /Applications union of the staged system apps without MNT_DONTBROWSE.
+Device, 28 Dec: with ls-keep=1 alone the kept LaunchServices store loses every staged app on the next boot.
+
+--- a/bsd/miscfs/bindfs/bind_vfsops.c
++++ b/bsd/miscfs/bindfs/bind_vfsops.c
+@@ -71,6 +71,7 @@
+ #include <sys/vnode.h>
+ #include <sys/vnode_internal.h>
+ #include <security/mac_internal.h>
++#include <pexpert/pexpert.h> /* PE_parse_boot_argn */
+ 
+ #include <sys/param.h>
+ 
+@@ -282,6 +283,16 @@
+ 
+ 	sp->f_flags = flags;
+ 
++	/* fuxi experiment, only with boot-arg ls-keep=1: lsd reads its saved store back as if the apps of a hidden volume were gone, so the
++	 * staged system apps (a union over /Applications) stop opening on the next boot. Show that one mount as an ordinary volume. */
++	uint32_t keep_store = 0;
++	if (native_bindfs_boot_mount && !strcmp(sp->f_mntonname, "/Applications") &&
++	    PE_parse_boot_argn("ls-keep", &keep_store, sizeof(keep_store)) && keep_store == 1) {
++		flags &= ~MNT_DONTBROWSE;
++		vfs_clearflags(mp, MNT_DONTBROWSE);
++		sp->f_flags = flags;
++	}
++
+ 	xmp->bindm_flags = BINDM_CASEINSENSITIVE; /* default to case insensitive */
+ 	if (native_bindfs_boot_mount) {
+ 		xmp->bindm_flags |= BINDM_FORCE_ROOT;

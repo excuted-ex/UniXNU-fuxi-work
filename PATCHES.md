@@ -379,6 +379,14 @@ above in the same change.
   of a motion or later). Device result (28 Dec, finger): the command returns 0
   but changes nothing, report intervals stay 7-9 ms with rate 0 (94.6%) and
   1 (90.6%). It stays off; only the counters are useful.
+  latch34: `fuxi-staged-apps-browse.patch`, an experiment that does nothing
+  without boot-arg `ls-keep=1`. fuxi-staged-apps-union.patch deletes the
+  LaunchServices store at every boot and lsd rebuilds it (39 s of CPU in the
+  first minute). Keeping it (`ls-keep=1`, latch33) lost every staged system
+  app on the next boot: Weather, Calendar, Notes, Maps, Safari and App Store
+  were refused. The patch clears MNT_DONTBROWSE on the /Applications union,
+  which bindfs forces on. Not yet tested on the device; remove it if the apps
+  are still lost.
 
 ## Permanent port infrastructure (not planned for removal)
 
