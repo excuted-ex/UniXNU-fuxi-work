@@ -497,7 +497,8 @@ above in the same change.
     channels twice. A dark frame then shows as flat green. Test on a latch46
     image with only the eight text fixups: the flat colour changed from
     (0, 223, 118) to (115, 173, 0), as one pass less of that shift predicts.
-  Host tests: 14 of 14 pass. Not run on the device yet.
+  Host tests: 14 of 14 pass. Runs on the device (29 Dec): the rear preview shows
+  a live picture (torch on in a dark room), 118 of 119 frames, no error.
   latch49: `patches/drivers/fuxi-camera-ipe-input-width.patch`. The IPE reads the
   next smaller input width of 1920, 2400, 3200 and 4000. Every front camera job
   failed with 0xa0007 because the driver's stripe layout does not work for 3264
