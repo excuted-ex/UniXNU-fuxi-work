@@ -1,0 +1,70 @@
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+index 2f3f762..05b4cab 100644
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -2927,6 +2927,7 @@ public:
+                 noteScanTaken(request,&scanBlank);
+                 native_legacy_swap_stage(1);
+                 native_legacy_direct[0]=native_legacy_direct[0]+1;
++                notePhase1LayersFlip(request,0u);
+                 stat(9);note(4,-1,request);noteFlipDelay(request);
+                 shadowValid=false;latchRequest=request;transferred=true;
+                 latchStart=mach_absolute_time();armLatchTimer(true);
+@@ -3076,6 +3077,7 @@ public:
+                 noteScanTaken(request,scanPage);
+                 native_legacy_swap_stage(1);
+                 native_legacy_direct[0]=native_legacy_direct[0]+1;countFormat(5);
++                notePhase1LayersFlip(request,updatedCount);
+                 stat(9);note(4,slots[0],request);noteFlipDelay(request);
+                 shadowValid=false;latchRequest=request;transferred=true;
+                 latchStart=mach_absolute_time();armLatchTimer(true);
+@@ -3101,6 +3103,15 @@ public:
+         mlSyncValidatedState();
+         return true;
+     }
++    // The multi-layer path presents through flipLayers() and never reached the phase-1 bookkeeping of the single-layer path, so its latch
++    // records had no flip time, request time or fence wait. fencedLayers=0: nothing in this swap waited for the GPU.
++    void notePhase1LayersFlip(const OriginalLegacySwapRequest *request,unsigned fencedLayers) {
++        if(!phase1)return;
++        const uint64_t since=mlSinceValidated(request),now=nowUs();
++        pendingFlipSubmitUs=now;
++        pendingFenceWaitUs=fencedLayers?lastFenceWaitUs:0u;
++        obsValidatedUs=(since && since<now)?now-since:0;
++    }
+     void kickOnce() {
+         unsigned enabled=1;PE_parse_boot_argn("offline-legacy-transfer",&enabled,sizeof(enabled));
+         stat(1);
+diff --git a/Test/check-multilayer.py b/Test/check-multilayer.py
+index 20c5287..89889c3 100644
+--- a/Test/check-multilayer.py
++++ b/Test/check-multilayer.py
+@@ -411,7 +411,7 @@ struct Display {
+     bool gopVsyncPll = false, gopLatch2Stage = false, vsyncArmed = false, vsyncWantedFlag = false;
+     bool timedKickDeferred = false, stagedReady = false, hasPrevConfirmedHash = false;
+     int shownSlot = -1, pendingSlot = -1, stagedSlot = -1;
+-    uint32_t shownStride = 0, pendingObs5FrameId = 0, pendingFenceWaitUs = 0, obsContentGen = 0;
++    uint32_t shownStride = 0, pendingObs5FrameId = 0, pendingFenceWaitUs = 0, lastFenceWaitUs = 0, obsContentGen = 0;
+     uint8_t pendingDigestFlags = 0;
+     unsigned vsyncHz = 120u;
+     uint64_t directClock = 0, traceNextRequest = 0, latchStart = 0, vsyncPllAnchor = 0, lastConfirmedLatchUs = 0;
+@@ -617,6 +617,9 @@ int main() {
+     /* Note: completed=0x80000001 has bit 0 set, but surfaces[0]!=nullptr -> MUST stay active! */
+     auto req4 = makeMlReq(lSurfs, sRects, dRects, 0x8000000fU, 0x80000001U, 0xff112233U);
+     assert(d.validateSwapMultiLayer(&req4));
++    /* Phase-1 record: request time, flip time and GPU wait of a multi-layer flip. */
++    d.phase1 = true; d.lastFenceWaitUs = 4321u;
++    const uint64_t reqUs = gNowUs; gNowUs += 2500;
+     gB.presentCalls = 0; gB.reserveCalls = 0; d.armLatchCalls = 0;
+     assert(d.kickOnceMultiLayer(&req4));
+     assert(gB.presentCalls == 1);
+@@ -624,6 +627,10 @@ int main() {
+     assert(gB.lastBg == 0xff112233U);
+     assert(gB.reserveCalls == 2); // 1x reserve(prepCount=1) before fence + 1x release(0) after flip!
+     assert(d.latchRequest == &req4 && d.armLatchCalls == 1);
++    assert(d.obsValidatedUs == reqUs && d.pendingFlipSubmitUs == reqUs + 2500 && d.pendingFenceWaitUs == 4321u);
++    d.notePhase1LayersFlip(&req4, 0u);
++    assert(d.pendingFenceWaitUs == 0u); // a swap that waited for no GPU work reports no wait
++    d.phase1 = false;
+     assert(state.pendingHasCounter && state.pendingStartCounter == 100);
+ 
+     /* Simulate real latchTick() with CMD-mode frameCounter + CTL_FLUSH ordering (no double-pollLatched wipe!). */

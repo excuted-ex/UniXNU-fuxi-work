@@ -459,6 +459,11 @@ above in the same change.
   clears ispConfig word 0x284, the only change to the IPE job between the two
   (upstream 2a0da9d). That it is the cause is not proven: `camdbg cfg2
   0x40000000` sets it again, `cfg2 0x80000000` restores the linear IFE gamma.
+  latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
+  applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
+  path now records the request time, flip time and GPU fence wait, so
+  `kern.fuxi_frames` can tell the cause of a late frame. Remove once upstream
+  fills these fields. Not run on the device yet.
 
 ## Permanent port infrastructure (not planned for removal)
 
