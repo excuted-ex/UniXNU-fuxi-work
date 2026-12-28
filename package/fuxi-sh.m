@@ -21,6 +21,7 @@
 #include <poll.h>
 #include <pwd.h>
 #include <signal.h>
+#include <sys/attr.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1236,6 +1237,22 @@ static int cmdStat(int argc, char **argv) {
         printf("  File: %s\n  Size: %lld  Mode: %s (%04o)  Uid: %u  Gid: %u  Links: %u  Mtime: %ld\n",
                argv[i], (long long)st.st_size, mode, (unsigned)(st.st_mode & 07777),
                st.st_uid, st.st_gid, (unsigned)st.st_nlink, (long)st.st_mtime);
+        // Volume identity as LaunchServices can see it: a bundle whose volume looks new after a boot loses its registration.
+        struct statfs fs;
+        if (statfs(argv[i], &fs) != 0) continue;
+        struct attrlist want;
+        memset(&want, 0, sizeof(want));
+        want.bitmapcount = ATTR_BIT_MAP_COUNT;
+        want.volattr = ATTR_VOL_INFO | ATTR_VOL_UUID;
+        struct { uint32_t length; unsigned char uuid[16]; } __attribute__((aligned(4), packed)) vol;
+        memset(&vol, 0, sizeof(vol));
+        char uuid[33] = "none";
+        if (getattrlist(fs.f_mntonname, &want, &vol, sizeof(vol), 0) == 0) {
+            for (int k = 0; k < 16; ++k) snprintf(uuid + 2 * k, 3, "%02x", vol.uuid[k]);
+        }
+        printf("  Dev: %#x  Ino: %llu  Birth: %ld  Fs: %s  Fsid: %#x/%#x  Flags: %#x  Vol: %s  On: %s\n",
+               (unsigned)st.st_dev, (unsigned long long)st.st_ino, (long)st.st_birthtime, fs.f_fstypename,
+               (unsigned)fs.f_fsid.val[0], (unsigned)fs.f_fsid.val[1], (unsigned)fs.f_flags, uuid, fs.f_mntonname);
     }
     return rc;
 }

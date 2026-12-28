@@ -101,7 +101,7 @@ SYSCTL_PROC(_kern, OID_AUTO, fuxi_touch_rate,
 // Frame cadence of the last 10 s of screen activity (LegacyDisplayProbe.cpp), computed on read.
 static int fuxi_sysctl_frames SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
-    char row[384];
+    char row[512];
     if (!&fuxi_frames_row || !fuxi_frames_row(10000u, row, sizeof(row))) return ENOENT;
     return sysctl_handle_string(oidp, row, (int)sizeof(row), req);
 }

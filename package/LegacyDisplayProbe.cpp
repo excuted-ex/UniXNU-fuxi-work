@@ -770,12 +770,13 @@ static void fuxiGpuJobsLog(unsigned sec)
 
 // Cadence of the records after `first`. Late frames are split by position after the last idle gap: a motion's first 12 frames, or
 // later; pairMiss counts late frames that follow a late frame. Each late frame has one cause: the GPU fence held the flip for 4 ms
-// or more, else the swap request itself came late, else the display missed a request that was on time.
+// or more; the flip was on time and the latch missed it (display); the swap request came late; the request was on time but the flip
+// was not (queue); or the flip was late and the record has no request time (unknown).
 struct FuxiLatchCadence {
     uint32_t hist[10];
     uint64_t cnt, sum, mx, mn, miss, gaps;
     uint32_t startFrames, startMiss, midMiss, pairMiss;
-    uint32_t lateGpu, lateRequest, lateDisplay;
+    uint32_t lateGpu, lateRequest, lateDisplay, lateQueue, lateUnknown;
     uint64_t fenceSum;
 };
 static void fuxiLatchCadence(const FuxiP1LatchRec *rec, uint32_t first, uint32_t n, FuxiLatchCadence &s)
@@ -798,9 +799,12 @@ static void fuxiLatchCadence(const FuxiP1LatchRec *rec, uint32_t first, uint32_t
         if (isLate) { ++s.miss; ++(isStart ? s.startMiss : s.midMiss); if (prevLate) ++s.pairMiss; }
         if (isLate) {
             const uint64_t va = rec[i - 1].validated_us, vb = rec[i].validated_us;
+            const uint64_t fa = rec[i - 1].flip_submit_us, fb = rec[i].flip_submit_us;
             if (rec[i].fence_wait_us >= 4000u) ++s.lateGpu;
-            else if (va && vb > va && vb - va >= 12500) ++s.lateRequest;
-            else ++s.lateDisplay;
+            else if (fa && fb > fa && fb - fa < 12500) ++s.lateDisplay;
+            else if (!va || !vb) ++s.lateUnknown;
+            else if (vb > va && vb - va >= 12500) ++s.lateRequest;
+            else ++s.lateQueue;
         }
         s.fenceSum += rec[i].fence_wait_us;
         prevLate = isLate;
@@ -829,12 +833,12 @@ extern "C" unsigned fuxi_frames_row(unsigned window_ms, char *out, unsigned cap)
         FuxiLatchCadence s;
         fuxiLatchCadence(rec, first, n, s);
         const int w = snprintf(out, cap,
-                               "wr=%llu last_us=%llu frames=%llu active_us=%llu max_us=%llu late=%llu gaps=%llu start=%u/%u mid=%u pair=%u hist=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u cause_gpu=%u cause_req=%u cause_disp=%u fence_avg_us=%llu",
+                               "wr=%llu last_us=%llu frames=%llu active_us=%llu max_us=%llu late=%llu gaps=%llu start=%u/%u mid=%u pair=%u hist=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u cause_gpu=%u cause_req=%u cause_disp=%u cause_queue=%u cause_unk=%u fence_avg_us=%llu",
                                (unsigned long long)hdr->total_written, (unsigned long long)last, (unsigned long long)s.cnt,
                                (unsigned long long)s.sum, (unsigned long long)s.mx, (unsigned long long)s.miss,
                                (unsigned long long)s.gaps, s.startMiss, s.startFrames, s.midMiss, s.pairMiss,
                                s.hist[0], s.hist[1], s.hist[2], s.hist[3], s.hist[4], s.hist[5], s.hist[6], s.hist[7], s.hist[8],
-                               s.hist[9], s.lateGpu, s.lateRequest, s.lateDisplay,
+                               s.hist[9], s.lateGpu, s.lateRequest, s.lateDisplay, s.lateQueue, s.lateUnknown,
                                (unsigned long long)(s.cnt ? s.fenceSum / s.cnt : 0));
         len = w <= 0 ? 0u : (unsigned)w >= cap ? cap - 1u : (unsigned)w;
     }
