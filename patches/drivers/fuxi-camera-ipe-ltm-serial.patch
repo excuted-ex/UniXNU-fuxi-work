@@ -27,10 +27,25 @@ index a002ee4..3089dd0 100644
      w[0x147CU / 4U] = ltm_on;
  
 diff --git a/src/QcomCamPipeline.c b/src/QcomCamPipeline.c
-index 8010f77..c0a6f60 100644
+index 8010f77..93cc6f4 100644
 --- a/src/QcomCamPipeline.c
 +++ b/src/QcomCamPipeline.c
-@@ -4032,11 +4032,12 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
+@@ -1441,14 +1441,6 @@ static int pipeline_ipe_has_inflight(const QcomCamStreamHwState *hw)
+     return 0;
+ }
+ 
+-static int pipeline_ipe_any_inflight(const QcomCamPipeline *p)
+-{
+-    for (uint32_t i = 0U; i < QCOM_CAM_ACTIVE_STREAMS; i++) {
+-        if (pipeline_ipe_has_inflight(&p->streams[i].hw)) return 1;
+-    }
+-    return 0;
+-}
+-
+ static int pipeline_ensure_ipe_configured(QcomCamPipeline *p, uint32_t idx,
+                                           const QcomCamZeroCopyTarget *target,
+                                           int use_bps_tp10)
+@@ -4032,11 +4024,13 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
  
      /* 4. Path A (IFE VIDEO_FULL UBWC TP10 BUF_DONE -> ICA411 + IPE 680 -> pinned IOSurface(s)) */
      if ((ev & QCOM_CAM_HWEVT_IFE_VIDEO) != 0U && hw->exec_path == QCOM_CAM_HW_PATH_A_IFE_IPE) {
@@ -39,11 +54,12 @@ index 8010f77..c0a6f60 100644
 -         * flight; the app's target then stays queued for the next frame. Off by default. */
 +        /* All IPE frames of a stream use one firmware CDM buffer (OFF_IPE_FW_CDM, up to 22 MiB per frame) and one scratch
 +         * buffer. A second frame in flight overwrites the first one's program: the firmware then parses past the end of the
-+         * work buffer and dies (Exception 13). Submit only when no IPE frame of any stream is in flight; the app's target
-+         * stays queued for the next frame. QCOM_CAM_DBG2_IPE_MULTI restores the overlap. */
++         * work buffer and dies (Exception 13). Submit only when this stream has no IPE frame in flight; the app's target
++         * stays queued for the next frame. Other streams have their own work buffer and do not count: waiting for them let
++         * one stream take every turn and starve the other. QCOM_CAM_DBG2_IPE_MULTI restores the overlap. */
          const uint32_t ipe_f2 = __atomic_load_n(&p->dbg_flags2, __ATOMIC_ACQUIRE);
 -        if (((ipe_f2 & QCOM_CAM_DBG2_IPE_ONE) != 0U && pipeline_ipe_any_inflight(p)) ||
-+        if (((ipe_f2 & QCOM_CAM_DBG2_IPE_MULTI) == 0U && pipeline_ipe_any_inflight(p)) ||
++        if (((ipe_f2 & QCOM_CAM_DBG2_IPE_MULTI) == 0U && pipeline_ipe_has_inflight(hw)) ||
              ((ipe_f2 & QCOM_CAM_DBG2_IPE_NO_SCRATCH) != 0U && hw->zc_count == 0U)) {
              hw->scratch_drops++;
          } else {

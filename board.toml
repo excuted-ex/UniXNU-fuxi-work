@@ -171,6 +171,18 @@ text_fixups = [
   # hardcoded mov w0, #1; ret -> mov w0, #0; ret so WeatherUI uses native sRGB (Adreno 740 has no HW XR10).
   "dyld_shared_cache_arm64e.28,39663e8,20008052,00008052",
   "dyld_shared_cache_arm64e.28,39663f0,20008052,00008052",
+  # V57AP (24A446) CMCapture dual-camera preview stitching: with fuxi's frame metadata BWPreviewStitcherNode computes
+  # a zero-height rotation rect and VideoToolbox returns -12914 (green viewfinder), so previews render each camera on
+  # its own. BWPreviewStitcherNode, _multiCameraStitchingEnabled reads after configuration -> 0:
+  "dyld_shared_cache_arm64e.13,ce638,08014039,08008052",
+  "dyld_shared_cache_arm64e.13,cff40,21010054,09000014",
+  "dyld_shared_cache_arm64e.13,d0dbc,08014039,08008052",
+  "dyld_shared_cache_arm64e.13,212ee0,08014039,08008052",
+  "dyld_shared_cache_arm64e.13,324280,08014039,08008052",
+  # BWPreviewStitcherRenderer init: store 0 in _multiCameraStitchingEnabled, derive the two dependent fields as if 1.
+  "dyld_shared_cache_arm64e.13,1f29ec,78a20039,7fa20039",
+  "dyld_shared_cache_arm64e.13,1f2a3c,68a24039,28008052",
+  "dyld_shared_cache_arm64e.13,1f2a88,68a24039,28008052",
 ]
 # Static switches (owner-staged-apps, owner-dataprotect, uefi-watchdog, timebase-user, cs-lazy,
 # armcpu-edge, armcpu-psci-idle, wifi-aspm, native-ufs-ah8, vsync-fixed, boot-payload-release,

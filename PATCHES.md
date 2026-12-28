@@ -473,6 +473,24 @@ above in the same change.
      flight one failure kills the ICP firmware (Exception 13, it reads past the
      end of the work buffer). The driver now submits only when the IPE is idle;
      `camdbg cfg2 0x4000000` restores the overlap.
+  Host tests: 14 of 14 pass.
+  Device result (28-29 Dec, latch46): rear jobs finish without errors on most
+  boots (245 of 247 frames at 24-25 fps; 224 of 225; 478 of 479), one boot failed
+  every job (cause unknown). Rule 2 counted the jobs of all streams, so in two
+  sessions one stream took every turn and the other stopped (283 jobs, then
+  none). The preview stayed flat green although the jobs were good. The front
+  camera fails every job (0xa0007, 3264x2432 -> 2112x2112).
+
+  latch48:
+  - `fuxi-camera-ipe-ltm-serial.patch`: only a job of the same stream blocks the
+    next one. Each stream has its own work buffer, so streams do not conflict.
+  - FuxiCamera 7e87b79 -> 165dc3e (UniXNU): zoom factor in the frame metadata is
+    UQ6.10 (the preview crop was about 4x too tight), IMX800 exposure, gain and
+    temperature follow the sensor manual. All five local patches still apply.
+  - `board.toml` text_fixups: eight CMCapture words from UniXNU-fuxi b2ebe07 turn
+    the dual-camera preview stitching off. It computes a zero-height rotation
+    rectangle, which gives the flat green preview. Upstream saw a normal picture
+    after clearing the same fields at run time; the fixup form is unverified.
   Host tests: 14 of 14 pass. Not run on the device yet.
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
