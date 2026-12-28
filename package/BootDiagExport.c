@@ -25,6 +25,9 @@ extern volatile int native_touch_rate_req __attribute__((weak_import));
 extern volatile int native_touch_rate_state[3] __attribute__((weak_import));
 extern unsigned fuxi_frames_row(unsigned window_ms, char *out, unsigned cap) __attribute__((weak_import));
 extern unsigned fuxi_late_row(unsigned window_ms, char *out, unsigned cap) __attribute__((weak_import));
+extern unsigned fuxi_touch_lag_row(char *out, unsigned cap) __attribute__((weak_import));
+extern volatile int native_touch_play[5] __attribute__((weak_import));
+extern volatile uint32_t native_touch_play_seq __attribute__((weak_import));
 /* TMP_CAMDBG */
 extern int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap) __attribute__((weak_import));
 
@@ -127,6 +130,27 @@ static int fuxi_sysctl_late SYSCTL_HANDLER_ARGS {
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_late,
             CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
             fuxi_sysctl_late, "A", "Late frames of the last 10 s");
+
+// Touch report to frame times. Root writes "x1 y1 x2 y2 ms" (1/1000 of the panel, 3000 ms at most) to have the touch thread play a drag.
+static int fuxi_sysctl_touch_lag SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    char row[512];
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    if (!&fuxi_touch_lag_row || !&native_touch_play || !&native_touch_play_seq) return ENOENT;
+    row[0] = 0;
+    if (!req->newptr) (void)fuxi_touch_lag_row(row, sizeof(row));
+    const int error = sysctl_handle_string(oidp, row, (int)sizeof(row), req);
+    if (error || !req->newptr) return error;
+    int v[5];
+    if (sscanf(row, "%d %d %d %d %d", &v[0], &v[1], &v[2], &v[3], &v[4]) != 5) return EINVAL;
+    for (unsigned i = 0; i < 5; ++i) native_touch_play[i] = v[i];
+    __atomic_add_fetch(&native_touch_play_seq, 1u, __ATOMIC_RELEASE);
+    return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_touch_lag,
+            CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            fuxi_sysctl_touch_lag, "A", "Touch report to frame times");
 
 static int unixnu_prev_panic SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)

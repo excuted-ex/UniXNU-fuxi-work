@@ -478,7 +478,16 @@ above in the same change.
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so
   `kern.fuxi_frames` can tell the cause of a late frame. Remove once upstream
-  fills these fields. Not run on the device yet.
+  fills these fields. Runs on the device (28 Dec): most late frames are late
+  requests, few are GPU or display.
+  latch47 (diagnostic): `patches/drivers/fuxi-fts-touch-lag.patch`, applied to
+  FuxiFtsTouch after the report-rate patch. The touch thread logs each contact
+  set it hands to the HID source; `kern.fuxi_touch_lag` joins that log with the
+  frame records (finger down to first frame, age of the newest position at the
+  latch, gaps under a moving finger). Root can write "x1 y1 x2 y2 ms" (1/1000
+  of the panel) to play a drag at the controller's pace through the same path,
+  because `fuxi-sh swipe` injects in user space and skips this driver. Not run
+  on the device yet.
 
 ## Permanent port infrastructure (not planned for removal)
 

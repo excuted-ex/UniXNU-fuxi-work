@@ -1,0 +1,112 @@
+diff --git a/FuxiTouchProbe.cpp b/FuxiTouchProbe.cpp
+index 1e4afc4..7d4cd7a 100644
+--- a/FuxiTouchProbe.cpp
++++ b/FuxiTouchProbe.cpp
+@@ -53,6 +53,14 @@ volatile int native_touch_rate_state[3] = {-1, 0, 0};
+ // Time between two controller reports that moved a finger already down: under 3, 5, 7, 9, 11, 14, 20, 50 ms, longer; [9] keepalive
+ // repeats sent within 50 ms of such a report.
+ volatile uint32_t native_touch_intervals[10];
++// Contact sets handed to the HID source, newest at (count - 1) % 1024: time in us << 3 | 1 a finger went down | 2 the last finger went up |
++// 4 repeat of a resting position. Allocated by the touch thread; the reader is kern.fuxi_touch_lag (package/LegacyDisplayProbe.cpp).
++volatile uint64_t *native_touch_log;
++volatile uint32_t native_touch_log_count;
++// A drag played by the touch thread through publish(), as the controller's own reports are: x1, y1, x2, y2 in 1/1000 of the panel, duration
++// in ms. native_touch_play_seq changes last and starts it; [0] drags played, [1] refused (finger down, panel off or bad values).
++volatile int native_touch_play[5];
++volatile uint32_t native_touch_play_seq, native_touch_play_done[2];
+ extern volatile uint32_t native_touch_hid_multi[3];
+ extern volatile uint32_t native_touch_edge_install[3];
+ extern volatile uint32_t native_touch_edge_stats[4];
+@@ -149,6 +157,8 @@ struct Session {
+     uint8_t ditherPhase;
+     int rateSent;
+     uint64_t lastMoveAbs;
++    uint32_t playSeen;
++    unsigned lastCount;
+ };
+ 
+ int busXfer(void *ctx, const uint8_t *tx, uint8_t *rx, size_t len) {
+@@ -229,7 +239,19 @@ static void ttwUnlock(TtwLockState st) {
+     if (st.lock) IOSimpleLockUnlockEnableInterrupt(st.lock, st.irq);
+ }
+ 
+-void publish(Session &s, unsigned count, const fts_point *p, bool dither = false) {
++void logPublish(Session &s, unsigned count, bool repeat) {
++    const unsigned before = s.lastCount;
++    s.lastCount = count;
++    if (!native_touch_log) return;
++    uint64_t ns = 0;
++    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++    const uint32_t n = native_touch_log_count;
++    native_touch_log[n % 1024u] = (ns / 1000) << 3 | (count > before ? 1u : 0u) | (before && !count ? 2u : 0u) | (repeat ? 4u : 0u);
++    __atomic_store_n(&native_touch_log_count, n + 1, __ATOMIC_RELEASE);
++}
++
++void publish(Session &s, unsigned count, const fts_point *p, bool dither = false, bool repeat = false) {
++    logPublish(s, count, repeat);
+     native_touch_seq = native_touch_seq + 1;
+     __asm__ volatile("dmb ish" ::: "memory");
+     native_touch_count = count;
+@@ -262,7 +284,7 @@ void maybeKeepalive(Session &s) {
+         absolutetime_to_nanoseconds(mach_absolute_time() - s.lastMoveAbs, &ns);
+         if (ns < 50000000ull) native_touch_intervals[9] = native_touch_intervals[9] + 1;
+     }
+-    publish(s, n, pts, s.ditherPhase != 0);
++    publish(s, n, pts, s.ditherPhase != 0, true);
+ }
+ 
+ bool snapshot(Session &s) {
+@@ -527,6 +549,36 @@ static void applyRate(Session &s) {
+     printf("[fuxi-touch] report rate %d rc=%d\n", want, native_touch_rate_state[1]);
+ }
+ 
++// Touch thread only. Reports every 8333 us, the controller's own pace; its real reports wait in the FIFO meanwhile (3 s at most).
++static void playDrag(Session &s) {
++    const uint32_t seq = __atomic_load_n(&native_touch_play_seq, __ATOMIC_ACQUIRE);
++    if (seq == s.playSeen) return;
++    s.playSeen = seq;
++    int v[5];
++    bool ok = !native_touch_contacts && !__atomic_load_n(&gTtw.asleep, __ATOMIC_ACQUIRE);
++    for (unsigned i = 0; i < 5; ++i) {
++        v[i] = native_touch_play[i];
++        if (v[i] < 0 || v[i] > (i < 4 ? 1000 : 3000)) ok = false;
++    }
++    if (!ok) { native_touch_play_done[1] = native_touch_play_done[1] + 1; return; }
++    const int steps = v[4] * 1000 / 8333;
++    uint64_t period = 0, due = mach_absolute_time();
++    nanoseconds_to_absolutetime(8333333ull, &period);
++    fts_point p = {};
++    p.type = FTS_TOUCH_FINGER;
++    for (int i = 0; i <= steps; ++i) {
++        const int k = steps ? i : 0, d = steps ? steps : 1;
++        p.x = (v[0] * d + (v[2] - v[0]) * k) * (FTB_X_MAX / 1000) / d;
++        p.y = (v[1] * d + (v[3] - v[1]) * k) * (FTB_Y_MAX / 1000) / d;
++        publish(s, 1, &p);
++        due += period;
++        assert_wait_deadline((event_t)&native_touch_play_seq, THREAD_UNINT, due);
++        (void)thread_block(THREAD_CONTINUE_NULL);
++    }
++    publish(s, 0, &p);
++    native_touch_play_done[0] = native_touch_play_done[0] + 1;
++}
++
+ static bool drain(Session &s) {
+     for (unsigned round = 0; round < 8; ++round) {
+         unsigned count = 0;
+@@ -650,11 +702,16 @@ static void touchThread(void *, wait_result_t) {
+         printf("[fuxi-touch] ready: irqArmed=%u dma=%d fifo_dis=%d smmu=%d/%d\n",
+                irqArmed ? 1u : 0u, s->spi.use_dma, s->spi.info.fifo_disabled, s->smmuSlot, s->smmuBank);
+         nanoseconds_to_absolutetime(15000000ull, &s->keepaliveIntervalAbs);
++        if (uint64_t *log = static_cast<uint64_t *>(IOMallocData(1024 * sizeof(uint64_t)))) {
++            bzero(log, 1024 * sizeof(uint64_t));
++            __atomic_store_n(&native_touch_log, log, __ATOMIC_RELEASE);
++        }
+         uint32_t seen = gTouchIrqEvents;
+         unsigned tick = 0;
+         for (;;) {
+             native_touch_loop_step = 1;
+             applyRate(*s);
++            playDrag(*s);
+             if (irqArmed) {
+                 const uint32_t waitMs = native_touch_contacts ? 16u : 500u;
+                 assert_wait_timeout((event_t)&gTouchIrqEvents, THREAD_UNINT, waitMs, kMillisecondScale);

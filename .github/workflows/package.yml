@@ -143,6 +143,9 @@ jobs:
       - name: patch FuxiFtsTouch report rate switch
         run: git -C device/drivers/FuxiFtsTouch apply --verbose "$PWD/device/patches/drivers/fuxi-fts-touch-report-rate.patch"
 
+      - name: patch FuxiFtsTouch report log and driver-level drag
+        run: git -C device/drivers/FuxiFtsTouch apply --verbose "$PWD/device/patches/drivers/fuxi-fts-touch-lag.patch"
+
       - name: patch FuxiCamera one-IPE-frame debug flag
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-ipe-one-in-flight.patch"
 

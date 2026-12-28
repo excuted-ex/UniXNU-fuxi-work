@@ -19,6 +19,7 @@
 #include <pexpert/pexpert.h>
 #include <mach/kmod.h>
 #include <machine/machine_routines.h>
+#include "TouchLatency.h"
 
 extern "C" kmod_info_t g_kernel_kmod_info;
 extern "C" void native_legacy_display_static_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");
@@ -127,6 +128,9 @@ extern "C" volatile uint32_t native_touch_contacts, native_touch_hid_reports, na
 extern "C" volatile int native_touch_last_x, native_touch_last_y;
 extern "C" volatile int native_touch_rate_state[3] __attribute__((weak_import));
 extern "C" volatile uint32_t native_touch_intervals[10] __attribute__((weak_import));
+extern "C" volatile uint64_t *native_touch_log __attribute__((weak_import));
+extern "C" volatile uint32_t native_touch_log_count __attribute__((weak_import));
+extern "C" volatile uint32_t native_touch_play_done[2] __attribute__((weak_import));
 extern "C" volatile int32_t native_haptics_stats[10];
 extern "C" volatile int32_t native_modem_probe_stats[8] __attribute__((weak_import));
 extern "C" volatile int32_t native_sdx70_boot_stats[16] __attribute__((weak_import));
@@ -882,6 +886,54 @@ extern "C" unsigned fuxi_late_row(unsigned window_ms, char *out, unsigned cap)
         }
     }
     IOFree(buf, bytes);
+    return len;
+}
+
+static void fuxiFrameTimes(const void *ctx, uint32_t i, uint64_t *request, uint64_t *latch)
+{
+    const FuxiP1LatchRec &r = static_cast<const FuxiP1LatchRec *>(ctx)[i];
+    *request = r.validated_us;
+    *latch = r.latch_confirm_us;
+}
+
+// kern.fuxi_touch_lag (BootDiagExport.c): the last 1024 touch reports joined with the frame records (TouchLatency.h), computed on read.
+extern "C" unsigned fuxi_touch_lag_row(char *out, unsigned cap)
+{
+    if (&native_legacy_phase1_latch_snapshot == nullptr || !&native_touch_log || !&native_touch_log_count || !out || !cap) return 0;
+    const volatile uint64_t *log = __atomic_load_n(&native_touch_log, __ATOMIC_ACQUIRE);
+    if (!log) return 0;
+    const uint32_t maxRecs = 2048u, slots = 1024u;
+    const uint32_t frameBytes = (uint32_t)(sizeof(FuxiP1Header) + maxRecs * sizeof(FuxiP1LatchRec));
+    const uint32_t bytes = frameBytes + slots * (uint32_t)sizeof(uint64_t);
+    uint8_t *buf = (uint8_t *)IOMallocData(bytes);
+    if (!buf) return 0;
+    unsigned len = 0;
+    uint64_t *touch = (uint64_t *)(buf + frameBytes);
+    const uint32_t total = __atomic_load_n(&native_touch_log_count, __ATOMIC_ACQUIRE);
+    // The oldest slots may be overwritten during the copy.
+    uint32_t n = total < slots ? total : slots - 8u;
+    for (uint32_t i = 0; i < n; ++i) touch[i] = log[(total - n + i) % slots];
+    const FuxiP1Header *hdr = (const FuxiP1Header *)buf;
+    if (native_legacy_phase1_latch_snapshot(buf, frameBytes) >= sizeof(FuxiP1Header) &&
+        __builtin_memcmp(hdr->magic, "P1DISP01", 8) == 0) {
+        const FuxiP1LatchRec *rec = (const FuxiP1LatchRec *)(buf + sizeof(FuxiP1Header));
+        const uint32_t frames = hdr->record_count > maxRecs ? maxRecs : hdr->record_count;
+        // Reports older than the frame records have nothing to join with.
+        const uint64_t oldest = frames ? rec[0].validated_us : 0;
+        while (n && (touch[0] >> 3) < oldest) { ++touch; --n; }
+        FuxiTouchLag s;
+        fuxi_touch_lag(touch, n, frames, fuxiFrameTimes, rec, &s);
+        const uint32_t shown = s.taps - s.tapNoFrame;
+        const int w = snprintf(out, cap,
+                               "reports=%u taps=%u no_frame=%u tap_avg_us=%llu tap_max_us=%llu frames=%u age_avg_us=%llu age_max_us=%llu age=%u/%u/%u/%u/%u/%u new0=%u new1=%u new2=%u stalls=%u gap_max_us=%llu played=%u/%u",
+                               n, s.taps, s.tapNoFrame, (unsigned long long)(shown ? s.tapSumUs / shown : 0),
+                               (unsigned long long)s.tapMaxUs, s.frames, (unsigned long long)(s.frames ? s.ageSumUs / s.frames : 0),
+                               (unsigned long long)s.ageMaxUs, s.ageHist[0], s.ageHist[1], s.ageHist[2], s.ageHist[3], s.ageHist[4],
+                               s.ageHist[5], s.noNew, s.one, s.many, s.stalls, (unsigned long long)s.stallMaxUs,
+                               &native_touch_play_done ? native_touch_play_done[0] : 0u, &native_touch_play_done ? native_touch_play_done[1] : 0u);
+        len = w <= 0 ? 0u : (unsigned)w >= cap ? cap - 1u : (unsigned)w;
+    }
+    IOFreeData(buf, bytes);
     return len;
 }
 
