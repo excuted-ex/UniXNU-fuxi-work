@@ -185,6 +185,7 @@ static int cmdHelp(int argc, char **argv) {
         "  screenshot [path|-]         Capture LCD via CARenderServerRenderDisplay (PPM P6)\n"
         "  reboot-fastboot             Mark SDAM48=0x02 and reset into fastboot\n"
         "  sleep <seconds>             Sleep for N seconds\n"
+        "  bootlog                     Boot job: 40 s of log if /private/var/db/dropbear/bootlog exists\n"
         "  ioreg [-t] [-p] [filter]    Walk IOService (-t IODeviceTree, -p props)\n"
         "  kill [-SIG] <pid...>        Send signal (default SIGTERM) to PIDs\n"
         "  killall [-SIG] <name>       Send signal to processes matching name\n"
@@ -885,6 +886,41 @@ static int cmdKillall(int argc, char **argv) {
         return 1;
     }
     return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Builtin: bootlog (launchd job org.unixnu.fuxi.bootlog)
+// ---------------------------------------------------------------------------
+// SSH opens about 18 s after boot, too late for the first messages of a service. If the request file exists, remove it and write
+// 40 s of log to kBootlogOut. The file holds the process filters; without words it means "lsd installd". Without the file: nothing.
+static const char *const kBootlogRequest = "/private/var/db/dropbear/bootlog";
+static const char *const kBootlogOut = "/private/var/tmp/fuxi-boot.log";
+
+static int cmdBootlog(int argc, char **argv) {
+    (void)argc; (void)argv;
+    FILE *f = fopen(kBootlogRequest, "r");
+    if (!f) return 0;
+    char words[256] = {0};
+    size_t got = fread(words, 1, sizeof(words) - 1, f);
+    words[got] = '\0';
+    fclose(f);
+    if (unlink(kBootlogRequest) != 0) return 1; // one boot per request, never a log on every boot
+    char *args[14] = {"logstream", "-d", "-p", "-t", "40"};
+    int n = 5;
+    char *save = NULL;
+    for (char *w = strtok_r(words, " \t\r\n", &save); w && n < 13; w = strtok_r(NULL, " \t\r\n", &save)) args[n++] = w;
+    if (n == 5) { args[n++] = "lsd"; args[n++] = "installd"; }
+    (void)unlink(kBootlogOut);
+    if (!freopen(kBootlogOut, "w", stdout)) return 1;
+    (void)fchmod(STDOUT_FILENO, 0600);
+    int rc = 1;
+    for (int attempt = 0; attempt < 50; ++attempt) { // the log service may not accept a stream yet
+        rc = cmdLogstream(n, args);
+        if (rc != 1) break;
+        usleep(200000);
+    }
+    fflush(stdout);
+    return rc;
 }
 
 // ---------------------------------------------------------------------------
@@ -2108,6 +2144,7 @@ static const builtin_entry kBuiltins[] = {
     {"reboot-fastboot", cmdRebootFastboot},
     {"camdbg",    cmdCamdbg},
     {"sleep",     cmdSleep},
+    {"bootlog",   cmdBootlog},
     {"ioreg",     cmdIoreg},
     {"kill",      cmdKill},
     {"killall",   cmdKillall},

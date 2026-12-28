@@ -6,6 +6,7 @@ Stages:
   <output>/bin/fuxi-sh
   <output>/bin/dropbear
   <output>/daemons/org.unixnu.fuxi.dropbear.plist
+  <output>/daemons/org.unixnu.fuxi.bootlog.plist
   <output>/etc/dropbear/authorized_keys   (only when UNIXNU_SSH_PUBKEY env var is set)
 
 Supports --target ios27 (default, arm64e-apple-ios27.0 + iphoneos SDK + 16 KiB codesign)
@@ -494,6 +495,15 @@ def main() -> None:
         'StandardErrorPath': '/private/var/tmp/dropbear.log',
     }
     (daemons_dir / 'org.unixnu.fuxi.dropbear.plist').write_bytes(plistlib.dumps(job))
+    # Does nothing unless a request file was left on the data volume (fuxi-sh.m, cmdBootlog).
+    bootlog = {
+        'Label': 'org.unixnu.fuxi.bootlog',
+        'ProgramArguments': ['/usr/libexec/fuxi-sh', '-c', 'bootlog'],
+        'RunAtLoad': True,
+        'UserName': 'root',
+        'ProcessType': 'Interactive',
+    }
+    (daemons_dir / 'org.unixnu.fuxi.bootlog.plist').write_bytes(plistlib.dumps(bootlog))
 
     report = {
         'built': True,
