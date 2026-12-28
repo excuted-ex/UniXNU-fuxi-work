@@ -387,6 +387,11 @@ above in the same change.
   were refused. The patch clears MNT_DONTBROWSE on the /Applications union,
   which bindfs forces on. Not yet tested on the device; remove it if the apps
   are still lost.
+  latch35: FuxiCamera 3dd6e44 (#112) -> 76a4c1c (#113). Device result of
+  3dd6e44 (latch33 camera image): preview stays green. IFE ran 603 frames, but
+  the IPE finished exactly 3 jobs per session start (15 in 5 starts), then
+  cameracaptured logged NoDataTimeout and restarted. Upstream reports three
+  consecutive frames without IPE errors for #113; not yet run here.
 
 ## Permanent port infrastructure (not planned for removal)
 
