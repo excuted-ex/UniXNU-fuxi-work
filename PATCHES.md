@@ -459,6 +459,21 @@ above in the same change.
   clears ispConfig word 0x284, the only change to the IPE job between the two
   (upstream 2a0da9d). That it is the cause is not proven: `camdbg cfg2
   0x40000000` sets it again, `cfg2 0x80000000` restores the linear IFE gamma.
+  latch44 result: the rear camera still stops, so word 0x284 is not the cause.
+  latch46: `patches/drivers/fuxi-camera-ipe-ltm-serial.patch` fixes two faults that were
+  measured on the device (28 Dec):
+  1. In the dark (lux_idx > 460) the driver switched the LTM module off in the
+     IPE settings, but every frame still carries the LTM CDM programs. The CDM
+     then waits forever and each job ends in 0xa0007. With one job in flight on
+     latch40: flag 1 = 30 of 30 frames per second good (192 and 100 in a row),
+     flag 0 = no good frame, switched back and forth in one boot. LTM now stays
+     on. latch43 hit this more often because its corrected exposure scale
+     raises lux_idx by 80.
+  2. All jobs of a stream share one firmware CDM buffer. With several jobs in
+     flight one failure kills the ICP firmware (Exception 13, it reads past the
+     end of the work buffer). The driver now submits only when the IPE is idle;
+     `camdbg cfg2 0x4000000` restores the overlap.
+  Host tests: 14 of 14 pass. Not run on the device yet.
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so
