@@ -77,6 +77,7 @@ volatile uint32_t sheng_bright_save = 0u;
 extern volatile uint32_t native_adreno_method_stats[22][4] __attribute__((weak_import));
 uint32_t native_adreno_submit_count(void) __attribute__((weak_import));
 extern volatile uint32_t native_hid_input_events[8] __attribute__((weak_import));
+volatile unsigned fuxi_cpu_ui_floors = SHENG_UI_FLOORS_DEFAULT;   // kern.fuxi_cpu_ui (ThermalPolicy.h)
 extern volatile int32_t native_keyboard_hid_stats[6] __attribute__((weak_import));
 extern volatile uint32_t native_thermal_info[9] __attribute__((weak_import));
 extern volatile uint32_t native_thermal_over[3] __attribute__((weak_import));
@@ -1209,6 +1210,7 @@ void governorThread(void *, wait_result_t) {
             powerMode != SHENG_PM_LOW_POWER && hasRenderTelemetry && renderFraming &&
             gpuBusyPm >= 500u && pHotMc != kThermalNone && pHotMc >= 86000;
         const bool uiEff = !gThermalLegacy && gUiEffEnabled && !panelOff;
+        const uint32_t uiFloors = fuxi_cpu_ui_floors;
         if (renderFraming && busy[2] >= 500u) d1ActiveHoldNs = 250000000ull;
         else d1ActiveHoldNs = d1ActiveHoldNs > ns ? d1ActiveHoldNs - ns : 0;
         const uint32_t d1EffD2Busy = (renderFraming && d1ActiveHoldNs > 0 && busy[2] < 500u) ? 500u : (uint32_t)busy[2];
@@ -1280,13 +1282,13 @@ void governorThread(void *, wait_result_t) {
                 }
             }
             if (heavyFraming && (d > 0 || gThermalLegacy)) {
-                const unsigned framePct = sheng_ui_frame_floor_pct(d, policy.frame_pct[d], uiEff ? 1 : 0, gpuBusyPm);
+                const unsigned framePct = sheng_ui_frame_floor_pct_ex(d, policy.frame_pct[d], uiEff ? 1 : 0, gpuBusyPm, uiFloors);
                 while (want < effMax && (uint64_t)l.khz[want] * 100 < (uint64_t)l.khz[effMax] * framePct) ++want;
             }
             if (d > 0) {
                 quietNs[d] = busy[d] < 100 ? quietNs[d] + ns : 0;
                 if (boost && policy.hid_boost_mode == SHENG_CPUFREQ_HID_FULL) {
-                    const uint32_t hidPct = sheng_ui_hid_floor_pct(d, uiEff ? 1 : 0, gpuBusyPm);
+                    const uint32_t hidPct = sheng_ui_hid_floor_pct_ex(d, uiEff ? 1 : 0, gpuBusyPm, uiFloors);
                     while (want < effMax && (uint64_t)l.khz[want] * 100 < (uint64_t)l.khz[effMax] * hidPct) ++want;
                 } else if (boost && policy.hid_boost_mode == SHENG_CPUFREQ_HID_GENTLE) {
                     while (want < effMax && (uint64_t)l.khz[want] * 100 < (uint64_t)l.khz[effMax] * SHENG_CPUFREQ_LPM_HID_PCT) ++want;

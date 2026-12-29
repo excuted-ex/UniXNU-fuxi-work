@@ -50,6 +50,7 @@ typedef struct {
     int32_t max_mc;             /* GPU cooldown threshold (millidegrees C), default 95000 (95 C) */
     int32_t hyst_mc;            /* Thermal ramp band below max_mc (millidegrees C), default 5000 (5 C -> 90..95 C) */
     unsigned thermal_floor;     /* Lowest OPP thermal cooldown may drop to [1..floor] */
+    unsigned touch_level;       /* Lowest OPP under a touch and while active, 0 = max_level and active_floor */
 } ShengGpuDcvsConfig;
 
 typedef struct {
@@ -101,6 +102,7 @@ static inline ShengGpuDcvsConfig sheng_gpu_dcvs_make_config(
     unsigned hyst_c)
 {
     ShengGpuDcvsConfig cfg;
+    cfg.touch_level = 0u;
     if (floor < 1u) floor = 1u;
     if (floor > SHENG_GPU_TOP) floor = SHENG_GPU_TOP;
     if (active_floor < floor) active_floor = floor;
@@ -368,7 +370,8 @@ static inline ShengGpuDcvsDecision sheng_gpu_dcvs_decide(
     const bool demand_for_wake = in->touch_active ||
         (in->sum_ns > 0ull && in->sum_busy * 1000ull >= in->sum_ns * SHENG_GPU_DISPLAY_WAKE_BUSY_PM) ||
         in->sum_busy >= SHENG_GPU_DISPLAY_WAKE_JOB_NS;
-    const bool display_bound = cfg->display_wake && in->active && demand_for_wake &&
+    /* A touch_level leaves the frames of the UI to the load as well. */
+    const bool display_bound = cfg->display_wake && !cfg->touch_level && in->active && demand_for_wake &&
         in->disp_age_ns <= cfg->display_bound_ns;
 
     if (in->sum_busy * 100ull >= in->sum_ns * 85ull || in->run_ns >= 50000000ull || display_bound) {
@@ -381,7 +384,8 @@ static inline ShengGpuDcvsDecision sheng_gpu_dcvs_decide(
         if (out.want > top) out.want = top;
         out.reason = 2u;
     } else if (in->span_active) {
-        const unsigned min_active = in->busy_active ? cfg->active_floor : cfg->floor;
+        unsigned min_active = in->busy_active ? cfg->active_floor : cfg->floor;
+        if (cfg->touch_level >= cfg->floor && cfg->touch_level < min_active) min_active = cfg->touch_level;
         if (in->cur < min_active) {
             out.want = min_active;
             out.reason = 7u;
@@ -402,8 +406,12 @@ static inline ShengGpuDcvsDecision sheng_gpu_dcvs_decide(
     }
 
     if (cfg->allow_boost && in->touch_active) {
-        out.want = top;
-        out.reason = 5u;
+        /* touch_level 1..top is a floor under a touch and the load decides above it; 0 holds the top level. */
+        const unsigned touch = cfg->touch_level >= 1u && cfg->touch_level < top ? cfg->touch_level : top;
+        if (out.want < touch || touch == top) {
+            out.want = touch;
+            out.reason = 5u;
+        }
     } else if (cfg->allow_boost && in->wake_active && demand_for_wake) {
         const uint64_t wake_mhz = (uint64_t)sheng_gpu_mhz[in->cur] * 2ull > 578ull ? (uint64_t)sheng_gpu_mhz[in->cur] * 2ull : 578ull;
         unsigned wake = sheng_gpu_level_for(wake_mhz);

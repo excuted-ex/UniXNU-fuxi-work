@@ -152,6 +152,28 @@ SYSCTL_PROC(_kern, OID_AUTO, fuxi_present_holds,
             CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
             fuxi_sysctl_present_holds, "I", d_present_holds);
 
+// Speeds under a touch, for comparisons without a reboot. fuxi_cpu_ui: decimal TTAABB (SHENG_UI_FLOORS_DEFAULT in
+// ThermalPolicy.h). fuxi_gpu_touch: the lowest GPU level while a finger is down or was just now, 0 = always the top one.
+extern volatile unsigned fuxi_cpu_ui_floors __attribute__((weak_import));
+extern volatile unsigned fuxi_gpu_touch_level __attribute__((weak_import));
+static int fuxi_sysctl_touch_speed SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1)
+    volatile unsigned *const at = arg2 ? &fuxi_gpu_touch_level : &fuxi_cpu_ui_floors;
+    if (!at) return ENOENT;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    int value = (int)*at;
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    if (arg2 ? value < 0 || value > 8 : value < 10000 || value > 999999) return EINVAL;
+    *at = (unsigned)value;
+    return 0;
+}
+static const char d_cpu_ui[] BDE_DC = "Gold and Prime floors under touch and framing, TTAABB";
+static const char d_gpu_touch[] BDE_DC = "Lowest GPU level under a touch, 0 = top";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_cpu_ui, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_touch_speed, "I", d_cpu_ui);
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_gpu_touch, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 1, fuxi_sysctl_touch_speed, "I", d_gpu_touch);
+
 // Level of the rails that display, camera and video share (FuxiMmRails.cpp). Reads as text; root writes an int:
 // 0 = automatic, or 128, 192 or 256 for a measurement.
 extern int fuxi_mm_rail_set_level(uint32_t level) __attribute__((weak_import));

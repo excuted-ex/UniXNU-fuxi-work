@@ -376,16 +376,34 @@ static inline uint32_t sheng_anti_lmh_cap_khz(
  * both P clusters at maximum on touch. d1/d2 share VDD_APC1, so that heated the SoC into the hardware LMh limiter. Above
  * these floors the governor still follows load. Rollback: cpufreq-ui-eff=0. */
 #define SHENG_UI_GPU_LIGHT_PM 250u
+/* The three numbers of the policy in decimal TTAABB: below TT % GPU busy the floors are AA % (d1) and BB % (d2). */
+#define SHENG_UI_FLOORS_DEFAULT 257560u
+static inline int sheng_ui_floors_valid(uint32_t packed)
+{
+    return packed >= 10000u && packed <= 999999u;
+}
+static inline uint32_t sheng_ui_floor_of(uint32_t packed, unsigned domain)
+{
+    return domain == 2u ? packed % 100u : packed / 100u % 100u;
+}
+static inline uint32_t sheng_ui_frame_floor_pct_ex(unsigned domain, uint32_t base_pct, int enabled, uint32_t gpu_busy_pm, uint32_t packed)
+{
+    if (!enabled || domain == 0u || domain > 2u || gpu_busy_pm >= packed / 10000u * 10u) return base_pct;
+    const uint32_t pct = sheng_ui_floor_of(packed, domain);
+    return base_pct < pct ? base_pct : pct;
+}
+static inline uint32_t sheng_ui_hid_floor_pct_ex(unsigned domain, int enabled, uint32_t gpu_busy_pm, uint32_t packed)
+{
+    if (!enabled || gpu_busy_pm >= packed / 10000u * 10u) return 100u;
+    return sheng_ui_floor_of(packed, domain);
+}
 static inline uint32_t sheng_ui_frame_floor_pct(unsigned domain, uint32_t base_pct, int enabled, uint32_t gpu_busy_pm)
 {
-    if (!enabled || domain != 2u || gpu_busy_pm >= SHENG_UI_GPU_LIGHT_PM) return base_pct;
-    return base_pct < 60u ? base_pct : 60u;
+    return sheng_ui_frame_floor_pct_ex(domain, base_pct, enabled, gpu_busy_pm, SHENG_UI_FLOORS_DEFAULT);
 }
-
 static inline uint32_t sheng_ui_hid_floor_pct(unsigned domain, int enabled, uint32_t gpu_busy_pm)
 {
-    if (!enabled || gpu_busy_pm >= SHENG_UI_GPU_LIGHT_PM) return 100u;
-    return domain == 2u ? 60u : 75u;
+    return sheng_ui_hid_floor_pct_ex(domain, enabled, gpu_busy_pm, SHENG_UI_FLOORS_DEFAULT);
 }
 
 /* Graded ceiling before the LMh trip point. GPU busy >= 50 % stays with sheng_anti_lmh_cap_khz(). */

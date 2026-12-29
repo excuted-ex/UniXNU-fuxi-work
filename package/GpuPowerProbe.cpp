@@ -7,6 +7,7 @@
 #include "GpuLlcc.h"
 #include "ShengPowerPolicy.h"
 #include "ShengScm.h"
+extern "C" {volatile unsigned fuxi_gpu_touch_level = 0;}   // kern.fuxi_gpu_touch (GpuDcvsPolicy.h, touch_level)
 // Default-off, staged read-only observation of the Adreno power and clock state. `gpu-power=<n>`:
 //   1  read GCC GPU branches, GPUCC gdscr/branches, GPU SMMU global space 0 and RBBM_STATUS, each only when the previous stage
 //      showed its prerequisite on (GpuPowerBoard.h); no register is written
@@ -3105,6 +3106,7 @@ void gpuDcvsThread(void *, wait_result_t) {
         const bool brightSaveOn = (&sheng_bright_save != nullptr &&
             __atomic_load_n(&sheng_bright_save, __ATOMIC_ACQUIRE) != 0u);
         sheng_gpu_dcvs_apply_bright_save(&cfg, powerMode, panelOff, activeGpuRender, brightSaveOn);
+        cfg.touch_level = fuxi_gpu_touch_level;
         gDcvsDisplayWake = cfg.display_wake;
         if (active) {
             idleSince = t;

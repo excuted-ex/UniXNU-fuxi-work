@@ -16,6 +16,12 @@ static void test_ui_efficiency(void)
     assert(sheng_ui_frame_floor_pct(2, 100, 0, 160) == 100u && sheng_ui_frame_floor_pct(2, 100, 1, 250) == 100u);
     assert(sheng_ui_hid_floor_pct(1, 1, 160) == 75u && sheng_ui_hid_floor_pct(2, 1, 160) == 60u);
     assert(sheng_ui_hid_floor_pct(1, 0, 160) == 100u && sheng_ui_hid_floor_pct(2, 1, 250) == 100u);
+    /* A scroll keeps the GPU 25 to 30 % busy: with the threshold at 60 % the floors stay in place. */
+    assert(sheng_ui_floors_valid(604540u) && !sheng_ui_floors_valid(9999u) && !sheng_ui_floors_valid(1000000u));
+    assert(sheng_ui_hid_floor_pct_ex(1, 1, 300, 604540u) == 45u && sheng_ui_hid_floor_pct_ex(2, 1, 300, 604540u) == 40u);
+    assert(sheng_ui_hid_floor_pct_ex(2, 1, 600, 604540u) == 100u && sheng_ui_hid_floor_pct_ex(2, 0, 300, 604540u) == 100u);
+    assert(sheng_ui_frame_floor_pct_ex(1, 60, 1, 300, 604540u) == 45u && sheng_ui_frame_floor_pct_ex(2, 100, 1, 300, 604540u) == 40u);
+    assert(sheng_ui_frame_floor_pct_ex(0, 60, 1, 300, 604540u) == 60u);
     assert(sheng_ui_heat_cap_khz(0, 2016000, 99000, 1, 100) == 2016000u);
     assert(sheng_ui_heat_cap_khz(2, 2956800, 77999, 1, 100) == 2956800u);
     assert(sheng_ui_heat_cap_khz(2, 2956800, THERMAL_NONE, 1, 100) == 2956800u);
@@ -184,6 +190,19 @@ static void test_gpu_thermal_and_dcvs(void)
     in.touch_active = true;
     d = sheng_gpu_dcvs_decide(&eff, &in, &st);
     assert(d.want == 8u);
+    /* With a touch_level the touch is a floor, and more load still raises the level. */
+    {
+        ShengGpuDcvsConfig soft = eff;
+        ShengGpuDcvsInput t = in;
+        soft.touch_level = 5u;
+        t.cur = 5u; t.active = t.busy_active = true; t.span_active = 1u; t.quiet_ns = 0ull;
+        t.sum_busy = 4000000ull; t.need_mhz = 300ull; t.peak_mhz = 300ull;
+        st = (ShengGpuDcvsState){0u, false, 0u};
+        assert(sheng_gpu_dcvs_decide(&soft, &t, &st).want == 5u);
+        t.need_mhz = t.peak_mhz = 600ull;
+        assert(sheng_gpu_dcvs_decide(&soft, &t, &st).want == 8u);
+        st = (ShengGpuDcvsState){0u, false, 0u};
+    }
     /* A genuine GPU job + recent display fence wait boosts and marks display_boosted. */
     in.touch_active = false;
     in.active = true;
