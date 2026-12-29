@@ -1,16 +1,13 @@
 diff --git a/include/QcomCamCdm.h b/include/QcomCamCdm.h
-index 76fc9df..b4534a9 100644
+index 4bb0252..33bfe54 100644
 --- a/include/QcomCamCdm.h
 +++ b/include/QcomCamCdm.h
-@@ -227,6 +227,14 @@ typedef struct QcomCamCdmEngine {
-     uint8_t           bl_tag[QCOM_CAM_CDM_FIFO_COUNT];
-     uint8_t           initialized;
-     uint8_t           pad[3];
-+    uint32_t          rst_seen;       /* Set by the interrupt handler when it takes RST_DONE */
-+    uint32_t          recover_cnt;    /* Recoveries after an error or a stalled update */
-+    uint32_t          rst_fail_cnt;   /* Resets that never reported RST_DONE */
-+    uint32_t          err_status;     /* The last error: interrupt status, list address and length word, AHB base, */
-+    uint32_t          err_bl_base;    /* and the bad AHB address */
+@@ -231,6 +231,11 @@ typedef struct QcomCamCdmEngine {
+     uint32_t          rst_timeouts;
+     uint32_t          err_cnt;
+     uint32_t          err_status;   /* IRQ_STATUS of the last error */
++    uint32_t          recover_cnt;  /* Recoveries after an error or a stalled update */
++    uint32_t          err_bl_base;  /* The last error: list address and length word, AHB base, bad AHB address */
 +    uint32_t          err_bl_len;
 +    uint32_t          err_ahb_base;
 +    uint32_t          err_bad_addr;
@@ -30,15 +27,16 @@ index 6e7ecd6..ac9ff89 100644
      uint32_t                 done_same;         /* Finished frames whose slot was the armed one */
      uint32_t                 done_slot;         /* Slot of the last finished frame */
 diff --git a/kernel/QcomCameraDarwin.cpp b/kernel/QcomCameraDarwin.cpp
-index 9de71ae..162f0ec 100644
+index 8fc85f7..0e29f08 100644
 --- a/kernel/QcomCameraDarwin.cpp
 +++ b/kernel/QcomCameraDarwin.cpp
-@@ -3482,6 +3482,23 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
+@@ -3485,6 +3485,24 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
          return 0;
      }
  
 +    /* cdm: interrupts of the command engines and how often each was restarted */
 +    if (strcmp(tok[0], "cdm") == 0) {
++        const bool on = __atomic_load_n(&gCam.hwPowered, __ATOMIC_ACQUIRE) != 0; /* The registers have no clock otherwise */
 +        uint32_t pos = static_cast<uint32_t>(snprintf(out, cap, "done=%u err=%u\n",
 +                                                      __atomic_load_n(&gCam.pipe.cdm_done_cnt, __ATOMIC_RELAXED),
 +                                                      __atomic_load_n(&gCam.pipe.cdm_err_cnt, __ATOMIC_RELAXED)));
@@ -46,8 +44,8 @@ index 9de71ae..162f0ec 100644
 +            const QcomCamCdmEngine *e = &gCam.pipe.cdm[c];
 +            pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "cdm%u: core_en=%#x pend=%u recover=%u rst_fail=%u"
 +                                                  " err=%#x bl=%#x/%#x base=%#x bad=%#x\n", c,
-+                                                  mmioRd32(&gCam, QCOM_CAM_REG_RT_CDM0 + c, QCOM_CAM_CDM_CORE_EN),
-+                                                  qcom_cam_cdm_fifo_pending(e, 0u), e->recover_cnt, e->rst_fail_cnt,
++                                                  on ? mmioRd32(&gCam, QCOM_CAM_REG_RT_CDM0 + c, QCOM_CAM_CDM_CORE_EN) : 0u,
++                                                  on ? qcom_cam_cdm_fifo_pending(e, 0u) : 0u, e->recover_cnt, e->rst_timeouts,
 +                                                  e->err_status, e->err_bl_base, e->err_bl_len, e->err_ahb_base,
 +                                                  e->err_bad_addr));
 +        }
@@ -58,53 +56,10 @@ index 9de71ae..162f0ec 100644
          if (nt >= 2 && strcmp(tok[1], "clr") == 0) {
              for (uint32_t v = 0u; v < 2u; v++) {
 diff --git a/src/QcomCamCdm.c b/src/QcomCamCdm.c
-index 9232308..a60a449 100644
+index ce468e4..a86c442 100644
 --- a/src/QcomCamCdm.c
 +++ b/src/QcomCamCdm.c
-@@ -55,8 +55,10 @@ static int cdm_program_core_locked(QcomCamCdmEngine *eng)
-     return 0;
- }
- 
--static int cdm_reset_raw(const QcomCamOps *ops, uint32_t region, uint32_t rst_bits)
-+/* The interrupt handler can take RST_DONE before the poll below sees it. It leaves a note in *seen. */
-+static int cdm_reset_raw(const QcomCamOps *ops, uint32_t region, uint32_t rst_bits, uint32_t *seen)
- {
-+    if (seen) __atomic_store_n(seen, 0U, __ATOMIC_RELEASE);
-     cdm_wr32(ops, region, QCOM_CAM_CDM_IRQ_MASK(0U), QCOM_CAM_CDM_IRQ_MASK_RESET);
-     cdm_wr32(ops, region, QCOM_CAM_CDM_RST_CMD, rst_bits);
- 
-@@ -66,6 +68,7 @@ static int cdm_reset_raw(const QcomCamOps *ops, uint32_t region, uint32_t rst_bi
-             cdm_clear_irq(ops, region, 0U, st);
-             return 0;
-         }
-+        if (seen && __atomic_load_n(seen, __ATOMIC_ACQUIRE) != 0U) return 0;
-         cdm_udelay(ops, 50U);
-     }
-     return -2;
-@@ -100,7 +103,7 @@ int qcom_cam_cdm_init(QcomCamCdmEngine *eng, const QcomCamOps *ops, uint32_t reg
-     eng->hw_version = cdm_rd32(ops, region, QCOM_CAM_CDM_HW_VERSION);
-     if (eng->hw_version != QCOM_CAM_CDM_HW_VERSION_2_1) return -3;
- 
--    if (cdm_reset_raw(ops, region, QCOM_CAM_CDM_RST_SW) != 0) return -2;
-+    if (cdm_reset_raw(ops, region, QCOM_CAM_CDM_RST_SW, &eng->rst_seen) != 0) return -2;
-     (void)cdm_program_core_locked(eng);
-     eng->initialized = 1U;
-     return 0;
-@@ -110,8 +113,11 @@ int qcom_cam_cdm_reset(QcomCamCdmEngine *eng, int full_fifo_reset)
- {
-     if (!eng || !eng->ops) return -1;
-     const uint32_t bits = full_fifo_reset ? QCOM_CAM_CDM_RST_ALL : QCOM_CAM_CDM_RST_SW;
--    if (cdm_reset_raw(eng->ops, eng->region, bits) != 0) return -2;
--    return cdm_program_core_locked(eng);
-+    const int rc = cdm_reset_raw(eng->ops, eng->region, bits, &eng->rst_seen);
-+    if (rc != 0) eng->rst_fail_cnt++;
-+    /* Program the core also when RST_DONE did not come, so that it never stays paused. */
-+    const int prc = cdm_program_core_locked(eng);
-+    return (rc != 0) ? -2 : prc;
- }
- 
- int qcom_cam_cdm_reset_embedded(const QcomCamOps *ops, uint32_t region)
-@@ -161,11 +167,14 @@ int qcom_cam_cdm_pause_and_recover(QcomCamCdmEngine *eng, QcomCamCdmDiag *diag_o
+@@ -170,11 +170,14 @@ int qcom_cam_cdm_pause_and_recover(QcomCamCdmEngine *eng, QcomCamCdmDiag *diag_o
  {
      if (!eng || !eng->ops) return -1;
      if (diag_out) qcom_cam_cdm_dump_diag(eng, diag_out);
@@ -121,19 +76,10 @@ index 9232308..a60a449 100644
          if ((cdm_rd32(ops, reg, QCOM_CAM_CDM_CORE_EN) & QCOM_CAM_CDM_CORE_EN_PAUSED_ST) != 0U) break;
          cdm_udelay(ops, 50U);
      }
-@@ -248,6 +257,7 @@ int qcom_cam_cdm_handle_irq(QcomCamCdmEngine *eng, QcomCamCdmIrqEvent *ev)
- 
-         if ((st & QCOM_CAM_CDM_IRQ_RST_DONE) != 0U) {
-             ev->rst_done_mask |= (uint8_t)(1U << k);
-+            __atomic_store_n(&eng->rst_seen, 1U, __ATOMIC_RELEASE);
-         }
-         if ((st & QCOM_CAM_CDM_IRQ_INLINE_IRQ) != 0U) {
-             if (!usr_loaded) {
-@@ -267,6 +277,11 @@ int qcom_cam_cdm_handle_irq(QcomCamCdmEngine *eng, QcomCamCdmIrqEvent *ev)
-         }
-         if ((st & QCOM_CAM_CDM_IRQ_ERR_MASK) != 0U) {
+@@ -279,6 +282,10 @@ int qcom_cam_cdm_handle_irq(QcomCamCdmEngine *eng, QcomCamCdmIrqEvent *ev)
              ev->err_mask |= (uint8_t)(1U << k);
-+            eng->err_status   = st;
+             eng->err_status = st;
+             eng->err_cnt++;
 +            eng->err_bl_base  = cdm_rd32(ops, reg, QCOM_CAM_CDM_CURRENT_BL_BASE);
 +            eng->err_bl_len   = cdm_rd32(ops, reg, QCOM_CAM_CDM_CURRENT_BL_LEN);
 +            eng->err_ahb_base = cdm_rd32(ops, reg, QCOM_CAM_CDM_CURRENT_USED_AHB_BASE);
@@ -142,7 +88,7 @@ index 9232308..a60a449 100644
      }
      return ev->handled;
 diff --git a/src/QcomCamPipeline.c b/src/QcomCamPipeline.c
-index 3e6a066..2479260 100644
+index 46a10ad..adfa8d7 100644
 --- a/src/QcomCamPipeline.c
 +++ b/src/QcomCamPipeline.c
 @@ -448,6 +448,24 @@ static uint32_t pipeline_cdm_idx_for_region(uint32_t region)
@@ -170,7 +116,7 @@ index 3e6a066..2479260 100644
  /* Recompute the stream's LSC mesh when the lux index or the CCT moved. Full sensor field per mode group:
   * sensormodule .bin resolutionData (IMX800 4:3 field 8192x6144, 16:9 field 8768x4928). */
  static void pipeline_update_lsc(QcomCamPipeline *p, uint32_t idx, int force)
-@@ -3802,6 +3820,9 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
+@@ -3804,6 +3822,9 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
  
          for (uint32_t c = 0U; c < core_cnt; c++) {
              const QcomCamIfe780CoreDesc *core = (c == 0U) ? &hw->route.primary : &hw->route.secondary;
@@ -180,7 +126,7 @@ index 3e6a066..2479260 100644
              const uint8_t sync_mode = hw->route.is_dual_ife ? ((c == 0U) ? 1U : 2U) : 0U;
              const uint8_t peer_idx  = hw->route.is_dual_ife
                                            ? ((c == 0U) ? hw->route.secondary.ife_idx : hw->route.primary.ife_idx)
-@@ -4142,6 +4163,7 @@ void qcom_cam_pipeline_stop_hw_zero_copy(QcomCamPipeline *p, uint32_t idx)
+@@ -4144,6 +4165,7 @@ void qcom_cam_pipeline_stop_hw_zero_copy(QcomCamPipeline *p, uint32_t idx)
      }
      qcom_cam_pipeline_flush_zc_queue(p, idx, -16);
  
@@ -188,7 +134,7 @@ index 3e6a066..2479260 100644
      qcom_cam_hw_ife_route_power_put(&p->ops, &p->power,
                                      hw->route.is_lite ? 1 : 0,
                                      hw->route.primary.ife_idx,
-@@ -4773,6 +4795,24 @@ int qcom_cam_pipeline_hw_icp_isr(QcomCamPipeline *p)
+@@ -4775,6 +4797,24 @@ int qcom_cam_pipeline_hw_icp_isr(QcomCamPipeline *p)
   * Non-ISR RT Completion Worker Step & Wait-Free Completion Drain
   * ============================================================================ */
  
@@ -213,7 +159,7 @@ index 3e6a066..2479260 100644
  int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
  {
      if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return 0;
-@@ -4792,8 +4832,7 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
+@@ -4794,8 +4834,7 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
  
      /* 1. Recover RT-CDM if hardware reported an error */
      if ((ev & QCOM_CAM_HWEVT_CDM_ERR) != 0U) {
@@ -223,7 +169,7 @@ index 3e6a066..2479260 100644
          work_done = 1;
      }
  
-@@ -4807,7 +4846,13 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
+@@ -4809,7 +4848,13 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
              /* The update takes effect at the next SOF. Two SOFs without RUP_DONE: send the command again. */
              if (hw->sof_steps - hw->arm_sof >= 2U) {
                  hw->arm_sof = hw->sof_steps;
@@ -238,7 +184,7 @@ index 3e6a066..2479260 100644
              }
          } else {
              const uint32_t open       = __atomic_load_n(&hw->tp10_open_mask, __ATOMIC_ACQUIRE);
-@@ -4818,6 +4863,7 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
+@@ -4820,6 +4865,7 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
                  hw->tp10_armed_slot = next_slot;
                  __atomic_store_n(&hw->tp10_next_armed, 1U, __ATOMIC_RELEASE);
                  hw->arm_cnt++;

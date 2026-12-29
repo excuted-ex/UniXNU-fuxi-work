@@ -627,7 +627,13 @@ above in the same change.
     `kern.fuxi_present_hold=1` the first frame of a movement waits for one
     more vblank. The render server runs with triple-buffered latency, but
     each frame is flipped at once, so a delay of 1 ms costs a vblank.
-  Host test `package/tests/present_hold_host.cpp`; not run on the device yet.
+  Host test `package/tests/present_hold_host.cpp`.
+  Result on latch64 (29 Dec, one boot, phone hot from the camera test):
+  - Camera pace, order 1/2/2/1: 1208, 604, 604 and 1195 frames in 10 s, total
+    CPU load 103, 81, 84 and 109 % of one core. The skin still rose from 46
+    to 52 C over the test, so the CPU is not the only source of heat.
+  - Reserve, order 0/1/1/0: no gain. Control Center 113, 123, 129 and 139
+    late frames, notifications 44, 44, 58 and 65. It stays off.
   latch64: `patches/drivers/gop-framebuffer-refresh-period.patch` lets the
   board name the refresh period, and `native_legacy_refresh_period_ns()` in
   `package/LegacyDisplayProbe.cpp` answers 8276 us. The driver told iOS
@@ -639,6 +645,9 @@ above in the same change.
   3074 with `vsync=121`, 0 in 3140 with `vsync=121 vsync-fixed=1`. The total
   stayed at 1.0 % there because the played touches came at exactly 120 Hz and
   left one frame a second without a new report; they follow the panel now.
+  Built value on latch64, 3 x 10 s of drags: 6 frames missed by the display in
+  3010, but 56 late requests, more than on latch61. The cause is open, and
+  the phone was hot; this has to be measured again on a cool one.
   Most frames counted as late at the end of a free scroll are no drops: the
   list moves less than a pixel per frame and iOS draws none.
   latch59 result (29 Dec), camera: the strips above and below the 1x picture
@@ -679,10 +688,22 @@ above in the same change.
   lens searches, takes the lens choice and FocusDistance from the factory
   focus points of the telephoto, corrects the colour filter order of the
   S5K3K1 and the ExposureBias.
-  `patches/drivers/fuxi-camera-focus-window-width.patch` is upstream commit
-  1a1834b (branch night/camera-af-lowtex, not in main yet): a focus region
-  wider than the filters accept had one column of constant energy that hid
-  the change of contrast. Drop it once main has it. Not run on the device yet.
+  `patches/drivers/fuxi-camera-focus-window-width.patch` was upstream commit
+  1a1834b: a focus region wider than the filters accept had one column of
+  constant energy that hid the change of contrast.
+  latch67: FuxiCamera 73edff5 -> a55b63b (UniXNU main, 30 Dec). It contains
+  1a1834b, so the focus window patch is gone, and 196221d, which found the
+  same stopped command engine: the interrupt handler now completes a reset
+  and the core is programmed after a timeout too. Our engine patch keeps what
+  upstream lacks: RUN stays set while pausing, the engine is drained and reset
+  when a stream stops, a lost first configuration is sent again, stalled
+  updates restart the engine. `camdbg cdm` no longer reads the engine
+  registers while the camera has no power. Not run on the device yet.
+  latch67 is built with NativeMetal branch fuxi/ws-ios-async (experiment, off
+  by default): while `/private/var/tmp/nm_ws_async` exists, backboardd hands
+  command buffers that write no IOSurface to its submit thread. On iOS all of
+  them were submitted on the display thread, about 30 % of its busy samples
+  while scrolling Settings. `/private/var/tmp/nm_ws_stat` logs the counts.
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so
