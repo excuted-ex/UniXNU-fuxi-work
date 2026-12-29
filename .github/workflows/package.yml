@@ -146,27 +146,6 @@ jobs:
       - name: patch FuxiFtsTouch report log and driver-level drag
         run: git -C device/drivers/FuxiFtsTouch apply --verbose "$PWD/device/patches/drivers/fuxi-fts-touch-lag.patch"
 
-      - name: patch FuxiCamera one-IPE-frame debug flag
-        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-ipe-one-in-flight.patch"
-
-      - name: patch FuxiCamera sensor start timestamps
-        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-sof-timestamps.patch"
-
-      - name: patch FuxiCamera front IPE input lines
-        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-front-input.patch"
-
-      - name: patch FuxiCamera IPE ispConfig word 0x284
-        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-ipe-no-ispcfg-284.patch"
-
-      - name: patch FuxiCamera IPE tone mapping in the dark and one job at a time
-        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-ipe-ltm-serial.patch"
-
-      - name: patch FuxiCamera IPE input width
-        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-ipe-input-width.patch"
-
-      - name: patch FuxiCamera focus settling and per-stream readout
-        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-focus-settle.patch"
-
       - name: select Xcode
         run: |
           XCODE_DEV=""

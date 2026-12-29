@@ -114,6 +114,21 @@ ANE_FORMAT_BOOL_KEYS: frozenset[str] = frozenset({
     'ConfigureForSoftISPSupport',
     'SushiRawSupported',
     'TemporalNoiseReductionRawEnabled',
+    # Audio Mix separates speech with a neural network; its BNNS graph does not load here and
+    # AudioRemixSessionManager then crashes cameracaptured when a video session starts.
+    'cinematicAudioCaptureSupported',
+    'VideoGreenGhostMitigationSupported',
+    # Intelligent distortion correction needs the ANE face and person networks. With it enabled, step 15 of
+    # BWPhotonicEngineNodeResourceCoordinator fails and no photo is processed.
+    'IntelligentDistortionCorrectionSupported',
+    'VideoGreenGhostMitigationUsesLightSourceMaskAndKeypointDescriptorData',
+})
+
+# Integer feature versions whose input comes from Apple hardware. Green ghost mitigation reads the keypoint
+# descriptors the Apple ISP writes into its own buffer pool (CISP_POOL_DESGENFL2FEATURES).
+ZERO_VERSION_KEYS: frozenset[str] = frozenset({
+    'GreenGhostMitigationVersion',
+    'ConfigureForGreenGhostMitigationVersion',
 })
 
 # CommonSettings keys in AVCaptureSession.plist that require ANE H18.E5, AppleM2ScalerCSC SoftISP, or Pearl IR.
@@ -163,7 +178,10 @@ def _transform_device_tree(obj, stats: dict[str, int]) -> None:
                 dcommon['DepthSupported'] = False
                 stats['disabled_depth_common'] = stats.get('disabled_depth_common', 0) + 1
         for k, v in list(obj.items()):
-            if k in ANE_FORMAT_BOOL_KEYS and v is True:
+            if k in ZERO_VERSION_KEYS and isinstance(v, int) and not isinstance(v, bool) and v != 0:
+                obj[k] = 0
+                stats['zeroed_versions'] = stats.get('zeroed_versions', 0) + 1
+            elif k in ANE_FORMAT_BOOL_KEYS and v is True:
                 obj[k] = False
                 stats['disabled_bools'] = stats.get('disabled_bools', 0) + 1
             else:
@@ -233,6 +251,25 @@ def transform_camera_setup(data: dict) -> tuple[dict, dict[str, int]]:
         raise ValueError('CameraSetup.plist NRFParameters.Version must remain intact')
 
     return out, stats
+
+
+def add_revision(out_v57: Path, files_report: dict[str, dict], use_plutil: bool) -> str:
+    """Write one revision of the overlay content into every plist that keys the capture source cache.
+
+    cameracaptured keeps the parsed devices in com.apple.cameracapture.volatile.plist and drops them only when
+    the newest modification time of AVCaptureSession.plist and the *-DeviceInfoBase.plist files changes
+    (CMCapture 0x1b05ab28c). The addon unpacker rewrites changed files only, at a time when the clock is not
+    set yet, so an unchanged file with a later time would keep the old devices alive."""
+    names = sorted(['AVCaptureSession.plist', *(p.name for p in out_v57.glob('*-DeviceInfoBase.plist'))])
+    revision = hashlib.sha256(b''.join((out_v57 / n).read_bytes() for n in names)).hexdigest()[:16]
+    for name in names:
+        data = plistlib.loads((out_v57 / name).read_bytes())
+        data['OverlayRevision'] = revision
+        entry = files_report[name]
+        entry['sha256'] = write_binary_plist(data, out_v57 / name, use_plutil=use_plutil)
+        entry['bytes'] = (out_v57 / name).stat().st_size
+        entry.pop('passthrough', None)
+    return revision
 
 
 def build_bringup_default_overrides() -> dict:
@@ -327,8 +364,11 @@ def stage_v57_overlay(os_root: Path, output_dir: Path, use_plutil: bool = True) 
             'passthrough': True,
         }
 
+    revision = add_revision(out_v57, files_report, use_plutil)
+
     report = {
         'overlay_prefix': 'cmcapture-v57',
+        'revision': revision,
         'mount_point': '/System/Library/PrivateFrameworks/CMCapture.framework/V57',
         'files': files_report,
     }

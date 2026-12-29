@@ -508,16 +508,31 @@ above in the same change.
   once upstream computes stripes that work for every width. Host tests: 14 of 14
   pass. Runs on the device (29 Dec): front and rear without an error when
   switching rear, front, rear. The front picture was not judged (dark room).
-  latch51: `patches/drivers/fuxi-camera-focus-settle.patch`. The autofocus moved
-  the lens on every frame and credited the sharpness of an earlier frame to the
-  new position. It now skips two frames after each move. Host simulation of the
-  sweep with scores two frames late: mean error 107 of 640 lens steps before, 4
-  after; a sweep takes 41 instead of 13 frames. The user reported the rear
-  picture out of focus on latch50 (29 Dec). The patch also adds `camdbg 3a`
-  (exposure, white balance and focus per stream), `camdbg focus STREAM HEX|auto`
-  and `camdbg mem fstats|ftp10` (front stream buffers), because the front
-  preview is exactly black (every pixel Y=16) although its jobs complete at
-  30 fps. Host tests: 14 of 14 pass. Not run on the device yet.
+  latch51: FuxiCamera 165dc3e -> e35c090 (UniXNU main, 29 Dec). All local
+  fuxi-camera patches are removed; upstream has its own fix for each one still
+  in use: a firmware command buffer per frame (10219ca), sensor start times and
+  busy buffers (3377ce5), tone mapping in the dark (bf53074), the IPE input
+  width as a multiple of 160 and equal scale for square targets (8bcb485), and
+  focus settling (8eeecdd). Seen on latch50 in daylight (29 Dec) and to be
+  checked again:
+  - rear picture out of focus. Upstream found the CAF10 sharpness engine
+    bypassed, so every score was 0. A local patch that only waited for the lens
+    (8fb3929, never built) would not have been enough.
+  - after a switch to the front camera and back, the rear jobs run at 30 fps but
+    iOS drops every frame (VideoDeviceDroppedFrame, 180 in 6 s) and shows a still
+    picture. Cause unknown.
+  - the front preview is exactly black, every pixel Y=16. Cause unknown; upstream
+    6a74a86 corrects the front black level and clamps.
+  - the strips above and below the rear frame come from the ultra-wide camera and
+    do not match the main frame in position and colour (stitching is off since
+    latch48).
+  `scripts/stage-cmcapture-v57.py` follows UniXNU-fuxi night/integration
+  (f651741): Audio Mix, green ghost mitigation and neural distortion correction
+  are off, and the overlay carries a revision so that cameracaptured drops its
+  cached devices. Not taken from that branch: the trust entry for a camera probe
+  library, the M2M scaler and planar 10-bit render targets; still photos and
+  10-bit video may need the last two. Host tests of e35c090: 13 of 13 pass.
+  Not run on the device yet.
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so
