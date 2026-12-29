@@ -164,6 +164,9 @@ jobs:
       - name: patch FuxiCamera IPE input width
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-ipe-input-width.patch"
 
+      - name: patch FuxiCamera focus settling and per-stream readout
+        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-focus-settle.patch"
+
       - name: select Xcode
         run: |
           XCODE_DEV=""

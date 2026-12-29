@@ -1,0 +1,101 @@
+diff --git a/include/QcomCamFocus.h b/include/QcomCamFocus.h
+index 6f63276..178843d 100644
+--- a/include/QcomCamFocus.h
++++ b/include/QcomCamFocus.h
+@@ -419,6 +419,10 @@ typedef enum QcomCamAfPhase {
+     QCOM_CAM_AF_CDAF_FINE_VERIFY = 7,
+ } QcomCamAfPhase;
+ 
++/* The statistics handled now belong to a frame exposed before the last lens move. The next frame is already being
++ * exposed while the lens moves, and the one after it can start before the lens is at rest. */
++#define QCOM_CAM_AF_SETTLE_FRAMES 2U
++
+ typedef struct QcomCamAfState {
+     QcomCamAfPhase    phase;
+     QcomCamSensorId   sensor_id;
+@@ -433,7 +437,7 @@ typedef struct QcomCamAfState {
+     uint8_t           touch_scene_frames;
+     uint8_t           face_hold_frames;
+     uint8_t           verify_idx;
+-    uint8_t           pad;
++    uint8_t           settle_frames;       /* Frames to skip before the next score is used */
+     uint16_t          dac_max;             /* 1023 or 4095 */
+     uint16_t          min_dac;             /* Honoring infinityMargin */
+     uint16_t          max_dac;             /* Honoring macroMargin */
+diff --git a/kernel/QcomCameraDarwin.cpp b/kernel/QcomCameraDarwin.cpp
+index 990e124..6f71c89 100644
+--- a/kernel/QcomCameraDarwin.cpp
++++ b/kernel/QcomCameraDarwin.cpp
+@@ -2860,10 +2860,55 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
+         return 0;
+     }
+ 
++    /* Exposure, white balance and focus of every stream */
++    if (strcmp(tok[0], "3a") == 0) {
++        uint32_t pos = 0u;
++        for (uint32_t i = 0u; i < QCOM_CAM_ACTIVE_STREAMS && pos + 400u < cap; i++) {
++            const QcomCamStreamState &s = gCam.pipe.streams[i];
++            pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos,
++                "st%u: sid=%u on=%u ife=%u luma=%u p05=%u p98=%u sat=%u lines=%u gain=%u wb=%u/%u/%u cct=%u lsc=%u\n"
++                "  af: auto=%u ph=%u dac=%u best=%u rng=%u..%u score=%llu lock=%llu pd=%u/%u\n",
++                i, static_cast<unsigned>(s.sensor_id),
++                static_cast<unsigned>(__atomic_load_n(&s.streaming, __ATOMIC_ACQUIRE)),
++                static_cast<unsigned>(s.hw.ife_frames), static_cast<unsigned>(s.last_metrics.avg_luma10),
++                static_cast<unsigned>(s.last_metrics.p05_luma8), static_cast<unsigned>(s.last_metrics.p98_luma8),
++                static_cast<unsigned>(s.last_metrics.sat_ratio_q10), static_cast<unsigned>(s.ae.cur_lines),
++                static_cast<unsigned>(s.ae.cur_gain_q8), static_cast<unsigned>(s.last_metrics.gain_r_q8),
++                static_cast<unsigned>(s.last_metrics.gain_g_q8), static_cast<unsigned>(s.last_metrics.gain_b_q8),
++                static_cast<unsigned>(s.awb.cct_k), static_cast<unsigned>(gCam.pipe.lsc[s.sensor_id].valid),
++                static_cast<unsigned>(s.af.auto_enabled), static_cast<unsigned>(s.af.phase),
++                static_cast<unsigned>(s.af.cur_dac), static_cast<unsigned>(s.af.best_dac),
++                static_cast<unsigned>(s.af.min_dac), static_cast<unsigned>(s.af.max_dac),
++                static_cast<unsigned long long>(s.af.last_score), static_cast<unsigned long long>(s.af.locked_score),
++                static_cast<unsigned>(s.pd_active), static_cast<unsigned>(s.pd_frames)));
++        }
++        return 0;
++    }
++
++    /* focus STREAM HEXDAC sets the lens by hand; focus STREAM auto hands it back */
++    if (strcmp(tok[0], "focus") == 0 && nt >= 3) {
++        bool okst = false, okd = false;
++        const uint32_t st = dbgParseU32(tok[1], &okst);
++        if (!okst || st >= QCOM_CAM_ACTIVE_STREAMS) { snprintf(out, cap, "err: bad stream\n"); return 0; }
++        int rc = 0;
++        if (strcmp(tok[2], "auto") == 0) {
++            rc = qcom_camera_set_focus_auto(st, 1);
++        } else {
++            const uint32_t dac = dbgParseU32(tok[2], &okd);
++            if (!okd || dac > 0xFFFu) { snprintf(out, cap, "err: bad dac\n"); return 0; }
++            (void)qcom_camera_set_focus_auto(st, 0);
++            rc = qcom_camera_set_focus_dac(st, static_cast<uint16_t>(dac));
++        }
++        snprintf(out, cap, "focus rc=%d dac=%u\n", rc, qcom_camera_get_focus_dac(st));
++        return 0;
++    }
++
+     if (strcmp(tok[0], "mem") == 0 && nt >= 3) {
+         const DmaBuf *db = nullptr;
+         if (strcmp(tok[1], "stats") == 0) db = &gCam.hwWork[0].stats;
+         else if (strcmp(tok[1], "tp10") == 0) db = &gCam.hwWork[0].tp10[0];
++        else if (strcmp(tok[1], "fstats") == 0) db = &gCam.hwWork[1].stats;
++        else if (strcmp(tok[1], "ftp10") == 0) db = &gCam.hwWork[1].tp10[0];
+         if (!db || !db->va || db->bytes < 4u) {
+             snprintf(out, cap, "err: buf not allocated\n");
+             return 0;
+diff --git a/src/QcomCamPipeline.c b/src/QcomCamPipeline.c
+index 6125729..6549b31 100644
+--- a/src/QcomCamPipeline.c
++++ b/src/QcomCamPipeline.c
+@@ -2335,7 +2335,11 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx)
+         }
+         const uint16_t prev_dac  = s->af.cur_dac;
+         uint16_t next_dac = prev_dac;
+-        if (qcom_cam_af_step_from_hw_caf(&s->af, caf_score, pd_ptr, s->last_metrics.avg_luma10, &next_dac)) {
++        if (s->af.settle_frames > 0U) {
++            s->af.settle_frames--;
++            s->af.last_score = caf_score;
++        } else if (qcom_cam_af_step_from_hw_caf(&s->af, caf_score, pd_ptr, s->last_metrics.avg_luma10, &next_dac)) {
++            s->af.settle_frames = QCOM_CAM_AF_SETTLE_FRAMES;
+             if (qcom_cam_vcm_step_to_ex(&p->ops, s->sensor_id, prev_dac, next_dac, s->af.vcm_data_bits) == 0U) {
+                 (void)qcom_cam_ois_apply_af_drift(&p->ops, s->sensor_id, &p->ois[s->sensor_id],
+                                                   &p->eeprom[s->sensor_id], next_dac);

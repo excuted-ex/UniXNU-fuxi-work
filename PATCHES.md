@@ -508,6 +508,16 @@ above in the same change.
   once upstream computes stripes that work for every width. Host tests: 14 of 14
   pass. Runs on the device (29 Dec): front and rear without an error when
   switching rear, front, rear. The front picture was not judged (dark room).
+  latch51: `patches/drivers/fuxi-camera-focus-settle.patch`. The autofocus moved
+  the lens on every frame and credited the sharpness of an earlier frame to the
+  new position. It now skips two frames after each move. Host simulation of the
+  sweep with scores two frames late: mean error 107 of 640 lens steps before, 4
+  after; a sweep takes 41 instead of 13 frames. The user reported the rear
+  picture out of focus on latch50 (29 Dec). The patch also adds `camdbg 3a`
+  (exposure, white balance and focus per stream), `camdbg focus STREAM HEX|auto`
+  and `camdbg mem fstats|ftp10` (front stream buffers), because the front
+  preview is exactly black (every pixel Y=16) although its jobs complete at
+  30 fps. Host tests: 14 of 14 pass. Not run on the device yet.
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so
