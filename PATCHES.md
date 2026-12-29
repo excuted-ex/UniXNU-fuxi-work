@@ -508,6 +508,17 @@ above in the same change.
   once upstream computes stripes that work for every width. Host tests: 14 of 14
   pass. Runs on the device (29 Dec): front and rear without an error when
   switching rear, front, rear. The front picture was not judged (dark room).
+  latch55: `patches/drivers/fuxi-camera-dma-failure-log.patch` (diagnostic). On
+  latch53 (29 Dec) the ultra-wide camera started on path 2 in 7 of 7 starts
+  while the main camera ran on path 1; the rear preview then shows about 2 fps.
+  Its four TP10 slots were there, so by elimination the 66.5 MiB ICP work buffer
+  was missing. The driver's own limits do not explain it: on the host both
+  cameras need 455 of 528 MiB and the shared pool keeps 452 MiB free, and the
+  main camera's addresses on the phone are the same as on the host. The driver
+  did not log the failure. The patch logs the step, the size and the budget in
+  use, and adds the read-only `camdbg dma`. On the host, 100 MiB taken from the
+  budget gives the same picture (main path 1, ultra-wide path 2 with four slots).
+  Remove once the cause is fixed. Not run on the device yet.
   latch54: `patches/drivers/fuxi-camera-icp-window-scatter.patch`. The driver asks
   for the 7 MiB window of the camera coprocessor (ICP) as one physical run. On
   latch52 (29 Dec) no such run was free: `vm_page_find_contiguous(num=448)` found
@@ -519,7 +530,10 @@ above in the same change.
   yet.
   latch53: FuxiCamera e35c090 -> d20a3b6 (UniXNU main, 29 Dec). The phase focus
   runs on its own thread; in latch51 the main camera lost about a fifth of its
-  frames because buffers were armed too late. Not run on the device yet.
+  frames because buffers were armed too late. Runs on the device (29 Dec): the
+  front camera is steady at 30 fps, launches and scrolling are as on latch51.
+  The rear frame rate is not proven, because the ultra-wide camera had no work
+  buffer (see latch55).
   latch51: FuxiCamera 165dc3e -> e35c090 (UniXNU main, 29 Dec). All local
   fuxi-camera patches are removed; upstream has its own fix for each one still
   in use: a firmware command buffer per frame (10219ca), sensor start times and

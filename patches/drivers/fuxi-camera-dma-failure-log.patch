@@ -1,0 +1,150 @@
+--- a/kernel/QcomCameraDarwin.cpp
++++ b/kernel/QcomCameraDarwin.cpp
+@@ -811,6 +811,28 @@
+     return true;
+ }
+ 
++/* A stream that gets no buffer falls back to path B, which delivers no preview, and nothing said why. Keep the last failure for
++ * "camdbg dma" and log it. Steps: 1 budget or contiguous buffer, 2 budget, 3 allocation, 4 prepare, 5 segment array,
++ * 6 segments, 7 kernel mapping, 8 SMMU mapping. */
++struct DmaFailure {
++    uint32_t count, step;
++    int      rc;
++    size_t   bytes, used;
++};
++DmaFailure gDmaFailure{};
++
++bool dmaFailed(uint32_t step, size_t bytes, int rc)
++{
++    gDmaFailure.count++;
++    gDmaFailure.step  = step;
++    gDmaFailure.rc    = rc;
++    gDmaFailure.bytes = bytes;
++    gDmaFailure.used  = __atomic_load_n(&gCam.totalDmaBytes, __ATOMIC_ACQUIRE);
++    IOLog("[fuxi-cam] dma fail step=%u rc=%d size=%zuK used=%zuK/%zuK n=%u\n", step, rc, bytes >> 10,
++          gDmaFailure.used >> 10, kMaxTotalCamDmaBytes >> 10, gDmaFailure.count);
++    return false;
++}
++
+ bool allocMappedDmaBuf(DmaBuf &d, size_t bytes, uint32_t cbMask, uint32_t poolId,
+                        QcomCamSmmuMemAttr attr, IOOptionBits mapCacheOpt = 0u, uint64_t icpFixedIova = 0ull)
+ {
+@@ -821,7 +843,7 @@
+      * large SMMU-mapped buffers (TP10/TNR/scratch/stats/icp_work) use scatter-gather pages so
+      * runtime fragmentation never fails vm_page_find_contiguous while SMMU provides contiguous IOVA. */
+     if (sz <= 65536u && icpFixedIova == 0ull) {
+-        if (!allocDmaBuf(d, sz, smmuPageMask(), mapCacheOpt)) return false;
++        if (!allocDmaBuf(d, sz, smmuPageMask(), mapCacheOpt)) return dmaFailed(1u, sz, 0);
+         QcomCamSmmuSgSeg seg{ d.pa, static_cast<uint64_t>(d.bytes) };
+         uint64_t iova = 0ull, mapped = 0ull;
+         if (qcom_cam_smmu_map_sg_shared(&gCam.pipe.smmu, cbMask, poolId, &seg, 1u,
+@@ -839,7 +861,7 @@
+         return true;
+     }
+ 
+-    if (!tryReserveDmaBudget(sz)) return false;
++    if (!tryReserveDmaBudget(sz)) return dmaFailed(2u, sz, 0);
+     const task_t allocTask  = (mapCacheOpt != 0u) ? nullptr : kernel_task;
+     const IOOptionBits opts = static_cast<IOOptionBits>(kIODirectionInOut) |
+                               ((mapCacheOpt != 0u) ? static_cast<IOOptionBits>(kIOMemoryMapperNone) : 0u) |
+@@ -847,13 +869,13 @@
+     d.desc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(allocTask, opts, sz, smmuPageMask());
+     if (!d.desc) {
+         releaseDmaBudget(sz);
+-        return false;
++        return dmaFailed(3u, sz, 0);
+     }
+     if (d.desc->prepare() != kIOReturnSuccess) {
+         d.desc->release();
+         d.desc = nullptr;
+         releaseDmaBudget(sz);
+-        return false;
++        return dmaFailed(4u, sz, 0);
+     }
+ 
+     const size_t maxSegs = (sz / QCOM_CAM_SMMU_PAGE_SIZE) + 1u;
+@@ -863,7 +885,7 @@
+         d.desc->release();
+         d.desc = nullptr;
+         releaseDmaBudget(sz);
+-        return false;
++        return dmaFailed(5u, sz, 0);
+     }
+ 
+     const uint64_t paLimit = (gCam.pipe.smmu.oas_bits >= 64u) ? UINT64_MAX : (1ull << gCam.pipe.smmu.oas_bits);
+@@ -895,7 +917,7 @@
+         d.desc->release();
+         d.desc = nullptr;
+         releaseDmaBudget(sz);
+-        return false;
++        return dmaFailed(6u, sz, static_cast<int>(segCnt));
+     }
+ 
+     d.map = d.desc->createMappingInTask(kernel_task, 0u, static_cast<IOOptionBits>(kIOMapAnywhere) | mapCacheOpt);
+@@ -905,7 +927,7 @@
+         d.desc->release();
+         d.desc = nullptr;
+         releaseDmaBudget(sz);
+-        return false;
++        return dmaFailed(7u, sz, 0);
+     }
+     d.va    = reinterpret_cast<uint8_t *>(d.map->getVirtualAddress());
+     d.pa    = segs[0].pa;
+@@ -919,7 +941,7 @@
+         d.desc = nullptr;
+         releaseDmaBudget(sz);
+         d = DmaBuf{};
+-        return false;
++        return dmaFailed(7u, sz, 1);
+     }
+     if (mapCacheOpt != 0u) {
+         dcacheCleanInv(d.va, sz);
+@@ -953,7 +975,7 @@
+         d.desc = nullptr;
+         releaseDmaBudget(sz);
+         d = DmaBuf{};
+-        return false;
++        return dmaFailed(8u, sz, mrc);
+     }
+     if (icpFixedIova != 0ull) return true;
+     d.iova      = iova;
+@@ -3404,6 +3426,31 @@
+         return 0;
+     }
+ 
++    /* dma: budget, shared ICP address pool, page tables, buffers of each stream and the last failed allocation (read only) */
++    if (strcmp(tok[0], "dma") == 0) {
++        const QcomCamSmmuIovaPool &pool = gCam.pipe.smmu.pools[QCOM_CAM_SMMU_POOL_SHARED_ICP];
++        uint64_t freeBytes = 0ull, largest = 0ull;
++        for (uint32_t i = 0u; i < pool.free_count; i++) {
++            freeBytes += pool.free_list[i].len;
++            if (pool.free_list[i].len > largest) largest = pool.free_list[i].len;
++        }
++        uint32_t pos = static_cast<uint32_t>(snprintf(out, cap,
++            "used=%zuK/%zuK pool free=%lluK largest=%lluK n=%u pt ife=%u icp=%u\nfail n=%u step=%u rc=%d size=%zuK used=%zuK\n",
++            __atomic_load_n(&gCam.totalDmaBytes, __ATOMIC_ACQUIRE) >> 10, kMaxTotalCamDmaBytes >> 10,
++            static_cast<unsigned long long>(freeBytes >> 10), static_cast<unsigned long long>(largest >> 10), pool.free_count,
++            static_cast<unsigned>(gCam.pipe.smmu.domains[QCOM_CAM_SMMU_CB_IFE].pt_count),
++            static_cast<unsigned>(gCam.pipe.smmu.domains[QCOM_CAM_SMMU_CB_ICP].pt_count),
++            gDmaFailure.count, gDmaFailure.step, gDmaFailure.rc, gDmaFailure.bytes >> 10, gDmaFailure.used >> 10));
++        for (uint32_t i = 0u; i < QCOM_CAM_ACTIVE_STREAMS && pos + 100u < cap; i++) {
++            const StreamHwWorkspace &w = gCam.hwWork[i];
++            if (w.scratch.bytes == 0u) continue;
++            pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "s%u: path=%u tp10=%ux%zuK tnr=%u work=%zuK bps=%zuK\n",
++                i, static_cast<unsigned>(gCam.pipe.streams[i].hw.exec_path), w.tp10_slots, w.tp10[0].bytes >> 10,
++                w.tnr_slots, w.icp_work.bytes >> 10, w.bps_tp10.bytes >> 10));
++        }
++        return 0;
++    }
++
+     if (strcmp(tok[0], "ipe") == 0) {
+         const QcomCamStreamHwState &hw = gCam.pipe.streams[0].hw;
+         const uint32_t sess = hw.icp_ipe_sess;
+@@ -4177,6 +4224,6 @@
+         return 0;
+     }
+ 
+-    snprintf(out, cap, "usage: r|w|cfg|cfg2|iq|perf|mem|af|ae|lsc|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
++    snprintf(out, cap, "usage: r|w|cfg|cfg2|iq|perf|mem|af|ae|lsc|latch|rup|sweep|ipe|dma|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
+     return 0;
+ }
