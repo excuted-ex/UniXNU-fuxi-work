@@ -72,9 +72,9 @@ index 1e4afc4..7d4cd7a 100644
 +        if (v[i] < 0 || v[i] > (i < 4 ? 1000 : 3000)) ok = false;
 +    }
 +    if (!ok) { native_touch_play_done[1] = native_touch_play_done[1] + 1; return; }
-+    const int steps = v[4] * 1000 / 8333;
++    const int steps = v[4] * 1000 / 8276; // the panel's period, so that every frame finds a new report
 +    uint64_t period = 0, due = mach_absolute_time();
-+    nanoseconds_to_absolutetime(8333333ull, &period);
++    nanoseconds_to_absolutetime(8276000ull, &period);
 +    fts_point p = {};
 +    p.type = FTS_TOUCH_FINGER;
 +    for (int i = 0; i <= steps; ++i) {

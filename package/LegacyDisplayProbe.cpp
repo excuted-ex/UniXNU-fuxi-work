@@ -817,6 +817,18 @@ static void fuxiLatchCadence(const FuxiP1LatchRec *rec, uint32_t first, uint32_t
     }
 }
 
+// The refresh period told to the render server (patches/drivers/gop-framebuffer-refresh-period.patch). The panel runs on its own
+// oscillator: 8281 to 8283 us measured over 9000 frames, not 1/120 s. With 8333 us the frames slipped 50 us each and one missed its
+// vblank every 1.35 s in every movement. A little below the measured value: a slip towards the earlier side only fills the swap queue.
+// Boot argument panel-period-ns overrides it.
+extern "C" uint64_t native_legacy_refresh_period_ns(unsigned hz)
+{
+    if (hz != 120) return hz ? 1000000000ull / hz : 0;
+    unsigned ns = 8276000;
+    if (PE_parse_boot_argn("panel-period-ns", &ns, sizeof(ns)) && (ns < 8200000 || ns > 8400000)) ns = 8276000;
+    return ns;
+}
+
 // Asked on the display's work loop before a flip (patches/drivers/gop-framebuffer-present-hold.patch): keep the frame for a later vblank?
 // Rules and reasons in PresentHold.h. kern.fuxi_camera_vsync sets the divider of the camera pace, kern.fuxi_present_hold turns the
 // experiment with one frame in reserve on.

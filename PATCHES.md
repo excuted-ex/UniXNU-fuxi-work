@@ -628,6 +628,19 @@ above in the same change.
     more vblank. The render server runs with triple-buffered latency, but
     each frame is flipped at once, so a delay of 1 ms costs a vblank.
   Host test `package/tests/present_hold_host.cpp`; not run on the device yet.
+  latch64: `patches/drivers/gop-framebuffer-refresh-period.patch` lets the
+  board name the refresh period, and `native_legacy_refresh_period_ns()` in
+  `package/LegacyDisplayProbe.cpp` answers 8276 us. The driver told iOS
+  8333 us, but the panel runs on its own oscillator at 8281 to 8283 us. The
+  render server has no vsync client and paces frames by that number alone,
+  so each frame slipped 50 us and one missed its vblank every 1.35 s.
+  Tested on latch61 with changed boot arguments, 3 x 10 s of drags in
+  Settings: 19 frames missed by the display in 3064 with `vsync=120`, 0 in
+  3074 with `vsync=121`, 0 in 3140 with `vsync=121 vsync-fixed=1`. The total
+  stayed at 1.0 % there because the played touches came at exactly 120 Hz and
+  left one frame a second without a new report; they follow the panel now.
+  Most frames counted as late at the end of a free scroll are no drops: the
+  list moves less than a pixel per frame and iOS draws none.
   latch59 result (29 Dec), camera: the strips above and below the 1x picture
   show the right part of the scene in matching colours. Rear focus runs on
   phase data (confidence 684 of 350 needed) and stays put across lens
