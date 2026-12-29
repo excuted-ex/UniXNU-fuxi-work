@@ -657,6 +657,23 @@ above in the same change.
   so the delay is a precaution; the command is there to find the cause of the
   black picture. NativeMetal a9642a8 adds three ordering and metadata fixes
   from upstream (1a15702, 044b9ce, e162c42). Not run on the device yet.
+  latch65: `patches/drivers/fuxi-camera-front-lens-shading.patch` fixes the
+  black front camera. The driver set bit 4 of `0x4360` (IFELSC421) for the
+  OV32C, as the captures do. That bit multiplies by the maps in LUT 4 to 7,
+  which the driver fills with zeros. Found on latch62 by writing the register
+  between frames of the running camera: with the bit clear the average rose
+  from 15 to 126 and the preview showed the room in natural colours; the
+  ultra wide geometry went black too when the bit was set.
+  `patches/drivers/fuxi-camera-command-engine-recover.patch` fixes the camera
+  that stands still after a switch. After an error of the command engine the
+  driver wrote 2 (PAUSE without RUN) to `CORE_EN`. In that state the engine
+  ignores the reset, so it stayed paused until a reboot. A forced error
+  (`camdbg w cdm2 0x3c 0x10000`, `camdbg w cdm2 0x40 1`) froze the running
+  camera with `CORE_EN` = 2, and the same value was read after a freeze that
+  came by itself. With 3 the reset works. The patch also drains and resets the
+  engine when a stream stops, sends the first configuration again when it was
+  lost, restarts the engine when updates are not taken for four frames, and
+  adds `camdbg cdm`. The built patches have not run on the device yet.
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so

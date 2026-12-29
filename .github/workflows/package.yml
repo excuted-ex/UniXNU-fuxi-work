@@ -164,6 +164,12 @@ jobs:
       - name: patch FuxiCamera front sensor reset delay and register access
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-front-sensor-access.patch"
 
+      - name: patch FuxiCamera front lens shading
+        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-front-lens-shading.patch"
+
+      - name: patch FuxiCamera restart of a stopped command engine
+        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-command-engine-recover.patch"
+
       - name: patch FuxiFtsTouch report rate switch
         run: git -C device/drivers/FuxiFtsTouch apply --verbose "$PWD/device/patches/drivers/fuxi-fts-touch-report-rate.patch"
 

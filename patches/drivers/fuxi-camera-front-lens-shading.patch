@@ -1,0 +1,17 @@
+diff --git a/src/QcomCamIfe780.c b/src/QcomCamIfe780.c
+index ff7cb46..ee1a3fb 100644
+--- a/src/QcomCamIfe780.c
++++ b/src/QcomCamIfe780.c
+@@ -1989,9 +1989,10 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
+             uint32_t lsc_hdr[3];
+             lsc_hdr[0] = lsc_bank;
+             lsc_hdr[1] = lsc_bank;
+-            /* bit 4 is set in all OV32C golden packets (ov32c_*_req*, 0x4360 = 0x..003011) and clear elsewhere */
++            /* The OV32C captures (ov32c_*_req*, 0x4360 = 0x..003011) also set bit 4. It multiplies by the maps in LUT 4..7,
++             * which are uploaded as zeros here: the whole picture turns 0, on OV32C and on OV13B10 alike. Leave it clear
++             * until those maps are filled. */
+             lsc_hdr[2] = 1U |
+-                         ((cfg->sensor_id == QCOM_CAM_FRONT) ? 0x10U : 0U) |
+                          ((sub_log2 & 0x3U) << 12) |
+                          ((init_blk_x & 0xFU) << 16) |
+                          ((init_blk_y & 0xFU) << 20) |
