@@ -114,6 +114,46 @@ SYSCTL_PROC(_kern, OID_AUTO, fuxi_frames,
             CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
             fuxi_sysctl_frames, "A", "Frame cadence of the last 10 s");
 
+// Foreground threads on the Prime core (patches/xnu/fuxi-edge-prime-foreground.patch). fuxi_prime_fg: 1 = they move to an idle Prime
+// core, writable for comparisons on one boot. fuxi_fg_core: foreground time per core since boot, moves asked for by Prime (pulls) and
+// moves the Gold cores agreed to.
+extern int sheng_edge_prime_fg __attribute__((weak_import));
+extern uint32_t sheng_fg_pulls __attribute__((weak_import));
+extern uint32_t sheng_fg_moves __attribute__((weak_import));
+extern uint64_t sheng_sched_fg_cpu_time(int cpuid) __attribute__((weak_import));
+
+static int fuxi_sysctl_prime_fg SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    if (!&sheng_edge_prime_fg) return ENOENT;
+    int value = sheng_edge_prime_fg;
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    if (value != 0 && value != 1) return EINVAL;
+    sheng_edge_prime_fg = value;
+    return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_prime_fg,
+            CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            fuxi_sysctl_prime_fg, "I", "Move foreground threads to an idle Prime core");
+
+static int fuxi_sysctl_fg_core SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    if (!&sheng_edge_prime_fg || !&sheng_fg_pulls || !&sheng_fg_moves || !&sheng_sched_fg_cpu_time) return ENOENT;
+    char row[256];
+    int n = snprintf(row, sizeof(row), "on=%d pulls=%u moves=%u ms:", sheng_edge_prime_fg, sheng_fg_pulls, sheng_fg_moves);
+    for (int cpu = 0; cpu < 8 && n > 0 && n < (int)sizeof(row); ++cpu) {
+        uint64_t ns = 0;
+        absolutetime_to_nanoseconds(sheng_sched_fg_cpu_time(cpu), &ns);
+        n += snprintf(row + n, sizeof(row) - (size_t)n, " %llu", (unsigned long long)(ns / 1000000u));
+    }
+    return sysctl_handle_string(oidp, row, (int)sizeof(row), req);
+}
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_fg_core,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            fuxi_sysctl_fg_core, "A", "Foreground thread time per core");
+
 // The late frames of that window one by one, with the time each stage took.
 static int fuxi_sysctl_late SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
