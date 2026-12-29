@@ -225,6 +225,7 @@ kernel_args = [
   "backlight=1",
   "gpu-power=9",
   "gpu-metal=1",
+  "nm-env=NM_A740_ENABLE:off---------------------------------------",
   "gpu-dcvs=1",
   "gpu-addon=1",
   "aks=1",

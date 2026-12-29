@@ -749,6 +749,15 @@ above in the same change.
   idle command processor is recovered without a GPU restart. `gpu-recover=0`
   turns it off. We have not seen this freeze in a log of our own. Drop it with
   the next Adreno740 bump that has both commits.
+  latch70, NativeMetal excuted-ex branch fuxi/a740-hw-paths (836e01f), not run
+  yet: upstream night/gpu-turnip merged into our branch. It adds the hardware
+  paths Turnip uses on Adreno 740 (visibility binning, empty bin skip, draw
+  state groups, generic clear, full GMEM layout). They stay off: none has run on
+  a device, and upstream e915ba9, which turns them on, is reverted.
+  `nm-env=NM_A740_ENABLE:<list>` turns them on one by one. `board.toml` holds that
+  argument with a padded value that names no path, so an image can be given a
+  list without a build. backboardd also reads `/private/var/tmp/nm_env` when it
+  starts, for comparisons without a reboot.
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so
