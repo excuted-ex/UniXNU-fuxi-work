@@ -7,9 +7,13 @@ BackWide-ModuleConfig.plist, etc.) remain visible from the sealed OS root
 below the union while BringupDefaultOverrides.plist and the SM8550 hardware-
 accurate capability plists overlay cleanly on top.
 
+With h16-plat=0x61 (or 0x62), the ISP platforms with a telephoto channel, the
+source is /private/var/ngpu/cmcapture-tele, which adds the rear telephoto. A
+missing directory leaves the first one in place.
+
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -9131,6 +9131,26 @@
+@@ -9131,6 +9131,40 @@
  				printf("[apple-auth-store] bin mount stage=%d status=%d\n", auth_bin_stage, auth_bin_status);
  			}
  		}
@@ -17,19 +21,33 @@ accurate capability plists overlay cleanly on top.
 +		PE_parse_boot_argn("cam", &cam_enabled, sizeof(cam_enabled));
 +		if (cam_enabled >= 1) {
 +			static const char cam_v57_source[] = "/private/var/ngpu/cmcapture-v57";
++			static const char cam_tele_source[] = "/private/var/ngpu/cmcapture-tele";
 +			static const char cam_v57_point[] = "/System/Library/PrivateFrameworks/CMCapture.framework/V57";
 +			static volatile int cam_v57_stage, cam_v57_status;
++			const char *cam_source = cam_v57_source;
++			size_t cam_source_size = sizeof(cam_v57_source);
++			uint32_t cam_platform = 0;
++			PE_parse_boot_argn("h16-plat", &cam_platform, sizeof(cam_platform));
 +			vp = NULLVP;
-+			if (vnode_lookup(cam_v57_source, 0, &vp, vfs_context_current()) == 0) {
++			if ((cam_platform == 0x61 || cam_platform == 0x62) &&
++			    vnode_lookup(cam_tele_source, 0, &vp, vfs_context_current()) == 0) {
++				if (vnode_vtype(vp) == VDIR) {
++					cam_source = cam_tele_source;
++					cam_source_size = sizeof(cam_tele_source);
++				}
++				vnode_put(vp);
++			}
++			vp = NULLVP;
++			if (vnode_lookup(cam_source, 0, &vp, vfs_context_current()) == 0) {
 +				bool is_dir = (vnode_vtype(vp) == VDIR);
 +				vnode_put(vp);
 +				if (is_dir) {
-+					native_gpu_addon_mount(p, scratch, 0x600, cam_v57_source, sizeof(cam_v57_source),
++					native_gpu_addon_mount(p, scratch, 0x600, cam_source, cam_source_size,
 +					    cam_v57_point, sizeof(cam_v57_point),
 +					    "/System/Library/PrivateFrameworks/CMCapture.framework/V57/BackWide-IQTuning.plist",
 +					    "/System/Library/PrivateFrameworks/CMCapture.framework/V57/BringupDefaultOverrides.plist",
 +					    &cam_v57_stage, &cam_v57_status);
-+					printf("[fuxi-camera-config] cmcapture-v57=%d/%d\n", cam_v57_stage, cam_v57_status);
++					printf("[fuxi-camera-config] %s=%d/%d\n", cam_source, cam_v57_stage, cam_v57_status);
 +				}
 +			}
 +		}

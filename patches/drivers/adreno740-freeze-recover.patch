@@ -1,0 +1,635 @@
+diff --git a/NativeAdrenoPreempt.cpp b/NativeAdrenoPreempt.cpp
+index 256425b..f2a681c 100644
+--- a/NativeAdrenoPreempt.cpp
++++ b/NativeAdrenoPreempt.cpp
+@@ -197,6 +197,7 @@ bool NativeAdrenoPreempt::trigger(uint32_t ring,bool uses_gmem)
+     keepalive_=true;
+     if(io_.barrier(io_.cookie)) {(void)releaseKeepalive();if(loaded_==0)releaseOob();return false;}
+     const uint64_t info=rings_.smmu_info[ring],record=rings_.record[ring];
++    doubtful_=false;
+     event_=openEvent(ring);
+     if(io_.write32(io_.cookie,PreemptSmmuInfo,(uint32_t)info) ||
+         io_.write32(io_.cookie,PreemptSmmuInfo+1,(uint32_t)(info>>32)) ||
+@@ -205,7 +206,7 @@ bool NativeAdrenoPreempt::trigger(uint32_t ring,bool uses_gmem)
+         {stats_.faulted++;closeEvent(3);(void)releaseKeepalive();if(loaded_==0)releaseOob();return false;}
+     if(io_.barrier(io_.cookie)) {stats_.faulted++;closeEvent(3);(void)releaseKeepalive();if(loaded_==0)releaseOob();return false;}
+     const uint32_t cntl=CntlStop|CntlLevel1|CntlSkipSaveRestore|(uses_gmem?CntlUsesGmem:0);
+-    if(io_.write32(io_.cookie,PreemptCntl,cntl)) {stats_.faulted++;closeEvent(3);(void)releaseKeepalive();if(loaded_==0)releaseOob();return false;}
++    if(io_.write32(io_.cookie,PreemptCntl,cntl)) {doubtful_=true;stats_.faulted++;closeEvent(3);(void)releaseKeepalive();if(loaded_==0)releaseOob();return false;}
+     event_[6]=native_adreno_diag?readCntl():cntl;
+     next_=ring;armed_=true;
+     trigger_us_=now_us_?now_us_(clock_cookie_):0;
+@@ -233,6 +234,21 @@ bool NativeAdrenoPreempt::idleStuck(uint32_t *hw_wptr) const
+     *hw_wptr=wptr;
+     return true;
+ }
++bool NativeAdrenoPreempt::parked(uint32_t *hw_wptr) const
++{
++    if(!attached_ || armed_ || doubtful_ || !hw_wptr)return false;
++    const bool temp_oob=!oob_held_ && io_.oob_acquire && io_.oob_release;
++    if(temp_oob && !io_.oob_acquire(io_.oob_cookie))return false;
++    uint32_t cntl=0,status=0,fault=0,rptr=0,wptr=0;
++    const bool ok=!io_.read32(io_.cookie,PreemptCntl,&cntl) && !(cntl&CntlStop) &&
++        !io_.read32(io_.cookie,RegRbbmStatus,&status) && !(status&~1u) &&
++        !io_.read32(io_.cookie,RegCpHwFault,&fault) && !fault &&
++        !io_.read32(io_.cookie,RegCpRbRptr,&rptr) && !io_.read32(io_.cookie,RegCpRbWptr,&wptr) && rptr==wptr;
++    if(temp_oob)io_.oob_release(io_.oob_cookie);
++    if(!ok)return false;
++    *hw_wptr=wptr;
++    return true;
++}
+ bool NativeAdrenoPreempt::rearm(uint32_t cntl)
+ {
+     if(!attached_ || !armed_ || next_>=NativeAdrenoPreemptRingCount)return false;
+@@ -279,7 +295,7 @@ bool NativeAdrenoPreempt::complete()
+ }
+ void NativeAdrenoPreempt::restart(uint32_t ring)
+ {
+-    loaded_=ring;next_=ring;armed_=false;event_=nullptr;
++    loaded_=ring;next_=ring;armed_=false;doubtful_=false;event_=nullptr;
+     (void)releaseKeepalive();
+     if(loaded_==0)releaseOob();
+ }
+diff --git a/NativeAdrenoPreempt.h b/NativeAdrenoPreempt.h
+index c92b284..1ce2815 100644
+--- a/NativeAdrenoPreempt.h
++++ b/NativeAdrenoPreempt.h
+@@ -73,6 +73,7 @@ class NativeAdrenoPreempt final {
+     uint32_t loaded_=0;   /* the ring the CP runs */
+     uint32_t next_=0;     /* the ring a switch in flight goes to */
+     bool armed_=false;    /* a switch was triggered and its STOP bit not yet seen cleared */
++    bool doubtful_=false; /* the write of STOP was refused: whether the CP took it is unknown */
+     bool attached_=false,keepalive_=false,oob_held_=false;
+     uint64_t (*now_us_)(void *)=nullptr;
+     void *clock_cookie_=nullptr;
+@@ -127,6 +128,10 @@ public:
+     bool rearm(uint32_t cntl);
+     /* The switch in flight did not finish: the log row takes the CP's IB state (progress) and the registers, and the switch ends as timed out. */
+     void noteTimeout(const uint32_t progress[6]);
++    /* The last trigger failed at the write of STOP itself. A trigger refused earlier changed nothing the CP acts on and may be tried again. */
++    bool doubtful() const {return doubtful_;}
++    /* No switch is in flight and the CP has nothing left: STOP clear, RBBM_STATUS idle, RPTR == WPTR (output) and no CP_HW_FAULT. */
++    bool parked(uint32_t *hw_wptr) const;
+     uint32_t readCntl() const;   /* CP_CONTEXT_SWITCH_CNTL as the hardware holds it (all ones when unreadable); STOP set means a switch is not done */
+     uint32_t target() const {return next_;}
+     /* After a GPU reset: `ring` is the one the CP runs and nothing is in flight. */
+diff --git a/NativeAdrenoPublish.cpp b/NativeAdrenoPublish.cpp
+index b245a66..a024645 100644
+--- a/NativeAdrenoPublish.cpp
++++ b/NativeAdrenoPublish.cpp
+@@ -311,6 +311,7 @@ struct Published {
+     IOLock *wake_lock=nullptr;
+     FenceWaiter *waiters=nullptr;
+     thread_call_t fence_call=nullptr;
++    thread_call_t retry_call=nullptr;   /* a completion pass shortly after a ring switch was refused */
+     /* The board hands its GPU interrupts to native_adreno_gpu_interrupt (seen once one asked for a pass); until then, or with
+      * gpu-fence-wake=0, a waiter pauses on the board's clock instead. */
+     volatile bool interrupts=false;
+@@ -514,8 +515,9 @@ static void nativeAdrenoHangcheck(void *,wait_result_t)
+                 const IOReturn status=g.submit->recover(g.restart,g.restart_cookie,&g.clock,&result,fault[0]);
+                 if(record) {
+                     char text[88];
+-                    snprintf(text,sizeof text,"hang #%u end st=%x restart=%x fence=%u replay=%u guilty=%u",
+-                             recovery,uint32_t(status),uint32_t(result.status),result.fence,result.replayed,result.guilty?1:0);
++                    snprintf(text,sizeof text,"hang #%u end st=%x restart=%x fence=%u replay=%u guilty=%u idle=%u",
++                             recovery,uint32_t(status),uint32_t(result.status),result.fence,result.replayed,result.guilty?1:0,
++                             native_adreno_idle_recover[0]);
+                     recoveryLine(text);
+                 }
+                 native_adreno_recovery[3]=result.fence;native_adreno_recovery[4]=uint32_t(status?status:result.status);
+@@ -543,6 +545,20 @@ static void nativeAdrenoHangcheck(void *,wait_result_t)
+             }
+         }
+         IOLockUnlock(g.lock);
++        /* Refused ring switches since the last line, for the first ones and then each time the count doubles. */
++        {
++            static uint32_t reported=0;
++            const uint32_t refused=native_adreno_switch_refused[0];
++            if(refused!=reported && (reported<8 || refused>=reported*2)) {
++                char text[88];
++                snprintf(text,sizeof text,"switch refused %u oob=%u seed=%u/%u reg=%u st=%x made=%u max=%uus",refused,
++                         native_adreno_switch_refused[1],native_adreno_switch_refused[2],native_adreno_switch_refused[3],
++                         native_adreno_switch_refused[4],native_adreno_switch_refused[5],native_adreno_switch_refused[7],
++                         native_adreno_switch_refused[6]);
++                recoveryLine(text);
++                reported=refused;
++            }
++        }
+         /* msm's hangcheck_handler retires here too ("workaround for missing irq"): a fence whose interrupt was lost still wakes its
+          * waiters and moves the rings within one period. */
+         fencePass(true);
+@@ -2238,6 +2254,19 @@ extern "C" IOReturn native_adreno_publish(NativeAdrenoVm *vm,NativeAdrenoSubmit
+         g.wake_by_interrupt=by_interrupt!=0;
+         g.wake_lock=IOLockAlloc();
+         g.fence_call=g.wake_lock?thread_call_allocate(fenceCall,nullptr):nullptr;
++        g.retry_call=g.wake_lock?thread_call_allocate(fenceCall,nullptr):nullptr;
++    }
++    /* gpu-recover: NativeAdrenoRecoverMode, all of it by default. */
++    {
++        uint32_t recover=NativeAdrenoRecoverAll;
++        PE_parse_boot_argn("gpu-recover",&recover,sizeof recover);
++        submit->setRecoverMode(recover);
++        submit->setSwitchRetry([](void *) {
++            if(!g.retry_call)return;
++            uint64_t at=0;
++            clock_interval_to_deadline(2,NSEC_PER_MSEC,&at);
++            (void)thread_call_enter_delayed(g.retry_call,at);
++        },nullptr);
+     }
+     g.vm=vm;g.submit=submit;g.ring=ring;g.clock=*clock;g.timer=timer;g.info=info;g.input_bits=input_bits;g.output_bits=output_bits;
+     /* Per-process address spaces: without table switching every user connection would be refused (createVm needs it). */
+diff --git a/NativeAdrenoRing.cpp b/NativeAdrenoRing.cpp
+index 94cc7c0..f5e8fae 100644
+--- a/NativeAdrenoRing.cpp
++++ b/NativeAdrenoRing.cpp
+@@ -460,6 +460,13 @@ IOReturn NativeAdrenoRing::restorePreemptState(uint64_t (*now_us)(void *),void *
+     const uint32_t size_words=(uint32_t)(ring_bytes_/4),mask=size_words-1;
+     uint32_t rptr=0;IOReturn status=readRptr(&rptr);
+     if(status)return status;
++    const uint64_t start=now_us?now_us(clock_cookie):0;
++    /* The words of the last call, still the ring's newest: the write pointer again, then the same wait. */
++    if(seed_pending_ && next_==seed_end_) {
++        if(io_.barrier(io_.cookie))return poison();
++        if(writeWptr(next_))return kIOReturnIOError;
++        return awaitSeed(now_us,clock_cookie,start,timeout_us);
++    }
+     const uint32_t used=(next_-rptr)&mask;
+     /* 32 dwords (128 bytes = 4 * RingBlockBytes so the CP RPTR shadow advances cleanly to end):
+      * THREAD_CONTROL(BOTH) + SET_MARKER(0x101) + THREAD_CONTROL(SYNC|BR) + SET_PSEUDO_REG + SET_AMBLE +
+@@ -488,15 +495,21 @@ IOReturn NativeAdrenoRing::restorePreemptState(uint64_t (*now_us)(void *),void *
+     if(writeWptr(end))return kIOReturnIOError;
+     next_=end;
+     restore_wptr_=false;
+-    const uint64_t start=now_us?now_us(clock_cookie):0;
++    seed_pending_=true;seed_end_=end;
++    return awaitSeed(now_us,clock_cookie,start,timeout_us);
++}
++IOReturn NativeAdrenoRing::awaitSeed(uint64_t (*now_us)(void *),void *clock_cookie,uint64_t start,uint32_t timeout_us)
++{
+     for(uint32_t polls=0;;++polls) {
+-        status=readRptr(&rptr);
++        uint32_t rptr=0;const IOReturn status=readRptr(&rptr);
+         if(status)return status;
+-        if(rptr==end)return kIOReturnSuccess;
++        if(rptr==seed_end_) {seed_pending_=false;return kIOReturnSuccess;}
+         if(!secondary_ && io_.read32) {
++            /* A read the board refuses while GX comes up is no answer yet. */
+             uint32_t hw_rptr=0;
+-            if(io_.read32(io_.cookie,RingRptr,&hw_rptr))return poison();
+-            if(hw_rptr==end) {rptr_shadow_=end;return kIOReturnSuccess;}
++            if(!io_.read32(io_.cookie,RingRptr,&hw_rptr) && hw_rptr==seed_end_) {
++                rptr_shadow_=seed_end_;seed_pending_=false;return kIOReturnSuccess;
++            }
+         }
+         if((now_us && now_us(clock_cookie)-start>=timeout_us) || polls>=timeout_us)return kIOReturnTimeout;
+         IODelay(1);
+@@ -530,10 +543,25 @@ IOReturn NativeAdrenoRing::restart(uint32_t completed)
+     if(cache_.publish(cache_.cookie,fence_,fence_bytes_) || cache_.publish(cache_.cookie,ring_,ring_bytes_))return poison();
+     IOReturn status=program();
+     if(status)return status;
+-    seqno_=completed;completed_=completed;
++    seqno_=completed;completed_=completed;seed_pending_=false;
+     context_=0;reset_pending_=true;table_=0;table_pending_=false;
+     return kIOReturnSuccess;
+ }
++IOReturn NativeAdrenoRing::rebase(uint32_t completed)
++{
++    if(!attached_ || poisoned_)return kIOReturnNotReady;
++    fence_[1]=completed;fence_[RingBvFenceOffset/4]=completed;
++    if(cache_.publish(cache_.cookie,fence_,fence_bytes_))return poison();
++    seqno_=completed;completed_=completed;seed_pending_=false;
++    context_=0;reset_pending_=true;table_=0;table_pending_=false;
++    return kIOReturnSuccess;
++}
++bool NativeAdrenoRing::writePointerLost()
++{
++    uint32_t hw=0;
++    if(!attached_ || poisoned_ || !current_ || io_.read32(io_.cookie,RingWptr,&hw))return false;
++    return (hw&(uint32_t)(ring_bytes_/4-1))!=next_;
++}
+ IOReturn NativeAdrenoRing::restartSecondary(uint32_t completed)
+ {
+     if(!attached_ || !secondary_)return kIOReturnNotReady;
+diff --git a/NativeAdrenoRing.h b/NativeAdrenoRing.h
+index 7df296e..2219c74 100644
+--- a/NativeAdrenoRing.h
++++ b/NativeAdrenoRing.h
+@@ -69,6 +69,8 @@ class NativeAdrenoRing final {
+      * ring->restore_wptr), which restoreWptr() does. secondary_: this ring never programs CP_RB_* (the CP has one ring register
+      * set; the second ring's base, read-pointer shadow and control word reach it through its preemption record). */
+     bool preempt_=false,secondary_=false,restore_wptr_=false;
++    /* restorePreemptState's words end at seed_end_ and the CP had not read them when its wait ended. */
++    bool seed_pending_=false;uint32_t seed_end_=0;
+     /* Whether this ring's write pointer may be written to the register now: the CP runs this ring and no switch is in flight (msm's
+      * a6xx_flush writes CP_RB_WPTR only for cur_ring, and not while a6xx_in_preempt). The first ring starts as the one the CP runs. A
+      * ring that is not current appends its words and leaves restore_wptr_ for the switch's arrival. */
+@@ -79,6 +81,7 @@ class NativeAdrenoRing final {
+     IOReturn poison();
+     IOReturn writeWptr(uint32_t value);
+     IOReturn readRptr(uint32_t *);
++    IOReturn awaitSeed(uint64_t (*now_us)(void *),void *clock_cookie,uint64_t start,uint32_t timeout_us);
+     IOReturn emitPrologue(uint32_t at,bool reset,bool table,uint32_t *end,uint32_t number);
+     IOReturn emitFence(uint32_t at,uint32_t seqno,uint32_t *end);
+     IOReturn emitFramedFence(uint32_t at,uint32_t seqno,uint32_t *end);
+@@ -131,7 +134,9 @@ public:
+      * or appends a re-bracketed CP_CONTEXT_SWITCH_YIELD before CP_SET_MARKER(0x100) and advances CP_RB_WPTR when next_ == hw_wptr. */
+     IOReturn nudgePreemptYield(uint32_t hw_wptr);
+     /* Re-seeds this ring's volatile GX-domain SQE preemption pseudo-registers (CP_SET_PSEUDO_REG + CP_SET_AMBLE) and waits for
+-     * RPTR == WPTR before triggering a 0 -> 1 preemption out of an idle ring whose GX domain may have IFPC-collapsed. */
++     * RPTR == WPTR before triggering a 0 -> 1 preemption out of an idle ring whose GX domain may have IFPC-collapsed. After a
++     * timeout the words stay in the ring: while nothing was added behind them and GX stayed on, the next call gives the write
++     * pointer again and waits for the same words. dropSeed() forgets them, for a caller that let GX go. */
+     IOReturn restorePreemptState(uint64_t (*now_us)(void *),void *clock_cookie,uint32_t timeout_us);
+     /* Fills this ring's preemption record (msm's a6xx_preempt_record): its base, its read-pointer shadow, its BV shadow, its CP_RB_CNTL
+      * and the write pointer the CP resumes at. */
+@@ -180,6 +185,12 @@ public:
+     /* The same for a secondary ring, after the GPU restart programmed the first one: no register is written, the ring is emptied and
+      * its numbering continues at `completed`; its write pointer waits for the switch that brings the CP back. */
+     IOReturn restartSecondary(uint32_t completed);
++    /* Moves the fence numbering back to `completed` on a ring the CP has finished and stands idle on, so that lower numbers can be
++     * issued again. No register is written and the ring's pointers stay. */
++    IOReturn rebase(uint32_t completed);
++    void dropSeed() {seed_pending_=false;}
++    /* CP_RB_WPTR does not hold the write pointer this ring published (a write the GMU's AHB fence dropped); kick() gives it again. */
++    bool writePointerLost();
+     /* The fence value the CP last wrote, read even when the ring is poisoned (the recovery's starting point). */
+     IOReturn fenceValue(uint32_t *value);
+     /* Words without a timestamp fence, for the restart's CP init and secure-mode packets (a7xx_cp_init and a6xx_hw_init send theirs
+diff --git a/NativeAdrenoSubmit.cpp b/NativeAdrenoSubmit.cpp
+index d61b6ac..c72e5d8 100644
+--- a/NativeAdrenoSubmit.cpp
++++ b/NativeAdrenoSubmit.cpp
+@@ -59,6 +59,7 @@ extern "C" {volatile uint32_t native_adreno_stall[2+NativeAdrenoRingStallWords];
+  * idle, is a job waiting for the switch, not a CP that stopped. */
+ extern "C" {volatile uint32_t native_adreno_stall_ring[10];}
+ extern "C" {volatile uint32_t native_adreno_switch_timeout[2][30];volatile uint32_t native_adreno_switch_timeouts;volatile uint32_t native_adreno_preempt_nudges;}
++extern "C" {volatile uint32_t native_adreno_switch_refused[8];volatile uint32_t native_adreno_idle_recover[2];}
+ /* 16 words of the IB at start, from 12 dwords before the dword the thread has reached (size minus what remains). */
+ static void peekIb(const NativeAdrenoVm *vm,uint64_t start,uint32_t size,uint32_t remaining,volatile uint32_t *slot)
+ {
+@@ -705,19 +706,12 @@ void NativeAdrenoSubmit::driveSwitch(const NativeAdrenoRingClock *clock)
+          * idle (GX may have collapsed and wiped volatile SQE pseudo-registers), re-seed Ring 0's CP_SET_PSEUDO_REG + CP_SET_AMBLE
+          * and wait for consumption before triggering 0 -> 1. */
+         if(preempt_.hasOob()) {
+-            if(!preempt_.holdOob()) {
+-                preempt_.noteSkipped();
+-                markPreemptDead(1);
+-                return;
+-            }
++            if(!preempt_.holdOob()) {switchRefused(1,kIOReturnNotReady,now);return;}
+             if(loaded==0 && i==1 && !high) {
+                 uint64_t (*const now_fn)(void *)=clock && clock->now_us?clock->now_us:(preempt_setup_.now?preempt_setup_.now:clock_now_);
+                 void *const now_cookie=clock && clock->now_us?clock->cookie:(preempt_setup_.now?preempt_setup_.clock:clock_cookie_);
+-                if(ring(0)->restorePreemptState(now_fn,now_cookie,PreemptSeedTimeoutUs)!=kIOReturnSuccess) {
+-                    preempt_.noteSkipped();
+-                    markPreemptDead(1);
+-                    return;
+-                }
++                const IOReturn seeded=ring(0)->restorePreemptState(now_fn,now_cookie,PreemptSeedTimeoutUs);
++                if(seeded) {switchRefused(seeded==kIOReturnTimeout?2:3,seeded,now);return;}
+             }
+         }
+         (void)incoming->writePreemptWptr(preempt_setup_.pages.record_cpu[i]);
+@@ -725,13 +719,37 @@ void NativeAdrenoSubmit::driveSwitch(const NativeAdrenoRingClock *clock)
+         uint64_t ttbr0=0;
+         if(incoming->executedTable(&ttbr0)) {markPreemptDead(5);return;}
+         (void)NativeAdrenoPreempt::writeSmmuInfo(preempt_setup_.pages.smmu_cpu[i],ttbr0,uint32_t(ttbr0>>48),0);
+-        if(preempt_.trigger(i,true)) {incoming->clearRestoreWptr();preempt_nudges_=0;aging_grant_=i==1 && high;ring(0)->setCurrent(false);ring(1)->setCurrent(false);return;}
+-        /* The trigger itself refused (a register write failed): the second ring cannot be reached, so it is given up at once and the
+-         * jobs already queued on it are replayed by the restart the hang check asks for. */
+-        preempt_.noteSkipped();
+-        markPreemptDead(1);
++        if(preempt_.trigger(i,true)) {switchSettled(now);incoming->clearRestoreWptr();preempt_nudges_=0;aging_grant_=i==1 && high;ring(0)->setCurrent(false);ring(1)->setCurrent(false);return;}
++        switchRefused(4,kIOReturnIOError,now);
+         return;
+     }
++    /* Nothing waits for a switch any more: the window a refused one kept open is let go. */
++    if(retry_since_us_ && !preempt_.inFlight() && preempt_.loaded()==0) {
++        retry_since_us_=0;ring(0)->dropSeed();preempt_.releaseOob();
++    }
++}
++/* a6xx_preempt_trigger has no refusal: its writes are repeated until the GMU's fence lets them through, and only a watchdog gives up. Here a
++ * refused attempt ends with the CP still on its ring, so the next pass makes another; the OOB window stays open for it, which keeps GX on
++ * and the words the first ring was given valid. */
++void NativeAdrenoSubmit::switchRefused(uint32_t cause,IOReturn status,uint64_t now)
++{
++    preempt_.noteSkipped();
++    native_adreno_switch_refused[0]=native_adreno_switch_refused[0]+1;
++    if(cause<5)native_adreno_switch_refused[cause]=native_adreno_switch_refused[cause]+1;
++    native_adreno_switch_refused[5]=uint32_t(status);
++    const bool passing=status==kIOReturnTimeout || status==kIOReturnNoResources || cause==1 || (cause==4 && !preempt_.doubtful());
++    if(!(recover_mode_&NativeAdrenoRecoverRetrySwitch) || !now || !passing) {markPreemptDead(1);return;}
++    if(!retry_since_us_)retry_since_us_=now;
++    if(now-retry_since_us_>PreemptSwitchTimeoutUs) {markPreemptDead(1);return;}
++    if(retry_soon_)retry_soon_(retry_cookie_);
++}
++void NativeAdrenoSubmit::switchSettled(uint64_t now)
++{
++    if(!retry_since_us_)return;
++    const uint64_t us=now>retry_since_us_?now-retry_since_us_:0;
++    if(us>native_adreno_switch_refused[6])native_adreno_switch_refused[6]=uint32_t(us>UINT32_MAX?UINT32_MAX:us);
++    native_adreno_switch_refused[7]=native_adreno_switch_refused[7]+1;
++    retry_since_us_=0;
+ }
+ /* The interrupt's side: a completed switch makes its ring the loaded one and gives that ring's write pointer. */
+ bool NativeAdrenoSubmit::completeSwitch()
+@@ -1874,7 +1892,15 @@ bool NativeAdrenoSubmit::madeProgress()
+ IOReturn NativeAdrenoSubmit::hangCheck(bool *hung)
+ {
+     if(!hung)return kIOReturnBadArgument;*hung=false;
+-    if(!attached_ || poisoned_)return kIOReturnNotReady;
++    if(!attached_)return kIOReturnNotReady;
++    if(poisoned_) {
++        /* The restart failed. The GPU may have finished meanwhile, or the board may be able to restart it now: recover() looks again,
++         * at growing distances. */
++        const uint64_t now=clock_now_?clock_now_(clock_cookie_):0;
++        if(!restart_failed_ || !now || now<restart_retry_at_)return kIOReturnNotReady;
++        stranded_=restart_stranded_;*hung=true;++stats_.hangs;
++        return kIOReturnSuccess;
++    }
+     /* The newest submission of either ring: each ring's fence numbers rise, so the later of the two is the device's newest. */
+     const uint32_t last0=ring(0)->lastSubmitted(),last1=preemption()?ring(1)->lastSubmitted():0;
+     const uint32_t last=(int32_t)(last1-last0)>0?last1:last0;
+@@ -1912,8 +1938,14 @@ IOReturn NativeAdrenoSubmit::hangCheck(bool *hung)
+     NativeAdrenoRing *const r=ringOfFence(last)?ringOfFence(last):ring(0);
+     uint32_t fence=0;
+     if(r->observeFence(last,nullptr,0,&fence)==NativeAdrenoRingFencePoisoned)return poison();
+-    if(fence!=hang_fence_) {hang_fence_=fence;progress_retries_=0;return kIOReturnSuccess;}
++    if(fence!=hang_fence_) {hang_fence_=fence;progress_retries_=0;wptr_rekicks_=0;return kIOReturnSuccess;}
+     if(fence>=last || madeProgress())return kIOReturnSuccess;
++    /* a6xx_fenced_write repeats a write the GMU's fence dropped; the board gives up after a bounded time and leaves it to this check. */
++    if((recover_mode_&NativeAdrenoRecoverIdle) && wptr_rekicks_<WptrRekickMax && r->writePointerLost()) {
++        ++wptr_rekicks_;
++        native_adreno_idle_recover[1]=native_adreno_idle_recover[1]+1;
++        if(!r->kick())return kIOReturnSuccess;
++    }
+     progress_retries_=0;++stats_.hangs;*hung=true;
+     /* Where the CP stopped, before the restart clears it. */
+     native_adreno_stall_hang=0;
+@@ -1979,16 +2011,23 @@ IOReturn NativeAdrenoSubmit::recover(NativeAdrenoRestart restart,void *cookie,co
+     out->fence=hung;
+     if(guilty) {
+         NativeAdrenoVm *vm=guilty->vm?guilty->vm:vm_;
+-        vm->noteHang(vm!=vm_);out->guilty=vm;
++        if(!restart_failed_)vm->noteHang(vm!=vm_);   /* a later look at the same hang does not count it again */
++        out->guilty=vm;
+     }
+     /* A hang inside a second-ring job is blamed on the second ring: it is given up (reason 4), the replay and everything after run on the first. */
+     if(guilty && guilty->ring==1)markPreemptDead(4);
+     recovery_info_[0]=guilty?uint32_t(guilty->ring):9;recovery_info_[1]=last0;recovery_info_[2]=last1;recovery_info_[3]=preemption()?preempt_.loaded():0;
+     const uint32_t completed=stranded?fence:hung;
+     out->completed=completed;
+-    IOReturn status=restart(cookie,ring(0),completed);
++    /* The CP finished everything it was given and stands idle on the first ring: nothing needs a reset. Its numbering goes back to where
++     * the replay starts, and the jobs that never got a CP follow on this ring. */
++    const bool idle=(recover_mode_&NativeAdrenoRecoverIdle) && !fault_status && (!idle_rebased_ || idle_rebase_!=completed) && cpIdleOnFirstRing();
++    IOReturn status=idle?ring(0)->rebase(completed):restart(cookie,ring(0),completed);
+     out->status=status;
+-    if(status) {native_adreno_recover_trace[0]=2;native_adreno_recover_trace[1]=uint32_t(status);return poison();}
++    if(status) {native_adreno_recover_trace[0]=2;native_adreno_recover_trace[1]=uint32_t(status);return restartFailed(stranded,clock);}
++    idle_rebased_=idle;idle_rebase_=completed;wptr_rekicks_=0;
++    if(idle)native_adreno_idle_recover[0]=native_adreno_idle_recover[0]+1;
++    restart_failed_=false;restart_backoff_us_=0;
+     __atomic_store_n(&poisoned_,false,__ATOMIC_RELEASE);hang_fence_=hung;progress_retries_=0;
+     if(guilty) {status=release(*guilty);if(status) {native_adreno_recover_trace[0]=9;native_adreno_recover_trace[1]=uint32_t(status);return status;}}
+     /* The GPU is idle after the restart's CP init: the CPU installs the kernel table, and each replayed job switches to its own. */
+@@ -2049,9 +2088,29 @@ IOReturn NativeAdrenoSubmit::recover(NativeAdrenoRestart restart,void *cookie,co
+     return kIOReturnSuccess;
+ }
+ 
++bool NativeAdrenoSubmit::cpIdleOnFirstRing()
++{
++    uint32_t hw_wptr=0;
++    return preemption() && preempt_.loaded()==0 && ring(0) && !ring(0)->poisoned() &&
++        preempt_.parked(&hw_wptr) && hw_wptr==ring(0)->writePointer();
++}
++/* Submissions stay refused, but the hang check looks again (hangCheck). */
++IOReturn NativeAdrenoSubmit::restartFailed(bool stranded,const NativeAdrenoRingClock *clock)
++{
++    const uint64_t now=clock && clock->now_us?clock->now_us(clock->cookie):0;
++    if((recover_mode_&NativeAdrenoRecoverAgain) && now) {
++        restart_backoff_us_=restart_backoff_us_?restart_backoff_us_*2:RestartRetryFirstUs;
++        if(restart_backoff_us_>RestartRetryMaxUs)restart_backoff_us_=RestartRetryMaxUs;
++        restart_retry_at_=now+restart_backoff_us_;restart_failed_=true;restart_stranded_=stranded;
++    }
++    return poison();
++}
++
+ void NativeAdrenoSubmit::markPreemptDead(uint32_t reason) {
+     (void)preempt_.releaseKeepalive();
+     preempt_.releaseOob();
++    retry_since_us_=0;
++    if(ring(0))ring(0)->dropSeed();
+     if(!preempt_dead_) {preempt_dead_=true;dead_reason_=reason;__atomic_fetch_add(&recovery_epoch_,1u,__ATOMIC_RELEASE);bumpSurfaceGenOverflow();checkDisplayWatch(true);}
+ }
+ 
+diff --git a/NativeAdrenoSubmit.h b/NativeAdrenoSubmit.h
+index 78e0df4..f66c7a8 100644
+--- a/NativeAdrenoSubmit.h
++++ b/NativeAdrenoSubmit.h
+@@ -91,6 +91,20 @@ struct NativeAdrenoSubmitStats {
+  * unmapped handle, table pool or a range that includes unreadable bytes.
+  * A failed ring commit that poisons the ring keeps every reference and the
+  * submit object unusable; only an independent reset may reclaim them. */
++/* Boot argument gpu-recover, one bit each. */
++enum NativeAdrenoRecoverMode : uint32_t {
++    NativeAdrenoRecoverRetrySwitch = 1u,   /* try a ring switch again that was refused before the CP was told of it */
++    NativeAdrenoRecoverIdle = 2u,          /* replay on the first ring without a GPU restart when the CP stands idle and healthy on it */
++    NativeAdrenoRecoverAgain = 4u,         /* after a restart that failed, look again later instead of refusing everything for good */
++    NativeAdrenoRecoverAll = NativeAdrenoRecoverRetrySwitch | NativeAdrenoRecoverIdle | NativeAdrenoRecoverAgain
++};
++/* Refused ring switches: [0] all, [1] no OOB window, [2] the first ring's preemption words not read in time, [3] those words not placed,
++ * [4] a restore register refused, [5] the last one's IOReturn, [6] the longest time a switch was refused before it was made (us),
++ * [7] switches made after a refusal. */
++extern "C" volatile uint32_t native_adreno_switch_refused[8];
++/* [0] recoveries without a GPU restart, [1] write pointers the hang check gave again. */
++extern "C" volatile uint32_t native_adreno_idle_recover[2];
++
+ class NativeAdrenoSubmit final {
+ public:
+     /* Everything the switch needs beyond the rings: the GPU's register window for the trigger registers, the GPU addresses of
+@@ -175,9 +189,26 @@ private:
+     NativeAdrenoSubmitManifest pending_manifest_{}; /* off-stack scratch for obs3AuditSubmit */
+     bool last_stranded_=false;
+     uint32_t recovery_info_[4]={};   /* the last recovery: the hung job's ring (9: none), each ring's newest fence, the ring the CP ran */
+-    /* A switch that cannot be made (the trigger refused, or the CP did not finish one in time) leaves the second ring's jobs without a
+-     * CP to run them. The ring is then given up for good (preempt_dead_, with the reason) and the GPU restart replays what it holds on
+-     * the first ring (stranded_: recover() starts from the oldest job that never ran). */
++    /* A switch refused before its STOP was written (GX not awake in time, the first ring's preemption words not read yet) changed nothing
++     * the CP acts on: it is tried again (retry_since_us_, the first refusal) for as long as the switch watchdog allows. A switch that
++     * cannot be made (that time is over, the write of STOP failed, or the CP did not finish one in time) leaves the second ring's jobs
++     * without a CP to run them. The ring is then given up (preempt_dead_, with the reason) and recover() replays what it holds on the
++     * first ring (stranded_: it starts from the oldest job that never ran). */
++    uint64_t retry_since_us_=0;
++    void (*retry_soon_)(void *)=nullptr;void *retry_cookie_=nullptr;
++    uint32_t recover_mode_=NativeAdrenoRecoverAll;
++    void switchRefused(uint32_t cause,IOReturn status,uint64_t now);
++    void switchSettled(uint64_t now);
++    /* A write pointer the register lost is given again this often before the hang check calls the ring hung. */
++    enum : uint32_t {WptrRekickMax=3,RestartRetryFirstUs=1000000,RestartRetryMaxUs=32000000};
++    uint32_t wptr_rekicks_=0;
++    /* The numbering the last recovery without a restart went back to: a second one there means the CP is not healthy. */
++    uint32_t idle_rebase_=0;bool idle_rebased_=false;
++    /* A failed restart (NativeAdrenoRecoverAgain): when to look again, the wait before that, whether the hang was a stranded ring's. */
++    bool restart_failed_=false,restart_stranded_=false;
++    uint64_t restart_retry_at_=0;uint32_t restart_backoff_us_=0;
++    bool cpIdleOnFirstRing();
++    IOReturn restartFailed(bool stranded,const NativeAdrenoRingClock *clock);
+     enum : uint32_t {PreemptSwitchTimeoutUs=1000000,PreemptStrandedUs=2000000,PreemptSeedTimeoutUs=2000,
+         PreemptAgingDefaultUs=20000,PreemptAgingMinUs=1000,PreemptAgingMaxUs=1000000,PreemptAgingSliceUs=2000,
+         PreemptMinSliceDefaultUs=1200,PreemptMinSliceMaxUs=4000,
+@@ -254,6 +285,10 @@ public:
+      * 5 real-time; -1 not given). Only low and disabled (2, 3) go to ring 1; the rest, the unspecified included, stay on ring 0. */
+     void nextPriority(int32_t priority) {next_priority_=priority>=0 && priority<=5?priority:-1;}
+     void nextRole(int32_t role) {next_role_=role;}
++    /* What the driver does about a CP it cannot reach (NativeAdrenoRecoverMode), and the owner's hook for a refused switch: called with
++     * the submission lock held, it asks for a completion pass soon, which tries the switch again. */
++    void setRecoverMode(uint32_t mode) {recover_mode_=mode;}
++    void setSwitchRetry(void (*soon)(void *),void *cookie) {retry_soon_=soon;retry_cookie_=cookie;}
+     bool lastRecoveryStranded() const {return last_stranded_;}
+     uint32_t recoveryInfo(unsigned i) const {return i<4?recovery_info_[i]:0;}
+     uint32_t deadReason() const {return preempt_dead_?dead_reason_:0;}
+diff --git a/README.md b/README.md
+index 140a01f..3a7a463 100644
+--- a/README.md
++++ b/README.md
+@@ -4,6 +4,7 @@ Native XNU kernel GPU driver for Qualcomm Adreno 740 (SM8550).
+ 
+ - Supports hybrid **16 KiB CPU + 4 KiB GPU** page tables alongside optional 4 KiB CPU mode (`ArmSmmu4K`).
+ - Implements two-ring priority scheduling with context-switch preemption recovery (`rearm()`), Method 21 `SubmitManifestFlex`, Method 5 scoped host imports, lock-free BO import preparation, bounded hang-snapshot IB scanning, and bidirectional GPU/DPU scanout sync hooks (`NativeAdrenoScanoutSync.h`).
++- Boot argument `gpu-recover` (default 7) selects how the driver handles a CP it cannot reach: bit 0 retries a ring switch that was refused before the CP was told of it, bit 1 replays on the first ring without a GPU restart when the CP stands idle and healthy, bit 2 looks again after a restart that failed.
+ - Pairs with [UniXNU/NativeMetal](https://github.com/UniXNU/NativeMetal) as the mainline userspace Metal frontend.
+ 
+ Build and interface details: [documentation](https://unixnu.com/drivers/adreno740). Component sources and dependencies: [catalog](https://unixnu.com/reference/components).
+diff --git a/tests/XnuMemoryFixture.h b/tests/XnuMemoryFixture.h
+index 14706bd..e835c68 100644
+--- a/tests/XnuMemoryFixture.h
++++ b/tests/XnuMemoryFixture.h
+@@ -148,7 +148,9 @@ public:
+     }
+     IOReturn prepare() {++fixture.prepared;if(fixture.write_protected_imports && (options&1))return 2;return fixture.prepare_fail?kIOReturnIOError:kIOReturnSuccess;}
+     IOReturn complete() {++fixture.completed;return fixture.complete_fail?kIOReturnIOError:kIOReturnSuccess;}
+-    void release() {--fixture.imports_live;delete this;}
++    unsigned retains=1;
++    void retain() {++retains;}
++    void release() {if(--retains)return;--fixture.imports_live;delete this;}
+     uint64_t getLength() {return bytes;}
+     uint64_t getPhysicalSegment(size_t offset,size_t *length,unsigned options) {
+         if((offset&4095) || offset>=bytes || options!=kIOMemoryMapperNone)std::abort();
+diff --git a/tests/test_submit.cpp b/tests/test_submit.cpp
+index f0018dd..7dcfc47 100644
+--- a/tests/test_submit.cpp
++++ b/tests/test_submit.cpp
+@@ -1424,9 +1424,9 @@ int main()
+             CHECK(oob.depth==0 && oob.acquires==1 && oob.releases==1 && p.ring.current());
+             CHECK(p.submit.detach()==kIOReturnSuccess && oob.depth==0);
+         }
+-        /* Case 2: Switch timeout / dead AND restorePreemptState failure NEVER leak OOB! */
+-        {
+-            oob=OobTracker{};oob.auto_r0_rptr=false;   /* RPTR never advances -> restorePreemptState times out */
++        /* Case 2: words the CP has not read yet are waited for again, not written again; OOB stays held meanwhile and is never leaked. */
++        for(const unsigned mode:{0u,1u,2u}) {   /* 0: read by the second pass, 1: never read, 2: gpu-recover=0 */
++            oob=OobTracker{};oob.auto_r0_rptr=false;
+             Path p;CHECK(exposed(p)==kIOReturnSuccess);
+             NativeAdrenoRing low;uint32_t lowmem[8192]{},lowfence[1024]{};uint8_t rec[2][64]{},info[2][32]{};
+             NativeAdrenoRingIo oob_rio{&cp,oobRingWrite,cread,cbarrier,nullptr,nullptr};
+@@ -1442,12 +1442,96 @@ int main()
+             CHECK(p.submit.setPreemption(&p.ring,&low,setup,true)==kIOReturnSuccess);
+             auto writeTbl=[](void *,uint64_t)->IOReturn{return kIOReturnSuccess;};
+             CHECK(p.submit.setTableSwitching(2,writeTbl,nullptr)==kIOReturnSuccess);
++            static unsigned asked;asked=0;
++            p.submit.setSwitchRetry([](void *){++asked;},nullptr);
++            if(mode==2)p.submit.setRecoverMode(0);
+             NativeAdrenoSubmitBuffer buffer{p.handle,0x800000,4096};uint32_t lf=0;
+-            clock_us=100;
++            const uint32_t before=p.ring.writePointer();
++            cp.regs[0x08a0]=0;clock_us=100;
++            p.submit.nextPriority(1);
++            CHECK(p.submit.submit(&p.vm,&buffer,1,7,&lf,&ringclock)==kIOReturnSuccess);
++            if(mode==2) {
++                CHECK(p.submit.deadReason()==1 && oob.depth==0 && oob.acquires==oob.releases && asked==0);
++                lowfence[1]=lf;CHECK(p.submit.retireCompleted()==kIOReturnSuccess);
++            } else {
++                CHECK(p.submit.deadReason()==0 && oob.depth==1 && asked==1 && !(cp.regs[0x08a0]&1u));
++                CHECK(p.ring.writePointer()==((before+32u)&8191u));
++                if(mode==0) {
++                    fencemem[0]=p.ring.writePointer();clock_us+=2000;
++                    CHECK(p.submit.retireCompleted()==kIOReturnSuccess);
++                    CHECK(p.ring.writePointer()==((before+32u)&8191u) && (cp.regs[0x08a0]&1u) && p.submit.deadReason()==0);
++                    cp.regs[0x08a0]=0x340;CHECK(p.submit.preemptIrq() && low.current());
++                    lowfence[0]=low.writePointer();lowfence[1]=lf;oob.auto_r0_rptr=true;
++                    CHECK(p.submit.wait(lf,&ringclock,1000)==kIOReturnSuccess);
++                    cp.regs[0x08a0]=0x340;CHECK(p.submit.preemptIrq() && p.ring.current());
++                } else {
++                    clock_us+=1100000;
++                    CHECK(p.submit.retireCompleted()==kIOReturnSuccess);
++                    CHECK(p.submit.deadReason()==1 && p.ring.writePointer()==((before+32u)&8191u));
++                    lowfence[1]=lf;CHECK(p.submit.retireCompleted()==kIOReturnSuccess);
++                }
++            }
++            CHECK(p.submit.detach()==kIOReturnSuccess && oob.depth==0 && oob.acquires==oob.releases);
++        }
++        /* Case 2b: a second-ring job the CP never got to, on a board whose restart is unsupported (fuxi, 2026-12-29 t=521 s). */
++        for(const unsigned mode:{0u,1u,2u}) {   /* 0: the CP stands idle, 1: it is busy and ends later, 2: busy, gpu-recover without a second look */
++            oob=OobTracker{};oob.auto_r0_rptr=false;
++            Path p;CHECK(exposed(p)==kIOReturnSuccess);
++            NativeAdrenoRing low;uint32_t lowmem[8192]{},lowfence[1024]{};uint8_t rec[2][64]{},info[2][32]{};
++            NativeAdrenoRingIo oob_rio{&cp,oobRingWrite,cread,cbarrier,nullptr,nullptr};
++            CHECK(p.ring.detach()==kIOReturnSuccess);
++            CHECK(p.ring.attach(&oob_rio,&ringcache,ringmem,sizeof(ringmem),0x100000,fencemem,sizeof(fencemem),0x108000)==kIOReturnSuccess);
++            CHECK(low.attachSecondary(&ringio,&ringcache,lowmem,sizeof(lowmem),0x200000,lowfence,sizeof(lowfence),0x208008)==kIOReturnSuccess);
++            CHECK(p.ring.setPreempt(0x300000,0x400000,0x108008)==kIOReturnSuccess &&
++                  low.setPreempt(0x500000,0x600000,0x208008)==kIOReturnSuccess);
++            NativeAdrenoSubmit::PreemptSetup setup{};
++            setup.io={&cp,oobRingWrite,cread,cbarrier,nullptr,nullptr,&oob,oobAcq,oobRel};
++            setup.pages={{0x300000,0x500000},{0x400000,0x600000},{rec[0],rec[1]},{info[0],info[1]}};
++            setup.now=cnow;setup.clock=&cp;setup.mode=2;
++            CHECK(p.submit.setPreemption(&p.ring,&low,setup,true)==kIOReturnSuccess);
++            auto writeTbl=[](void *,uint64_t)->IOReturn{return kIOReturnSuccess;};
++            CHECK(p.submit.setTableSwitching(2,writeTbl,nullptr)==kIOReturnSuccess);
++            if(mode==2)p.submit.setRecoverMode(NativeAdrenoRecoverRetrySwitch|NativeAdrenoRecoverIdle);
++            NativeAdrenoSubmitBuffer buffer{p.handle,0x800000,4096};uint32_t lf=0,next=0;
++            cp.regs[0x08a0]=0;clock_us=100;
+             p.submit.nextPriority(1);
+             CHECK(p.submit.submit(&p.vm,&buffer,1,7,&lf,&ringclock)==kIOReturnSuccess);
+-            CHECK(p.submit.deadReason()==1 && oob.depth==0 && oob.acquires==oob.releases);
+-            lowfence[1]=lf;CHECK(p.submit.retireCompleted()==kIOReturnSuccess);
++            clock_us+=1100000;
++            CHECK(p.submit.retireCompleted()==kIOReturnSuccess && p.submit.deadReason()==1);
++            const uint32_t at=p.ring.writePointer();
++            fencemem[0]=at;cp.regs[0x0806]=at;cp.regs[0x0821]=0;cp.regs[0x0210]=mode?1u<<23:1u;
++            bool hung=false;
++            CHECK(p.submit.hangCheck(&hung)==kIOReturnSuccess && hung);
++            static unsigned restarts;restarts=0;
++            auto unsupported=[](void *,NativeAdrenoRing *,uint32_t)->IOReturn{++restarts;return kIOReturnUnsupported;};
++            NativeAdrenoRecovery got{};
++            const IOReturn first=p.submit.recover(unsupported,nullptr,&ringclock,&got,0);
++            if(mode) {
++                CHECK(first!=kIOReturnSuccess && restarts==1 && p.submit.poisoned());
++                CHECK(p.submit.submit(&p.vm,&buffer,1,7,&next,&ringclock)!=kIOReturnSuccess);
++                cp.regs[0x0210]=1u;clock_us+=900000;
++                CHECK(p.submit.hangCheck(&hung)==kIOReturnNotReady && !hung);
++                clock_us+=200000;
++                if(mode==2) {
++                    CHECK(p.submit.hangCheck(&hung)==kIOReturnNotReady && !hung);
++                    continue;
++                }
++                CHECK(p.submit.hangCheck(&hung)==kIOReturnSuccess && hung);
++                CHECK(p.submit.recover(unsupported,nullptr,&ringclock,&got,0)==kIOReturnSuccess);
++            } else CHECK(first==kIOReturnSuccess);
++            /* The job now sits on the first ring under its own number, and the client goes on. */
++            CHECK(restarts==(mode?1u:0u) && !p.submit.poisoned() && got.replayed==1 && !got.guilty && oob.depth==0);
++            CHECK(p.ring.lastSubmitted()==lf && p.ring.writePointer()!=at && cp.regs[0x0807]==p.ring.writePointer());
++            CHECK(fencemem[1]==lf-1 && p.submit.fencePending(lf));
++            fencemem[0]=p.ring.writePointer();fencemem[1]=lf;
++            CHECK(p.submit.retireCompleted()==kIOReturnSuccess && p.submit.outstanding()==0);
++            CHECK(p.submit.submit(&p.vm,&buffer,1,7,&next,&ringclock)==kIOReturnSuccess && next==lf+1);
++            /* A write pointer the register lost is given again before the ring is called hung. */
++            cp.regs[0x0807]=0;
++            for(unsigned k=0;k<4 && cp.regs[0x0807]!=p.ring.writePointer();++k)CHECK(p.submit.hangCheck(&hung)==kIOReturnSuccess && !hung);
++            CHECK(cp.regs[0x0807]==p.ring.writePointer());
++            fencemem[0]=p.ring.writePointer();fencemem[1]=next;
++            CHECK(p.submit.retireCompleted()==kIOReturnSuccess);
+             CHECK(p.submit.detach()==kIOReturnSuccess && oob.depth==0 && oob.acquires==oob.releases);
+         }
+         {

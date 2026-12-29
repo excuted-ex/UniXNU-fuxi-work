@@ -26,5 +26,6 @@ fuxi-virtual-timebase-24m.patch
 fuxi-window-memory-excluded-ranges.patch
 fuxi-jetpack-cache-sandbox.patch
 fuxi-cmcapture-v57-overlay.patch
+fuxi-camera-caps-inject.patch
 fuxi-perf-strip-dev-overhead.patch
 fuxi-libexec-union-readdir.patch

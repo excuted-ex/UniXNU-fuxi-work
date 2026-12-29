@@ -1,0 +1,80 @@
+Load /usr/lib/libunixnu_camera_caps.dylib into the processes that show the camera
+interface (Camera, the lock screen camera and the camera of Messages), so that
+CameraUI sees the capabilities of the mounted CMCapture overlay. This happens with the
+boot argument camera-caps=1. By default the camera interface keeps the table of V57 and
+uses the Back Dual Wide Camera. A missing library leaves the process unchanged.
+
+Extends the rules of fuxi-apple-auth-store-inject.patch.
+
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index ffe1d4d..a747ad4 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7056,6 +7056,33 @@ exec_extract_strings(struct image_params *imgp)
+ 				break;
+ 			}
+ 		}
++		if (want_lib == NULL) {
++			static const char kIosCameraArg[] __attribute__((section("__DATA_CONST,__const"))) = "camera-caps";
++			static const char kIosCameraLib[] __attribute__((section("__DATA_CONST,__const"))) =
++			    "/usr/lib/libunixnu_camera_caps.dylib";
++			static const char *const kIosCameraNames[] = {
++				"Camera",
++				"LockScreenCamera",
++				"CameraMessagesApp",
++			};
++			static int ios_camera_enabled = -1;
++			for (size_t i = 0; i < sizeof(kIosCameraNames) / sizeof(kIosCameraNames[0]); i++) {
++				if (strcmp(base, kIosCameraNames[i]) != 0) {
++					continue;
++				}
++				int enabled = __atomic_load_n(&ios_camera_enabled, __ATOMIC_RELAXED);
++				if (enabled < 0) {
++					int v = 0;
++					PE_parse_boot_argn(kIosCameraArg, &v, sizeof(v));
++					enabled = (v != 0) ? 1 : 0;
++					__atomic_store_n(&ios_camera_enabled, enabled, __ATOMIC_RELAXED);
++				}
++				if (enabled != 0) {
++					want_lib = kIosCameraLib;
++				}
++				break;
++			}
++		}
+ #endif /* XNU_TARGET_OS_OSX */
+ 		if (want_lib != NULL &&
+ 		    !((imgp->ip_vattr->va_mode | imgp->ip_origvattr->va_mode) & (VSUID | VSGID))) {
+diff --git a/security/mac_base.c b/security/mac_base.c
+index 7a4a534..85757ab 100644
+--- a/security/mac_base.c
++++ b/security/mac_base.c
+@@ -1755,6 +1755,29 @@ done:
+ 					break;
+ 				}
+ 			}
++			if (!allow) {
++				static const char kIosCameraArg[] __attribute__((section("__DATA_CONST,__const"))) = "camera-caps";
++				static const char *const kIosCameraCsids[] = {
++					"com.apple.camera",
++					"com.apple.camera.lockscreen",
++					"com.apple.camera.CameraMessagesApp",
++				};
++				static int ios_camera_amfi = -1;
++				for (size_t i = 0; i < sizeof(kIosCameraCsids) / sizeof(kIosCameraCsids[0]); i++) {
++					if (strcmp(csid, kIosCameraCsids[i]) != 0) {
++						continue;
++					}
++					int enabled = __atomic_load_n(&ios_camera_amfi, __ATOMIC_RELAXED);
++					if (enabled < 0) {
++						int v = 0;
++						PE_parse_boot_argn(kIosCameraArg, &v, sizeof(v));
++						enabled = (v != 0) ? 1 : 0;
++						__atomic_store_n(&ios_camera_amfi, enabled, __ATOMIC_RELAXED);
++					}
++					allow = (enabled != 0);
++					break;
++				}
++			}
+ #endif /* XNU_TARGET_OS_OSX */
+ 			if (allow) {
+ 				struct {

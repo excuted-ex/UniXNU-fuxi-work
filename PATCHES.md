@@ -727,6 +727,28 @@ above in the same change.
   Scrolling on latch65 six minutes after boot: 19 late frames in 3151 (0.6 %),
   against 62 in 3010 on latch64 right after boot, so most of those come from
   background work after boot.
+  latch69, three parts taken from upstream, none run on our device yet:
+  Triple camera: `scripts/stage-cmcapture-v57.py`, `scripts/ipsw_remote.py`,
+  `package/fuxi-camera-caps.m`, `patches/xnu/fuxi-camera-caps-inject.patch` and
+  `patches/xnu/fuxi-cmcapture-v57-overlay.patch` are those of UniXNU-fuxi branch
+  night/integration. A second CMCapture overlay adds the rear telephoto and the
+  Back Triple Camera; XNU mounts it with `h16-plat=0x61`, and `camera-caps=1`
+  loads the library that gives the camera interface the same capabilities. Both
+  arguments are in `board.toml`. The same script turns off video tone
+  stabilization and HDR gain maps, which need data only the Apple ISP reports.
+  Not taken: the probe paths in fuxi-appsync-user-trust.patch, the hardware
+  scaler (m2m) and the HDR output format of CoreAnimation.
+  Autofocus: FuxiCamera a55b63b -> c07c859 (UniXNU main), and
+  `patches/drivers/fuxi-camera-official-autofocus.patch` is upstream 2300cd3
+  (branch night/camera-af-lowtex): search, failure, refocus and lens range by the
+  rules and values of the official autofocus libraries. The far and near margins
+  of the lens range were swapped before. Drop it once main has it.
+  GPU: `patches/drivers/adreno740-freeze-recover.patch` is upstream Adreno740
+  4aaf13e and c91ec2c (branch night/gpu-hang). A ring switch refused once ended
+  in a screen that stayed frozen until a reboot; it is now tried again, and an
+  idle command processor is recovered without a GPU restart. `gpu-recover=0`
+  turns it off. We have not seen this freeze in a log of our own. Drop it with
+  the next Adreno740 bump that has both commits.
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so
