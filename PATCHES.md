@@ -765,6 +765,15 @@ above in the same change.
   SVS, 375 at SVS_L1, 514 at NOM; anything unclear keeps NOM). MXC stays at SVS_L1
   or above because the GPU's clock controller uses it. `kern.fuxi_mm_level` shows
   the state and sets a level by hand for a measurement (0 = automatic).
+  latch72, not run yet: FuxiCamera c07c859 -> 0970c75 (UniXNU main). It has the
+  autofocus change, so fuxi-camera-official-autofocus.patch is gone. New in it:
+  automatic exposure was one stop too bright without a compensation (b227f2e),
+  photos were black because the colour matrix was written to an old place
+  (a2ad637), telephoto focus follows the sensor temperature (3eac501), and the
+  command engine is paused and reset before a stream's buffers go (ef3881a).
+  fuxi-camera-command-engine-recover.patch uses that code at a stop and for the
+  registers of an error; it keeps RUN set while it pauses, the restart with the
+  first configuration, the stall check and the separate lists of a start.
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so

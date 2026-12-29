@@ -149,9 +149,6 @@ jobs:
       - name: patch Adreno740 recovery from a refused ring switch
         run: git -C device/drivers/Adreno740 apply --verbose "$PWD/device/patches/drivers/adreno740-freeze-recover.patch"
 
-      - name: patch FuxiCamera autofocus by the official rules
-        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-official-autofocus.patch"
-
       - name: patch FuxiCamera ICP window from scattered pages
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-icp-window-scatter.patch"
 
