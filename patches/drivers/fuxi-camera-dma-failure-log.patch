@@ -1,6 +1,8 @@
+diff --git a/kernel/QcomCameraDarwin.cpp b/kernel/QcomCameraDarwin.cpp
+index e938c5f..7fcb095 100644
 --- a/kernel/QcomCameraDarwin.cpp
 +++ b/kernel/QcomCameraDarwin.cpp
-@@ -811,6 +811,28 @@
+@@ -811,6 +811,28 @@ bool allocDmaBuf(DmaBuf &d, size_t bytes, uint64_t physMask = kDmaMask40Page, IO
      return true;
  }
  
@@ -29,7 +31,7 @@
  bool allocMappedDmaBuf(DmaBuf &d, size_t bytes, uint32_t cbMask, uint32_t poolId,
                         QcomCamSmmuMemAttr attr, IOOptionBits mapCacheOpt = 0u, uint64_t icpFixedIova = 0ull)
  {
-@@ -821,7 +843,7 @@
+@@ -821,7 +843,7 @@ bool allocMappedDmaBuf(DmaBuf &d, size_t bytes, uint32_t cbMask, uint32_t poolId
       * large SMMU-mapped buffers (TP10/TNR/scratch/stats/icp_work) use scatter-gather pages so
       * runtime fragmentation never fails vm_page_find_contiguous while SMMU provides contiguous IOVA. */
      if (sz <= 65536u && icpFixedIova == 0ull) {
@@ -38,7 +40,7 @@
          QcomCamSmmuSgSeg seg{ d.pa, static_cast<uint64_t>(d.bytes) };
          uint64_t iova = 0ull, mapped = 0ull;
          if (qcom_cam_smmu_map_sg_shared(&gCam.pipe.smmu, cbMask, poolId, &seg, 1u,
-@@ -839,7 +861,7 @@
+@@ -839,7 +861,7 @@ bool allocMappedDmaBuf(DmaBuf &d, size_t bytes, uint32_t cbMask, uint32_t poolId
          return true;
      }
  
@@ -47,7 +49,7 @@
      const task_t allocTask  = (mapCacheOpt != 0u) ? nullptr : kernel_task;
      const IOOptionBits opts = static_cast<IOOptionBits>(kIODirectionInOut) |
                                ((mapCacheOpt != 0u) ? static_cast<IOOptionBits>(kIOMemoryMapperNone) : 0u) |
-@@ -847,13 +869,13 @@
+@@ -847,13 +869,13 @@ bool allocMappedDmaBuf(DmaBuf &d, size_t bytes, uint32_t cbMask, uint32_t poolId
      d.desc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(allocTask, opts, sz, smmuPageMask());
      if (!d.desc) {
          releaseDmaBudget(sz);
@@ -63,7 +65,7 @@
      }
  
      const size_t maxSegs = (sz / QCOM_CAM_SMMU_PAGE_SIZE) + 1u;
-@@ -863,7 +885,7 @@
+@@ -863,7 +885,7 @@ bool allocMappedDmaBuf(DmaBuf &d, size_t bytes, uint32_t cbMask, uint32_t poolId
          d.desc->release();
          d.desc = nullptr;
          releaseDmaBudget(sz);
@@ -72,7 +74,7 @@
      }
  
      const uint64_t paLimit = (gCam.pipe.smmu.oas_bits >= 64u) ? UINT64_MAX : (1ull << gCam.pipe.smmu.oas_bits);
-@@ -895,7 +917,7 @@
+@@ -895,7 +917,7 @@ bool allocMappedDmaBuf(DmaBuf &d, size_t bytes, uint32_t cbMask, uint32_t poolId
          d.desc->release();
          d.desc = nullptr;
          releaseDmaBudget(sz);
@@ -81,7 +83,7 @@
      }
  
      d.map = d.desc->createMappingInTask(kernel_task, 0u, static_cast<IOOptionBits>(kIOMapAnywhere) | mapCacheOpt);
-@@ -905,7 +927,7 @@
+@@ -905,7 +927,7 @@ bool allocMappedDmaBuf(DmaBuf &d, size_t bytes, uint32_t cbMask, uint32_t poolId
          d.desc->release();
          d.desc = nullptr;
          releaseDmaBudget(sz);
@@ -90,7 +92,7 @@
      }
      d.va    = reinterpret_cast<uint8_t *>(d.map->getVirtualAddress());
      d.pa    = segs[0].pa;
-@@ -919,7 +941,7 @@
+@@ -919,7 +941,7 @@ bool allocMappedDmaBuf(DmaBuf &d, size_t bytes, uint32_t cbMask, uint32_t poolId
          d.desc = nullptr;
          releaseDmaBudget(sz);
          d = DmaBuf{};
@@ -99,7 +101,7 @@
      }
      if (mapCacheOpt != 0u) {
          dcacheCleanInv(d.va, sz);
-@@ -953,7 +975,7 @@
+@@ -953,7 +975,7 @@ bool allocMappedDmaBuf(DmaBuf &d, size_t bytes, uint32_t cbMask, uint32_t poolId
          d.desc = nullptr;
          releaseDmaBudget(sz);
          d = DmaBuf{};
@@ -108,7 +110,7 @@
      }
      if (icpFixedIova != 0ull) return true;
      d.iova      = iova;
-@@ -3404,6 +3426,31 @@
+@@ -3499,6 +3521,31 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
          return 0;
      }
  
@@ -140,11 +142,11 @@
      if (strcmp(tok[0], "ipe") == 0) {
          const QcomCamStreamHwState &hw = gCam.pipe.streams[0].hw;
          const uint32_t sess = hw.icp_ipe_sess;
-@@ -4177,6 +4224,6 @@
+@@ -4273,6 +4320,6 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
          return 0;
      }
  
--    snprintf(out, cap, "usage: r|w|cfg|cfg2|iq|perf|mem|af|ae|lsc|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
-+    snprintf(out, cap, "usage: r|w|cfg|cfg2|iq|perf|mem|af|ae|lsc|latch|rup|sweep|ipe|dma|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
+-    snprintf(out, cap, "usage: r|w|cfg|cfg2|iq|perf|mem|af|tele|dcal|ae|lsc|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
++    snprintf(out, cap, "usage: r|w|cfg|cfg2|iq|perf|mem|af|tele|dcal|ae|lsc|latch|rup|sweep|ipe|dma|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
      return 0;
  }

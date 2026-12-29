@@ -594,7 +594,7 @@ above in the same change.
   - `patches/drivers/fuxi-camera-keep-focus.patch`. A stop parks the lens and
     kept the park position as the focus position, so every start searched the
     focus from there. The focused position is kept now.
-  Host tests cover both; not run on the device yet.
+  Host tests cover both; device result below.
   latch59: `patches/xnu/fuxi-jetsam-floor.patch` gives `cameracaptured` an
   inactive memory limit of 768 MB. It compiles its photo processors at every
   launch (about 14 s, 454 MB), because the Apple pipeline libraries do not run
@@ -625,6 +625,22 @@ above in the same change.
   frame is in reserve and a delay of 1 ms costs a vblank. To be compared on
   one boot in the order 0 1 1 0: late frames, frame rate and touch latency.
   Host test `package/tests/present_hold_host.cpp`; not run on the device yet.
+  latch59 result (29 Dec), camera: the strips above and below the 1x picture
+  show the right part of the scene in matching colours. Rear focus runs on
+  phase data (confidence 684 of 350 needed) and stays put across lens
+  changes. No IPE error in 3900 frames and `cameracaptured` was not killed.
+  Time without a picture at a camera switch, `camdbg linger 1500`: 714, 733,
+  678 and 771 ms; `linger 0`: 1111, 758 and 802 ms. The front camera delivers
+  30 fps without an error but black pictures (`camdbg ae 1`: luma 12, average
+  15 of 1023 at full gain, the same numbers as in daylight on latch51).
+  latch62: FuxiCamera b1864a9 -> 77a4dca (UniXNU main, 29 Dec), local patches
+  rebased. `patches/drivers/fuxi-camera-front-sensor-access.patch` waits 5 ms
+  after the software reset of the OV32C, as the ultra wide start does, and
+  adds `camdbg i2c <stream> <reg> [value] [aon]` to read and write registers
+  of a running sensor. All 1685 start writes of the OV32C are acknowledged,
+  so the delay is a precaution; the command is there to find the cause of the
+  black picture. NativeMetal a9642a8 adds three ordering and metadata fixes
+  from upstream (1a15702, 044b9ce, e162c42). Not run on the device yet.
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so

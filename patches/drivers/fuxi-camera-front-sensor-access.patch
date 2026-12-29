@@ -1,0 +1,90 @@
+diff --git a/kernel/QcomCameraDarwin.cpp b/kernel/QcomCameraDarwin.cpp
+index fb90f83..9de71ae 100644
+--- a/kernel/QcomCameraDarwin.cpp
++++ b/kernel/QcomCameraDarwin.cpp
+@@ -3403,6 +3403,36 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
+     /* lsc [stream]                 colour state: EEPROM AWB, lux index, CCT, uploaded LSC mesh, matrix
+      * lsc <stream> cal|ext|hw <ch>  17x13 values of one channel (0 R, 1 Gr, 2 Gb, 3 B): EEPROM mesh at 0x0060,
+      *                              EEPROM mesh at 0x0750 (both in readout order), hardware gains Q10 */
++    /* i2c <stream> <reg> [value] [aon]: read, or write and read back, one 8-bit register of a powered sensor */
++    if (strcmp(tok[0], "i2c") == 0) {
++        bool ok = true, okr = true, okv = true;
++        const uint32_t st = (nt >= 2) ? dbgParseU32(tok[1], &ok) : QCOM_CAM_ACTIVE_STREAMS;
++        const uint32_t reg = (nt >= 3) ? dbgParseU32(tok[2], &okr) : 0x10000u;
++        const bool aon = nt >= 4 && strcmp(tok[nt - 1], "aon") == 0;
++        const bool wr = nt >= (aon ? 5 : 4);
++        const uint32_t val = wr ? dbgParseU32(tok[3], &okv) : 0u;
++        if (!ok || !okr || !okv || st >= QCOM_CAM_ACTIVE_STREAMS || reg > 0xFFFFu || val > 0xFFu) {
++            snprintf(out, cap, "usage: i2c <0..3> <reg> [value] [aon]\n");
++            return 0;
++        }
++        IOLockLock(gCam.streamLock[st]);
++        const QcomCamStreamState &s = gCam.pipe.streams[st];
++        const QcomCamSensorDesc *d = qcom_cam_sensor_desc(s.sensor_id);
++        const uint8_t addr = d ? (aon ? d->aon_i2c_addr7 : d->i2c_addr7) : 0u;
++        if (__atomic_load_n(&s.streaming, __ATOMIC_ACQUIRE) == 0 || addr == 0u) {
++            snprintf(out, cap, "stream %u has no running sensor at this address\n", st);
++        } else {
++            uint8_t v = 0u;
++            const uint32_t we = wr ? qcom_cam_cci_write_reg(&gCam.pipe.ops, d->cci_region, d->cci_master, addr,
++                                                            static_cast<uint16_t>(reg), static_cast<uint16_t>(val), 1u) : 0u;
++            const uint32_t re = qcom_cam_cci_read_reg(&gCam.pipe.ops, d->cci_region, d->cci_master, addr,
++                                                      static_cast<uint16_t>(reg), 2u, &v, 1u);
++            snprintf(out, cap, "st=%u a=%#x r=%#x v=%#x we=%#x re=%#x\n", st, addr, reg, v, we, re);
++        }
++        IOLockUnlock(gCam.streamLock[st]);
++        return 0;
++    }
++
+     if (strcmp(tok[0], "lsc") == 0) {
+         bool ok = true;
+         const uint32_t st = (nt >= 2) ? dbgParseU32(tok[1], &ok) : 0u;
+@@ -4445,6 +4475,6 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
+         return 0;
+     }
+ 
+-    snprintf(out, cap, "usage: r|w|cfg|cfg2|iq|perf|mem|af|tele|dcal|ae|lsc|latch|rup|sweep|ipe|dma|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
++    snprintf(out, cap, "usage: r|w|cfg|cfg2|iq|perf|mem|af|tele|dcal|ae|lsc|latch|rup|sweep|ipe|dma|i2c|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
+     return 0;
+ }
+diff --git a/src/QcomCamSensor.c b/src/QcomCamSensor.c
+index 7e82a69..6acd780 100644
+--- a/src/QcomCamSensor.c
++++ b/src/QcomCamSensor.c
+@@ -545,6 +545,16 @@ uint32_t qcom_cam_sensor_probe(const QcomCamOps *ops, QcomCamSensorId id, uint32
+     return ((got & mask) == (d->expected_chip_id & mask)) ? 0U : 0xDEAD1000U;
+ }
+ 
++/* The first entry is the software reset (0x0103). The registers behind it take effect only once the reset is over. */
++static uint32_t ov32c_write_init(const QcomCamOps *ops, const QcomCamSensorDesc *d, uint32_t *out_ok)
++{
++    const uint32_t n = (uint32_t)(sizeof(kFuxiOv32cInitRegs) / sizeof(kFuxiOv32cInitRegs[0]));
++    const uint32_t e0 = qcom_cam_sensor_write_table(ops, d, kFuxiOv32cInitRegs, 1U, out_ok);
++    sensor_msleep(ops, 5U);
++    const uint32_t e1 = qcom_cam_sensor_write_table(ops, d, kFuxiOv32cInitRegs + 1U, n - 1U, out_ok);
++    return (e0 != 0U) ? e0 : e1;
++}
++
+ static uint32_t sensor_write_table_patched(const QcomCamOps *ops, const QcomCamSensorDesc *d,
+                                            const QcomCamSensorReg *tbl, uint32_t count,
+                                            const QcomCamSensorIdxPatch *patches, uint32_t patch_cnt,
+@@ -1062,8 +1072,7 @@ static uint32_t sensor_start_official_mode_cal(const QcomCamOps *ops, QcomCamSen
+             if (first_err == 0U) first_err = es;
+         } else {
+             wake_aon_core(ops, d);
+-            first_err = qcom_cam_sensor_write_table(ops, d, kFuxiOv32cInitRegs,
+-                            (uint32_t)(sizeof(kFuxiOv32cInitRegs) / sizeof(kFuxiOv32cInitRegs[0])), out_ok);
++            first_err = ov32c_write_init(ops, d, out_ok);
+             const uint32_t e2 = qcom_cam_sensor_write_table(ops, d, kFuxiOv32cOfficialM01Base,
+                             (uint32_t)(sizeof(kFuxiOv32cOfficialM01Base) / sizeof(kFuxiOv32cOfficialM01Base[0])), out_ok);
+             if (first_err == 0U) first_err = e2;
+@@ -1196,8 +1205,7 @@ uint32_t qcom_cam_sensor_start_stream_mode_cal(const QcomCamOps *ops, QcomCamSen
+         if (first_err == 0U) first_err = es;
+     } else if (id == QCOM_CAM_FRONT) {
+         wake_aon_core(ops, d);
+-        first_err = qcom_cam_sensor_write_table(ops, d, kFuxiOv32cInitRegs,
+-                        (uint32_t)(sizeof(kFuxiOv32cInitRegs) / sizeof(kFuxiOv32cInitRegs[0])), out_ok);
++        first_err = ov32c_write_init(ops, d, out_ok);
+         uint32_t e2;
+         if (mode == QCOM_CAM_MODE_VIDEO_16_9_60) {
+             e2 = qcom_cam_sensor_write_table(ops, d, kFuxiOv32cMode720pRegs,

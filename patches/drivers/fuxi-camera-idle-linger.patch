@@ -1,5 +1,5 @@
 diff --git a/kernel/QcomCameraDarwin.cpp b/kernel/QcomCameraDarwin.cpp
-index e4084f0..bb6a016 100644
+index 7e40a9e..fb90f83 100644
 --- a/kernel/QcomCameraDarwin.cpp
 +++ b/kernel/QcomCameraDarwin.cpp
 @@ -169,6 +169,14 @@ struct StreamDmaPool {
@@ -233,7 +233,7 @@ index e4084f0..bb6a016 100644
  extern "C" void qcom_camera_idle(void)
  {
      if (!gCam.initialized) return;
-@@ -3488,6 +3594,16 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
+@@ -3530,6 +3636,16 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
          return 0;
      }
  
