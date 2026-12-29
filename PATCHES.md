@@ -574,6 +574,16 @@ above in the same change.
   library, the M2M scaler and planar 10-bit render targets; still photos and
   10-bit video may need the last two. Host tests of e35c090: 13 of 13 pass.
   Not run on the device yet.
+  latch58: FuxiCamera d20a3b6 -> b1864a9 (UniXNU main, 29 Dec). Seen on latch56
+  at 1x: the strip above the picture shows the wrong part of the ultra-wide
+  frame, the strip below is empty. d5e12c8 corrects the crop rectangles that
+  iOS places both cameras with, and e4a07e8 keeps the aspect ratio of every
+  output. It also brings phase and contrast focus after the official library
+  (bb1234b, 7ff384b), focus windows in the coordinates of the picture, and an
+  ICP workspace of 37 instead of 66.5 MiB (07ab917). The three local camera
+  patches apply unchanged. Host tests: 13 of 13 pass. Not run on the device
+  yet. Preview stitching stays off; the zero-height rectangle behind it came
+  from the same metadata and is to be checked again.
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so
