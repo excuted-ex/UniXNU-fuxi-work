@@ -506,7 +506,8 @@ above in the same change.
   2400 and 3200 ran at 30 fps with no error and a 2112x2112 output at 2400 and
   3200; 16 other widths failed. The front view loses 64 of 3264 columns. Remove
   once upstream computes stripes that work for every width. Host tests: 14 of 14
-  pass. The automatic choice has not run on the device yet.
+  pass. Runs on the device (29 Dec): front and rear without an error when
+  switching rear, front, rear. The front picture was not judged (dark room).
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so
@@ -530,7 +531,13 @@ above in the same change.
   on every boot. The job puts the saved cache back at boot and saves it again
   150 s later. Remove once NativeMetal has a cache place that this process can
   write and that survives a boot. Host test:
-  `scripts/test-shader-cache-keep.py`. Job not run on the device yet.
+  `scripts/test-shader-cache-keep.py`. Runs on the device (29 Dec): 345 of 352
+  pipelines come from the cache, and the agent used 11.5 s of CPU by second 68
+  instead of 18.5 and 18.8 s. One saved cache was gone after the next boot.
+  latch50: `fuxi-sh reboot-fastboot` resets the SoC without unmounting, so
+  changes that APFS still held in memory were lost (the likely cause of the lost
+  cache). It now commits the data volume (`F_FULLFSYNC`) before the reset. Not
+  run on the device yet.
 
 ## Permanent port infrastructure (not planned for removal)
 

@@ -1595,9 +1595,29 @@ static int cmdDf(int argc, char **argv) {
     return 0;
 }
 
+// The reset below does not unmount anything: an idle system can hold minutes of APFS changes in memory only, and all of them would
+// be lost. F_FULLFSYNC on the data volume commits them and flushes the UFS write cache.
+static int commitDataVolume(void) {
+    const int fd = open("/private/var", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return -1;
+#ifdef F_FULLFSYNC
+    const int rc = fcntl(fd, F_FULLFSYNC);
+#else
+    const int rc = fsync(fd);
+#endif
+    const int saved = errno;
+    close(fd);
+    errno = saved;
+    return rc;
+}
+
 static int cmdRebootFastboot(int argc, char **argv) {
     int32_t mode = 1;
     if (argc >= 2 && strcmp(argv[1], "--mark-only") == 0) mode = 2;
+    if (mode == 1) {
+        sync();
+        if (commitDataVolume() != 0) fprintf(stderr, "reboot-fastboot: data volume not flushed: %s\n", strerror(errno));
+    }
     printf("reboot-fastboot: hw.unixnu_reboot_bootloader=%d\n", mode);
     fflush(stdout);
     if (sysctlbyname("hw.unixnu_reboot_bootloader", NULL, NULL, &mode, sizeof(mode)) != 0) {
