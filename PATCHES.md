@@ -508,6 +508,9 @@ above in the same change.
   once upstream computes stripes that work for every width. Host tests: 14 of 14
   pass. Runs on the device (29 Dec): front and rear without an error when
   switching rear, front, rear. The front picture was not judged (dark room).
+  latch53: FuxiCamera e35c090 -> d20a3b6 (UniXNU main, 29 Dec). The phase focus
+  runs on its own thread; in latch51 the main camera lost about a fifth of its
+  frames because buffers were armed too late. Not run on the device yet.
   latch51: FuxiCamera 165dc3e -> e35c090 (UniXNU main, 29 Dec). All local
   fuxi-camera patches are removed; upstream has its own fix for each one still
   in use: a firmware command buffer per frame (10219ca), sensor start times and
