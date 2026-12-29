@@ -149,6 +149,12 @@ jobs:
       - name: patch FuxiCamera large buffers from the pageable map
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-wc-pageable.patch"
 
+      - name: patch FuxiCamera delayed power collapse
+        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-idle-linger.patch"
+
+      - name: patch FuxiCamera lens position across a stop
+        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-keep-focus.patch"
+
       - name: patch FuxiFtsTouch report rate switch
         run: git -C device/drivers/FuxiFtsTouch apply --verbose "$PWD/device/patches/drivers/fuxi-fts-touch-report-rate.patch"
 

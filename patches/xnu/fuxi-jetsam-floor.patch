@@ -1,7 +1,7 @@
 diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
 --- a/bsd/kern/kern_memorystatus.c
 +++ b/bsd/kern/kern_memorystatus.c
-@@ -3310,6 +3310,29 @@
+@@ -3310,6 +3310,37 @@
  	}
  #endif /* DEVELOPMENT || DEBUG */
  
@@ -23,6 +23,14 @@ diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
 +			}
 +			if (inactive_limit > 0 && inactive_limit < fuxi_jetsam_min_mb) {
 +				inactive_limit = fuxi_jetsam_min_mb;
++			}
++			/*
++			 * cameracaptured compiles its photo processors again at every launch (about 14 s,
++			 * 454 MB), because the Apple pipeline libraries do not run on Adreno. With an inactive
++			 * limit of 256 MB it was killed and launched again every 15 s with the camera closed.
++			 */
++			if (inactive_limit > 0 && inactive_limit < 768 && !strcmp(p->p_name, "cameracaptured")) {
++				inactive_limit = 768;
 +			}
 +		}
 +	}

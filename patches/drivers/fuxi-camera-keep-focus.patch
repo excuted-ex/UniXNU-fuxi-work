@@ -1,0 +1,50 @@
+diff --git a/src/QcomCamPipeline.c b/src/QcomCamPipeline.c
+index 7ee28ae..fbbafb7 100644
+--- a/src/QcomCamPipeline.c
++++ b/src/QcomCamPipeline.c
+@@ -3976,10 +3976,9 @@ void qcom_cam_pipeline_stop_hw_zero_copy(QcomCamPipeline *p, uint32_t idx)
+ 
+     /* Park AK7314 VCM soft-landing curve before standby */
+     if (qcom_cam_sensor_has_vcm(s->sensor_id)) {
+-        uint16_t final_dac = s->af.cur_dac;
++        /* af.cur_dac keeps the focused position: the next start drives the lens there, not to the park position */
+         (void)qcom_cam_vcm_park_lens(&p->ops, s->sensor_id, s->af.cur_dac,
+-                                     s->af.vcm_data_bits, 0, &final_dac, NULL);
+-        s->af.cur_dac = final_dac;
++                                     s->af.vcm_data_bits, 0, NULL, NULL);
+         (void)qcom_cam_vcm_standby(&p->ops, s->sensor_id);
+     }
+ 
+@@ -5577,10 +5576,9 @@ void qcom_cam_pipeline_stop(QcomCamPipeline *p, uint32_t idx)
+     if (!d) return;
+ 
+     if (qcom_cam_sensor_has_vcm(s->sensor_id)) {
+-        uint16_t final_dac = s->af.cur_dac;
++        /* af.cur_dac keeps the focused position: the next start drives the lens there, not to the park position */
+         (void)qcom_cam_vcm_park_lens(&p->ops, s->sensor_id, s->af.cur_dac,
+-                                     s->af.vcm_data_bits, 0, &final_dac, NULL);
+-        s->af.cur_dac = final_dac;
++                                     s->af.vcm_data_bits, 0, NULL, NULL);
+         (void)qcom_cam_vcm_standby(&p->ops, s->sensor_id);
+     }
+ 
+diff --git a/tests/cam_darwin_host.cpp b/tests/cam_darwin_host.cpp
+index 35a8333..c93391b 100644
+--- a/tests/cam_darwin_host.cpp
++++ b/tests/cam_darwin_host.cpp
+@@ -821,6 +821,15 @@ int main()
+         qcom_camera_set_idle_linger_ms(0U);
+     }
+ 
++    /* 8c. A stop parks the lens; the next start drives it back to the focused position. */
++    assert(qcom_camera_start(0U) == 0);
++    assert(qcom_camera_set_focus_dac(0U, 500U) == 0);
++    qcom_camera_stop(0U);
++    assert(qcom_camera_get_focus_dac(0U) == 500U);
++    assert(qcom_camera_start(0U) == 0);
++    assert(qcom_camera_get_focus_dac(0U) == 500U);
++    qcom_camera_stop(0U);
++
+     /* 9. SMMU Unmap (TLBIVAL + TLBSYNC) & Clean Shutdown */
+     const uint32_t cbIfeOff = 0x80000U + info.smmu_cb * 0x1000U;
+     *regWord(SM8550_CAM_PA_APPS_SMMU, cbIfeOff + 0x620U) = 0U; /* Clear TLBIVAL marker */

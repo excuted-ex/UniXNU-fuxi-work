@@ -1,0 +1,345 @@
+diff --git a/kernel/QcomCameraDarwin.cpp b/kernel/QcomCameraDarwin.cpp
+index e4084f0..bb6a016 100644
+--- a/kernel/QcomCameraDarwin.cpp
++++ b/kernel/QcomCameraDarwin.cpp
+@@ -169,6 +169,14 @@ struct StreamDmaPool {
+     size_t   pd_bytes  = 0u;
+ };
+ 
++/* A camera switch stops the last stream and starts the next one within some 100 ms. Collapsing the rails and the ICP in
++ * between costs about 180 ms per switch, so the board stays powered this long after the last stop. */
++#if defined(QCOM_CAM_HOST_STUB)
++constexpr uint32_t kIdleLingerMs = 0u;
++#else
++constexpr uint32_t kIdleLingerMs = 1500u;
++#endif
++
+ struct CameraBridge {
+     IOLock           *streamLock[QCOM_CAM_ACTIVE_STREAMS]{};
+     IOLock           *boardLock = nullptr;
+@@ -197,6 +205,13 @@ struct CameraBridge {
+     bool              irqAttached[kCamSpiCount]{};
+     bool              irqsAttached = false;
+     volatile int32_t  hwPowered    = 0;
++    /* Delayed power collapse. startsInFlight and idlePending are guarded by boardLock. */
++    uint32_t          startsInFlight = 0u;
++    bool              idlePending    = false;
++    volatile uint32_t idleSeq        = 0u;
++    volatile int32_t  idleStop       = 0;
++    volatile int32_t  idleAlive      = 0;
++    volatile uint32_t idleLingerMs   = kIdleLingerMs;
+     bool              initialized  = false;
+     QcomCamFlashMode  flashMode[QCOM_CAM_ACTIVE_STREAMS]{};
+     volatile uint32_t flashStrobeActive[QCOM_CAM_ACTIVE_STREAMS]{};
+@@ -1413,6 +1428,7 @@ void ensureActiveBoardResourcesLocked()
+ 
+ void releaseIdleBoardResourcesLocked()
+ {
++    gCam.idlePending = false;
+     /* Disarm ISRs BEFORE masking SPIs and collapsing clocks/GDSCs so camSpiIsr() never reads unclocked MMIO! */
+     __atomic_store_n(&gCam.hwPowered, 0, __ATOMIC_RELEASE);
+     maskSpisLocked();
+@@ -1431,6 +1447,46 @@ void releaseIdleBoardResourcesLocked()
+     }
+ }
+ 
++/* boardLock held. No stream runs and none is being started. */
++bool boardIdleLocked()
++{
++    return gCam.startsInFlight == 0u && countActiveStreams() == 0u;
++}
++
++void beginStart()
++{
++    IOLockLock(gCam.boardLock);
++    gCam.startsInFlight++;
++    gCam.idlePending = false;
++    ensureActiveBoardResourcesLocked();
++    IOLockUnlock(gCam.boardLock);
++}
++
++void endStart()
++{
++    IOLockLock(gCam.boardLock);
++    gCam.startsInFlight--;
++    if (boardIdleLocked()) releaseIdleBoardResourcesLocked();
++    IOLockUnlock(gCam.boardLock);
++}
++
++/* After the last stop: collapse now, or leave it to the idle thread. */
++void collapseWhenIdle()
++{
++    IOLockLock(gCam.boardLock);
++    if (boardIdleLocked()) {
++        if (__atomic_load_n(&gCam.idleLingerMs, __ATOMIC_ACQUIRE) == 0u ||
++            __atomic_load_n(&gCam.idleAlive, __ATOMIC_ACQUIRE) == 0) {
++            releaseIdleBoardResourcesLocked();
++        } else {
++            gCam.idlePending = true;
++            __atomic_add_fetch(&gCam.idleSeq, 1u, __ATOMIC_ACQ_REL);
++            thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&gCam.idleSeq)));
++        }
++    }
++    IOLockUnlock(gCam.boardLock);
++}
++
+ void syncStats()
+ {
+     native_camera_stats[1]  = static_cast<int32_t>(gCam.pipe.bringup.rpmh_mask);
+@@ -1556,6 +1612,62 @@ void stopAfWorker()
+     }
+ }
+ 
++/* ---- Delayed power collapse ---- */
++uint32_t waitForSeq(volatile uint32_t *seqPtr, uint32_t prev, uint32_t timeout_ms);
++
++void idleWorkerEntry(void *, wait_result_t)
++{
++    thread_set_thread_name(current_thread(), "fuxi-cam-idle");
++    uint32_t seen = 0u;
++    event_t ev = reinterpret_cast<event_t>(const_cast<uint32_t *>(&gCam.idleSeq));
++    for (;;) {
++        const uint32_t cur = __atomic_load_n(&gCam.idleSeq, __ATOMIC_ACQUIRE);
++        if (__atomic_load_n(&gCam.idleStop, __ATOMIC_ACQUIRE) != 0) break;
++        if (cur == seen) {
++            (void)assert_wait(ev, THREAD_UNINT);
++            if (__atomic_load_n(&gCam.idleSeq, __ATOMIC_ACQUIRE) != seen ||
++                __atomic_load_n(&gCam.idleStop, __ATOMIC_ACQUIRE) != 0) {
++                (void)thread_wakeup_thread(ev, current_thread());
++            }
++            (void)thread_block(THREAD_CONTINUE_NULL);
++            continue;
++        }
++        seen = cur;
++        /* A later stop restarts the wait */
++        if (waitForSeq(&gCam.idleSeq, seen, __atomic_load_n(&gCam.idleLingerMs, __ATOMIC_ACQUIRE)) != seen) continue;
++        if (__atomic_load_n(&gCam.idleStop, __ATOMIC_ACQUIRE) != 0) break;
++        IOLockLock(gCam.boardLock);
++        if (gCam.idlePending && __atomic_load_n(&gCam.idleSeq, __ATOMIC_ACQUIRE) == seen && boardIdleLocked()) {
++            releaseIdleBoardResourcesLocked();
++        }
++        IOLockUnlock(gCam.boardLock);
++    }
++    __atomic_store_n(&gCam.idleAlive, 0, __ATOMIC_RELEASE);
++    thread_terminate(current_thread());
++}
++
++void startIdleWorker()
++{
++    __atomic_store_n(&gCam.idleStop, 0, __ATOMIC_RELEASE);
++    __atomic_store_n(&gCam.idleSeq, 0u, __ATOMIC_RELEASE);
++    __atomic_store_n(&gCam.idleAlive, 1, __ATOMIC_RELEASE);
++    thread_t th = nullptr;
++    if (kernel_thread_start(idleWorkerEntry, nullptr, &th) == KERN_SUCCESS) {
++        if (th) thread_deallocate(th);
++    } else {
++        __atomic_store_n(&gCam.idleAlive, 0, __ATOMIC_RELEASE);
++    }
++}
++
++void stopIdleWorker()
++{
++    __atomic_store_n(&gCam.idleStop, 1, __ATOMIC_RELEASE);
++    while (__atomic_load_n(&gCam.idleAlive, __ATOMIC_ACQUIRE) != 0) {
++        thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&gCam.idleSeq)));
++        IOSleep(1u);
++    }
++}
++
+ /* ---- Single RT Hardware Completion Thread (3A/AFD/ICA411/IPE/CDM/drain — ZERO CPU pixels!) ---- */
+ void hwWorkerEntry(void *, wait_result_t)
+ {
+@@ -1766,6 +1878,7 @@ extern "C" int qcom_camera_probe(void)
+ 
+     startHwWorker();
+     startAfWorker();
++    startIdleWorker();
+     gCam.initialized = true;
+     setProbeStage(2); /* 2 = fully ready */
+     syncStats();
+@@ -1798,6 +1911,7 @@ extern "C" void qcom_camera_shutdown(void)
+         freeStreamPool(i);
+         if (gCam.streamLock[i]) IOLockUnlock(gCam.streamLock[i]);
+     }
++    stopIdleWorker();
+     stopHwWorker();
+     stopAfWorker();
+     if (gCam.boardLock) IOLockLock(gCam.boardLock);
+@@ -1966,17 +2080,13 @@ extern "C" int qcom_camera_start(uint32_t idx)
+         gCam.firstStartTraceDone = true;
+         __atomic_store_n(&gCam.firstStartTraceActive, 1, __ATOMIC_RELEASE);
+     }
+-    ensureActiveBoardResourcesLocked();
+     IOLockUnlock(gCam.boardLock);
++    beginStart();
+ 
+     opsTraceStep(&gCam, 30u, idx, static_cast<uint32_t>(s.mode_id));
+     if (!allocAndAttachHwWorkspace(idx, m)) {
+         if (traceThisStart) __atomic_store_n(&gCam.firstStartTraceActive, 0, __ATOMIC_RELEASE);
+-        if (countActiveStreams() == 0u) {
+-            IOLockLock(gCam.boardLock);
+-            releaseIdleBoardResourcesLocked();
+-            IOLockUnlock(gCam.boardLock);
+-        }
++        endStart();
+         IOLockUnlock(gCam.streamLock[idx]);
+         return -2;
+     }
+@@ -2047,11 +2157,7 @@ extern "C" int qcom_camera_start(uint32_t idx)
+         freeStreamHwWorkspace(idx);
+         qcom_cam_pipeline_detach_rings(&gCam.pipe, idx);
+         freeStreamPool(idx);
+-        if (countActiveStreams() == 0u) {
+-            IOLockLock(gCam.boardLock);
+-            releaseIdleBoardResourcesLocked();
+-            IOLockUnlock(gCam.boardLock);
+-        }
++        endStart();
+         syncStats();
+         IOLockUnlock(gCam.streamLock[idx]);
+         return rc;
+@@ -2059,6 +2165,7 @@ extern "C" int qcom_camera_start(uint32_t idx)
+     if (idx != 1u && gCam.flashMode[idx] == QCOM_CAM_FLASH_TORCH) {
+         flashSetTorchOn(kTorchMaPerChan);
+     }
++    endStart();
+     syncStats();
+     IOLockUnlock(gCam.streamLock[idx]);
+     return 0;
+@@ -2095,13 +2202,7 @@ extern "C" void qcom_camera_stop(uint32_t idx)
+     (void)qcom_cam_pipeline_hw_drain_done(&gCam.pipe);
+ 
+     /* 1 -> 0 active streams: full idle power collapse (~0 W) while preserving 6 NEVER_OFF rails */
+-    if (remaining == 0u) {
+-        IOLockLock(gCam.boardLock);
+-        if (countActiveStreams() == 0u) {
+-            releaseIdleBoardResourcesLocked();
+-        }
+-        IOLockUnlock(gCam.boardLock);
+-    }
++    if (remaining == 0u) collapseWhenIdle();
+     syncStats();
+ }
+ 
+@@ -2110,6 +2211,11 @@ extern "C" void qcom_camera_stop_stream(uint32_t idx)
+     qcom_camera_stop(idx);
+ }
+ 
++extern "C" void qcom_camera_set_idle_linger_ms(uint32_t ms)
++{
++    __atomic_store_n(&gCam.idleLingerMs, ms, __ATOMIC_RELEASE);
++}
++
+ extern "C" void qcom_camera_idle(void)
+ {
+     if (!gCam.initialized) return;
+@@ -3488,6 +3594,16 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
+         return 0;
+     }
+ 
++    /* linger [ms]: how long the board stays powered after the last stream stopped */
++    if (strcmp(tok[0], "linger") == 0) {
++        bool ok = nt >= 2;
++        const uint32_t v = ok ? dbgParseU32(tok[1], &ok) : 0u;
++        if (ok && v <= 10000u) __atomic_store_n(&gCam.idleLingerMs, v, __ATOMIC_RELEASE);
++        snprintf(out, cap, "linger=%u ms powered=%d\n", __atomic_load_n(&gCam.idleLingerMs, __ATOMIC_ACQUIRE),
++                 __atomic_load_n(&gCam.hwPowered, __ATOMIC_ACQUIRE));
++        return 0;
++    }
++
+     /* dma: budget, shared ICP address pool, page tables, buffers of each stream and the last failed allocation (read only) */
+     if (strcmp(tok[0], "dma") == 0) {
+         const QcomCamSmmuIovaPool &pool = gCam.pipe.smmu.pools[QCOM_CAM_SMMU_POOL_SHARED_ICP];
+diff --git a/kernel/QcomCameraDarwin.h b/kernel/QcomCameraDarwin.h
+index 628c522..38e02d1 100644
+--- a/kernel/QcomCameraDarwin.h
++++ b/kernel/QcomCameraDarwin.h
+@@ -120,6 +120,7 @@ int  qcom_camera_start_stream(uint32_t idx, QcomCamModeId mode);
+ void qcom_camera_stop(uint32_t idx);
+ void qcom_camera_stop_stream(uint32_t idx);
+ void qcom_camera_idle(void);
++void qcom_camera_set_idle_linger_ms(uint32_t ms);
+ int  qcom_camera_select_rear(QcomCamSensorId sensor_id);
+ QcomCamSensorId qcom_camera_get_rear_sensor(void);
+ size_t qcom_camera_total_dma_bytes(void);
+diff --git a/tests/Titan780HostMock.h b/tests/Titan780HostMock.h
+index 9037dce..0d79d5e 100644
+--- a/tests/Titan780HostMock.h
++++ b/tests/Titan780HostMock.h
+@@ -850,6 +850,14 @@ void thread_set_thread_name(thread_t thread, const char *name)
+     snprintf(slot->name, sizeof(slot->name), "%s", name);
+ }
+ 
++static bool gHoldTimedWaits = false; /* guarded by gWaitMtx */
++static void mockHoldTimedWaits(bool hold)
++{
++    std::lock_guard<std::mutex> lk(gWaitMtx);
++    gHoldTimedWaits = hold;
++    gWaitCv.notify_all();
++}
++
+ kern_return_t kernel_thread_start(thread_continue_t cont, void *parameter, thread_t *new_thread)
+ {
+     std::lock_guard<std::mutex> lk(gWaitMtx);
+@@ -927,6 +935,7 @@ wait_result_t thread_block(thread_continue_t)
+ {
+     std::unique_lock<std::mutex> lk(gWaitMtx);
+     if (tlCurSlot->isTimeoutWait) {
++        if (gHoldTimedWaits) gWaitCv.wait(lk, []() { return tlCurSlot->woken || !gHoldTimedWaits; });
+         tlCurSlot->waitEv = nullptr;
+         tlCurSlot->woken = false;
+         tlCurSlot->isTimeoutWait = false;
+diff --git a/tests/cam_darwin_host.cpp b/tests/cam_darwin_host.cpp
+index 280cbca..35a8333 100644
+--- a/tests/cam_darwin_host.cpp
++++ b/tests/cam_darwin_host.cpp
+@@ -315,7 +315,7 @@ int main()
+     assert(qcom_camera_capture_still_bgra_strided(0U, dummyPx, 256U, 64U, 48U, 0, 500U, 10U, nullptr, nullptr, nullptr) == -3);
+ 
+     /* The hardware thread ("fuxi-cam-hw") and the focus thread ("fuxi-cam-af") */
+-    assert(gWorkerCount == 2);
++    assert(gWorkerCount == 3);
+     for (int sp = 0; sp < 500; sp++) {
+         {
+             std::lock_guard<std::mutex> lk(gWaitMtx);
+@@ -796,6 +796,31 @@ int main()
+     assert((*regWord(SM8550_CAM_PA_CAMCC, CAMCC_CORE_AHB_CBCR) & 1U) == 1U);
+     assert((*regWord(SM8550_CAM_PA_CAMCC, CAMCC_TITAN_TOP_GDSCR) & 1U) == 0U);
+ 
++    /* 8b. A switch keeps the board powered; without a new stream the idle thread collapses it. */
++    {
++        const int gets = gMockMmRailGetCnt, puts = gMockMmRailPutCnt;
++        mockHoldTimedWaits(true);
++        qcom_camera_set_idle_linger_ms(1500U);
++        assert(qcom_camera_start(0U) == 0);
++        assert(gMockMmRailGetCnt == gets + 1);
++        for (int k = 0; k < 3; k++) {
++            qcom_camera_stop(k == 1 ? 1U : 0U);
++            assert(gMockMmRailPutCnt == puts && gMockGyroEnabled == 1);
++            assert(qcom_camera_start(k == 0 ? 1U : 0U) == 0);
++            assert(gMockMmRailGetCnt == gets + 1);
++        }
++        /* The wait of the last stop ends while a stream runs: nothing collapses */
++        mockHoldTimedWaits(false);
++        std::this_thread::sleep_for(std::chrono::milliseconds(20));
++        assert(gMockMmRailPutCnt == puts && gMockGyroEnabled == 1);
++        qcom_camera_stop(0U);
++        for (int k = 0; k < 2000 && gMockMmRailPutCnt == puts; k++) {
++            std::this_thread::sleep_for(std::chrono::milliseconds(1));
++        }
++        assert(gMockMmRailPutCnt == puts + 1);
++        qcom_camera_set_idle_linger_ms(0U);
++    }
++
+     /* 9. SMMU Unmap (TLBIVAL + TLBSYNC) & Clean Shutdown */
+     const uint32_t cbIfeOff = 0x80000U + info.smmu_cb * 0x1000U;
+     *regWord(SM8550_CAM_PA_APPS_SMMU, cbIfeOff + 0x620U) = 0U; /* Clear TLBIVAL marker */
+@@ -815,7 +840,7 @@ int main()
+     assert(gLockAllocs == gLockFrees && gLockAllocs > 0);
+     assert(gSimpleLockAllocs == gSimpleLockFrees && gSimpleLockAllocs > 0);
+     assert(gDmaAllocs == gDmaFrees && gDmaAllocs > 0);
+-    assert(gWorkersTerminated == 2);
++    assert(gWorkersTerminated == 3);
+     freeAllHostRegions();
+ 
+     printf("PASS cam_darwin_host (100%% pure-hardware Titan 780 zero-copy Path A/B/C + AFD + OIS/EIS + idle collapse)\n");

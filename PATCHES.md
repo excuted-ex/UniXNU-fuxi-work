@@ -584,6 +584,25 @@ above in the same change.
   patches apply unchanged. Host tests: 13 of 13 pass. Not run on the device
   yet. Preview stitching stays off; the zero-height rectangle behind it came
   from the same metadata and is to be checked again.
+  latch59, two camera patches for lens and camera switches:
+  - `patches/drivers/fuxi-camera-idle-linger.patch`. A switch stops the last
+    stream and starts the next some 100 ms later; the driver switched off rails,
+    sensors and ICP in between and booted them again, about 180 ms per switch in
+    a latch56 profile. The board now stays powered for 1.5 s after the last
+    stop. A stream that is being started is counted, so a stop cannot collapse
+    the board under it. `camdbg linger <ms>` changes the time (0 = as before).
+  - `patches/drivers/fuxi-camera-keep-focus.patch`. A stop parks the lens and
+    kept the park position as the focus position, so every start searched the
+    focus from there. The focused position is kept now.
+  Host tests cover both; not run on the device yet.
+  latch59: `patches/xnu/fuxi-jetsam-floor.patch` gives `cameracaptured` an
+  inactive memory limit of 768 MB. It compiles its photo processors at every
+  launch (about 14 s, 454 MB), because the Apple pipeline libraries do not run
+  on Adreno, and the 256 MB floor of `jetsam-min-mb` killed it right after. On
+  latch56 it was then launched and killed again every 15 s with the camera
+  closed: one little core at 100 % and 2016 MHz. With `jetsam-min-mb=768` on
+  the same image: no kill in 90 s, that cluster at 787 MHz, 0.17 instead of at
+  least 0.36 busy cores at idle.
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so
