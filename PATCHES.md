@@ -704,6 +704,29 @@ above in the same change.
   command buffers that write no IOSurface to its submit thread. On iOS all of
   them were submitted on the display thread, about 30 % of its busy samples
   while scrolling Settings. `/private/var/tmp/nm_ws_stat` logs the counts.
+  Result on latch65 (29 Dec): the front camera shows a picture. A forced engine
+  error recovers (recover=1, rst_fail=0). In 20 camera switches the picture
+  stopped in the third round of four and the engines kept failing: over 350 and
+  470 recoveries, each with an invalid command (status 0x10004) in a list of
+  940 bytes, before the first CHANGE_BASE. Later it ran again by itself.
+  latch68: 940 bytes is the first of the five lists of a staged start, the way
+  every stream starts on this device. The five were written over each other in one
+  buffer, with a wait of at most 5 ms that also ends at a cookie left by an
+  earlier start. The engine then reads a list while the next one replaces it,
+  and each recovery repeats that. The lists now follow each other in the
+  buffer. `cam_darwin_host` checks that no list of a start overlaps another; it
+  fails without the change. Not run on the device yet.
+  latch68 is built with NativeMetal branch fuxi/shader-cache-ios: latch67's
+  branch and three upstream commits (UniXNU/NativeMetal night branches):
+  f610e77 parses a metallib once instead of once per shader lookup (upstream:
+  0.72 to 0.20 ms of CPU per pipeline on a cache hit), 03486a2 allocates
+  compute scratch memory at the first dispatch instead of at pipeline creation,
+  a9172f3 logs lookup times. The shader cache key changes, so the first start
+  fills the cache again. The camera service used 238 MB while idle on latch65
+  but was not restarted.
+  Scrolling on latch65 six minutes after boot: 19 late frames in 3151 (0.6 %),
+  against 62 in 3010 on latch64 right after boot, so most of those come from
+  background work after boot.
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so
