@@ -534,15 +534,9 @@ above in the same change.
   `scripts/test-shader-cache-keep.py`. Runs on the device (29 Dec): 345 of 352
   pipelines come from the cache, and the agent used 11.5 s of CPU by second 68
   instead of 18.5 and 18.8 s. One saved cache was gone after the next boot.
-  latch50: `patches/xnu/fuxi-edge-prime-foreground.patch`. Settings opens in
-  1.7 s from disk and still needs 1.1 s with its files in memory (latch49, boot
-  load over), and the main thread runs nearly all of that time. The scheduler
-  picks a core when a thread wakes and later moved only GPU render threads to
-  an idle Prime core, so a launch that started on Gold stayed there. Foreground
-  threads now move after 1 ms. `kern.fuxi_prime_fg=0/1` switches it at run time
-  for a comparison on one boot, `kern.fuxi_fg_core` shows the foreground time
-  per core. The new functions pass a host model; not run on the device yet.
-  Remove if the comparison shows no shorter launches.
+  latch50 only: a scheduler patch moved foreground threads to an idle Prime core
+  after 1 ms. Prime's share of foreground time rose from 10% to 15%, launches
+  did not get shorter (median 655 ms off, 648 ms on, 16 each), so it is removed.
   latch50: `fuxi-sh reboot-fastboot` resets the SoC without unmounting, so
   changes that APFS still held in memory were lost (the likely cause of the lost
   cache). It now commits the data volume (`F_FULLFSYNC`) before the reset. Not

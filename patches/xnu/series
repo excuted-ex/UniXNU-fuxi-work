@@ -28,4 +28,3 @@ fuxi-jetpack-cache-sandbox.patch
 fuxi-cmcapture-v57-overlay.patch
 fuxi-perf-strip-dev-overhead.patch
 fuxi-libexec-union-readdir.patch
-fuxi-edge-prime-foreground.patch
