@@ -122,6 +122,36 @@ SYSCTL_PROC(_kern, OID_AUTO, fuxi_camera_vsync,
             CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
             fuxi_sysctl_camera_vsync, "I", d_camera_vsync);
 
+// 1 = keep the first frame of a movement for one more vblank, so that later frames have one period in reserve (PresentHold.h).
+extern volatile unsigned fuxi_present_hold_on __attribute__((weak_import));
+extern volatile unsigned fuxi_present_holds __attribute__((weak_import));
+static int fuxi_sysctl_present_hold SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    if (!&fuxi_present_hold_on) return ENOENT;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    int value = (int)fuxi_present_hold_on;
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    if (value < 0 || value > 1) return EINVAL;
+    fuxi_present_hold_on = (unsigned)value;
+    return 0;
+}
+static const char d_present_hold[] BDE_DC = "Keep the first frame of a movement for one more vblank";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_present_hold,
+            CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            fuxi_sysctl_present_hold, "I", d_present_hold);
+static int fuxi_sysctl_present_holds SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    if (!&fuxi_present_holds) return ENOENT;
+    int value = (int)fuxi_present_holds;
+    return sysctl_handle_int(oidp, &value, 0, req);
+}
+static const char d_present_holds[] BDE_DC = "Frames kept for one more vblank";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_present_holds,
+            CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            fuxi_sysctl_present_holds, "I", d_present_holds);
+
 // Frame cadence of the last 10 s of screen activity (LegacyDisplayProbe.cpp), computed on read.
 static int fuxi_sysctl_frames SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)

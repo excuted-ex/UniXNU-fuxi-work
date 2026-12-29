@@ -21,6 +21,7 @@
 #include <machine/machine_routines.h>
 #include "TouchLatency.h"
 #include "VsyncCadence.h"
+#include "PresentHold.h"
 
 extern "C" kmod_info_t g_kernel_kmod_info;
 extern "C" void native_legacy_display_static_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");
@@ -828,6 +829,16 @@ extern "C" bool fuxi_vsync_skip(uint64_t now)
     nanoseconds_to_absolutetime(2000000000ull, &hold);
     const bool camera = &native_h16_stats && native_h16_stats[14] != 0;
     return fuxi_vsync_cadence_skip(&state, now, fuxi_last_input_abs, camera, hold, fuxi_camera_vsync_div);
+}
+
+// Asked on the display's work loop before a flip (patches/drivers/gop-framebuffer-present-hold.patch): PresentHold.h, an experiment that
+// kern.fuxi_present_hold turns on.
+extern "C" { volatile unsigned fuxi_present_hold_on = 0, fuxi_present_holds = 0; }
+extern "C" bool fuxi_present_hold(uint64_t accepted, uint64_t vblank, uint64_t latch, uint64_t period)
+{
+    if (!fuxi_present_hold_on || !fuxi_present_hold_decide(accepted, vblank, latch, period)) return false;
+    fuxi_present_holds = fuxi_present_holds + 1;
+    return true;
 }
 
 // kern.fuxi_frames (BootDiagExport.c): cadence of the frames latched in the last window_ms of screen activity, computed when it is

@@ -612,6 +612,19 @@ above in the same change.
   brings the full rate back at the next vblank. `kern.fuxi_camera_vsync` sets
   the divider (1 = off, to 4). Host test
   `package/tests/vsync_cadence_host.cpp`; not run on the device yet.
+  latch57 result (29 Dec, jetsam-min-mb=768 on both images): NativeMetal
+  7bbfc07 does not change late frames beyond the spread of equal runs. App
+  switching 7.4 and 10.9 % against 7.3 and 12.0 % on latch56, Control Center
+  10.6 and 11.8 % against 9.4 and 10.3 %, Safari 22.0 and 22.4 % against 20.1
+  and 24.2 %. Load and temperatures while scrolling are the same.
+  latch61 (experiment, off by default): with
+  `patches/drivers/gop-framebuffer-present-hold.patch` and
+  `package/PresentHold.h`, `sysctl -w kern.fuxi_present_hold=1` keeps the
+  first frame of a movement for one more vblank. The render server runs with
+  triple-buffered latency, but the driver flips each frame at once, so no
+  frame is in reserve and a delay of 1 ms costs a vblank. To be compared on
+  one boot in the order 0 1 1 0: late frames, frame rate and touch latency.
+  Host test `package/tests/present_hold_host.cpp`; not run on the device yet.
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so

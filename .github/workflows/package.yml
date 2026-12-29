@@ -143,6 +143,9 @@ jobs:
       - name: patch GopFramebuffer vsync notification skip
         run: git -C device/drivers/GopFramebuffer apply --verbose "$PWD/device/patches/drivers/gop-framebuffer-vsync-skip.patch"
 
+      - name: patch GopFramebuffer first-frame hold
+        run: git -C device/drivers/GopFramebuffer apply --verbose "$PWD/device/patches/drivers/gop-framebuffer-present-hold.patch"
+
       - name: patch FuxiCamera ICP window from scattered pages
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-icp-window-scatter.patch"
 
