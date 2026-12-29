@@ -1,0 +1,106 @@
+diff --git a/kernel/QcomCameraDarwin.cpp b/kernel/QcomCameraDarwin.cpp
+index d3b1e7e..cb147b7 100644
+--- a/kernel/QcomCameraDarwin.cpp
++++ b/kernel/QcomCameraDarwin.cpp
+@@ -812,7 +812,7 @@ bool allocDmaBuf(DmaBuf &d, size_t bytes, uint64_t physMask = kDmaMask40Page, IO
+ }
+ 
+ bool allocMappedDmaBuf(DmaBuf &d, size_t bytes, uint32_t cbMask, uint32_t poolId,
+-                       QcomCamSmmuMemAttr attr, IOOptionBits mapCacheOpt = 0u)
++                       QcomCamSmmuMemAttr attr, IOOptionBits mapCacheOpt = 0u, uint64_t icpFixedIova = 0ull)
+ {
+     const size_t sz = align4k(bytes);
+     if (sz == 0u) return false;
+@@ -820,7 +820,7 @@ bool allocMappedDmaBuf(DmaBuf &d, size_t bytes, uint32_t cbMask, uint32_t poolId
+     /* Small buffers (<= 64 KiB, e.g. RT-CDM command lists, LUTs) use single contiguous allocation;
+      * large SMMU-mapped buffers (TP10/TNR/scratch/stats/icp_work) use scatter-gather pages so
+      * runtime fragmentation never fails vm_page_find_contiguous while SMMU provides contiguous IOVA. */
+-    if (sz <= 65536u) {
++    if (sz <= 65536u && icpFixedIova == 0ull) {
+         if (!allocDmaBuf(d, sz, smmuPageMask(), mapCacheOpt)) return false;
+         QcomCamSmmuSgSeg seg{ d.pa, static_cast<uint64_t>(d.bytes) };
+         uint64_t iova = 0ull, mapped = 0ull;
+@@ -937,8 +937,13 @@ bool allocMappedDmaBuf(DmaBuf &d, size_t bytes, uint32_t cbMask, uint32_t poolId
+     }
+ 
+     uint64_t iova = 0ull, mapped = 0ull;
+-    const int mrc = qcom_cam_smmu_map_sg_shared(&gCam.pipe.smmu, cbMask, poolId, segs, segCnt,
+-                                                attr, QCOM_CAM_SMMU_PERM_RW, &iova, &mapped);
++    /* icpFixedIova: a CB_ICP window at a set address, outside the IOVA pools. d.iova stays 0, so freeDmaBuf leaves the pools
++     * alone; the caller unmaps the window. */
++    const int mrc = (icpFixedIova != 0ull)
++        ? qcom_cam_smmu_map_sg_at(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, icpFixedIova, segs, segCnt, attr,
++                                  QCOM_CAM_SMMU_PERM_RW | QCOM_CAM_SMMU_PERM_EXEC)
++        : qcom_cam_smmu_map_sg_shared(&gCam.pipe.smmu, cbMask, poolId, segs, segCnt,
++                                      attr, QCOM_CAM_SMMU_PERM_RW, &iova, &mapped);
+     IOFreeData(segs, maxSegs * sizeof(QcomCamSmmuSgSeg));
+     if (mrc != QCOM_CAM_SMMU_OK) {
+         d.map->release();
+@@ -950,6 +955,7 @@ bool allocMappedDmaBuf(DmaBuf &d, size_t bytes, uint32_t cbMask, uint32_t poolId
+         d = DmaBuf{};
+         return false;
+     }
++    if (icpFixedIova != 0ull) return true;
+     d.iova      = iova;
+     d.iovaBytes = mapped;
+     d.cbMask    = cbMask;
+@@ -1253,15 +1259,16 @@ void ensureIcpBootedLocked()
+     if (!gCam.icpHfiMapped) {
+         opsTraceStep(&gCam, 20u, QCOM_CAM_SMMU_ICP_FW_SIZE, 0u);
+         /* Map CB_ICP 0xC000_0000 fw_uncached (7 MiB) as ARM64 Normal Non-Cacheable (WC) matching
+-         * SMMU QCOM_CAM_SMMU_MEM_NC_OS (MAIR 0x44) with zero mismatched-attribute cache aliasing! */
+-        if (!allocDmaBuf(gCam.icpHfiUncached, QCOM_CAM_SMMU_ICP_FW_SIZE, smmuPageMask(),
+-                         static_cast<IOOptionBits>(kIOMapWriteCombineCache))) {
++         * SMMU QCOM_CAM_SMMU_MEM_NC_OS (MAIR 0x44) with zero mismatched-attribute cache aliasing!
++         * Scattered pages: once memory is fragmented there is no free run of 7 MiB, and without the ICP every stream falls
++         * back to path B, which delivers no preview. */
++        if (!allocMappedDmaBuf(gCam.icpHfiUncached, QCOM_CAM_SMMU_ICP_FW_SIZE, 0u, 0u, QCOM_CAM_SMMU_MEM_NC_OS,
++                               static_cast<IOOptionBits>(kIOMapWriteCombineCache), QCOM_CAM_SMMU_ICP_FW_BASE)) {
++            IOLog("[fuxi-cam] icp window: no memory or no mapping, preview will be empty\n");
+             return;
+         }
+         opsTraceStep(&gCam, 21u, static_cast<uint32_t>(gCam.icpHfiUncached.pa >> 12), 0u);
+-        if (qcom_cam_smmu_map_icp_fw(&gCam.pipe.smmu, gCam.icpHfiUncached.pa,
+-                                     QCOM_CAM_SMMU_ICP_FW_SIZE) == QCOM_CAM_SMMU_OK &&
+-            qcom_cam_smmu_map_icp_qdss(&gCam.pipe.smmu) == QCOM_CAM_SMMU_OK) {
++        if (qcom_cam_smmu_map_icp_qdss(&gCam.pipe.smmu) == QCOM_CAM_SMMU_OK) {
+             gCam.icpHfiMapped = true;
+             qcom_cam_icp_mem_map_defaults(
+                 &gCam.icpMem,
+@@ -1279,6 +1286,8 @@ void ensureIcpBootedLocked()
+             gCam.icpPil.lock_irqsave      = icpLockIrqSave;
+             gCam.icpPil.unlock_irqrestore = icpUnlockIrqRestore;
+         } else {
++            (void)qcom_cam_smmu_unmap(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, QCOM_CAM_SMMU_ICP_FW_BASE,
++                                      QCOM_CAM_SMMU_ICP_FW_SIZE);
+             freeDmaBuf(gCam.icpHfiUncached);
+             return;
+         }
+diff --git a/tests/cam_smmu_cdm_host.c b/tests/cam_smmu_cdm_host.c
+index 1453125..c9b789e 100644
+--- a/tests/cam_smmu_cdm_host.c
++++ b/tests/cam_smmu_cdm_host.c
+@@ -451,6 +451,23 @@ static void test_smmu_4cb_driver(void)
+     assert(hw.tlbival_writes[cb_cdm] == 0U && hw.tlbiasid_writes[cb_cdm] == 1U);
+     assert(hw.tlbiasid_last[cb_cdm] == smmu->domains[QCOM_CAM_SMMU_CB_CDM].asid);
+ 
++    /* The ICP window from scattered 16 KiB pages, 7 MiB with no two neighbours: one linear IOVA range */
++    assert(qcom_cam_smmu_unmap(smmu, QCOM_CAM_SMMU_CB_ICP, QCOM_CAM_SMMU_ICP_FW_BASE, 0x00100000ULL) == QCOM_CAM_SMMU_OK);
++    static QcomCamSmmuSgSeg win[448];
++    for (uint32_t i = 0U; i < 448U; i++) {
++        win[i].pa  = 0x900000000ULL + (uint64_t)((i * 37U) % 448U) * 0x8000ULL;
++        win[i].len = 16384ULL;
++    }
++    assert(qcom_cam_smmu_map_sg_at(smmu, QCOM_CAM_SMMU_CB_ICP, QCOM_CAM_SMMU_ICP_FW_BASE, win, 448U, QCOM_CAM_SMMU_MEM_NC_OS,
++                                   QCOM_CAM_SMMU_PERM_RW | QCOM_CAM_SMMU_PERM_EXEC) == QCOM_CAM_SMMU_OK);
++    for (uint32_t i = 0U; i < 448U; i++) {
++        assert(qcom_cam_smmu_walk_iova(smmu, QCOM_CAM_SMMU_CB_ICP, QCOM_CAM_SMMU_ICP_FW_BASE + i * 16384ULL + 0x3123ULL,
++                                       &walk_pa, &walk_pte) == 0);
++        assert(walk_pa == win[i].pa + 0x3123ULL);
++        assert((walk_pte & ~QCOM_CAM_SMMU_PTE_ADDR_MASK) == 0x0000000000000E43ULL);
++    }
++    assert(qcom_cam_smmu_unmap(smmu, QCOM_CAM_SMMU_CB_ICP, QCOM_CAM_SMMU_ICP_FW_BASE, QCOM_CAM_SMMU_ICP_FW_SIZE) == QCOM_CAM_SMMU_OK);
++
+     /* 9. Fault inspect & clear */
+     hw.cb_fsr[cb_ife]    = 0x40000002U; /* MULTI | TF */
+     hw.cb_far[cb_ife]    = 0x00000000F9001234ULL;

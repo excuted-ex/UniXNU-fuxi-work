@@ -508,6 +508,15 @@ above in the same change.
   once upstream computes stripes that work for every width. Host tests: 14 of 14
   pass. Runs on the device (29 Dec): front and rear without an error when
   switching rear, front, rear. The front picture was not judged (dark room).
+  latch54: `patches/drivers/fuxi-camera-icp-window-scatter.patch`. The driver asks
+  for the 7 MiB window of the camera coprocessor (ICP) as one physical run. On
+  latch52 (29 Dec) no such run was free: `vm_page_find_contiguous(num=448)` found
+  0 pages 35 times in a minute, the ICP never started, every stream fell back to
+  path 2 and the preview stayed empty until reboot. The patch maps the window
+  from scattered pages, as the driver already does for its other large buffers,
+  and logs a failure. Remove once upstream does the same. Host tests pass, with
+  a new one for a window without two neighbouring pages. Not run on the device
+  yet.
   latch53: FuxiCamera e35c090 -> d20a3b6 (UniXNU main, 29 Dec). The phase focus
   runs on its own thread; in latch51 the main camera lost about a fifth of its
   frames because buffers were armed too late. Not run on the device yet.
