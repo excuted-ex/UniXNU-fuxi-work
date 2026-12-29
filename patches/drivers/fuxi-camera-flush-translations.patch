@@ -1,0 +1,81 @@
+diff --git a/include/QcomCamSmmu.h b/include/QcomCamSmmu.h
+index 0fdaa13..3462027 100644
+--- a/include/QcomCamSmmu.h
++++ b/include/QcomCamSmmu.h
+@@ -149,8 +149,6 @@ extern "C" {
+ #define QCOM_CAM_SMMU_JPEG_IO_BASE      0x000000100000ULL
+ #define QCOM_CAM_SMMU_JPEG_IO_SIZE      0x0000FFE00000ULL /* 32-bit JPEG aperture */
+ 
+-/* Selective TLBIVAL vs TLBIASID page threshold */
+-#define QCOM_CAM_SMMU_TLBIVAL_MAX_PAGES 512ULL
+ 
+ /* Static capacities (freestanding zero-malloc kernel design) */
+ #define QCOM_CAM_SMMU_MAX_PT_PAGES      2048U /* 2 MiB each; 4 GiB of surfaces and buffers per context bank */
+diff --git a/src/QcomCamSmmu.c b/src/QcomCamSmmu.c
+index 49efb5e..ee75206 100644
+--- a/src/QcomCamSmmu.c
++++ b/src/QcomCamSmmu.c
+@@ -1034,21 +1034,12 @@ static int unmap_domain_unlocked(QcomCamSmmu *smmu, QcomCamSmmuDomain *dom,
+     /* 1. Clear L3 leaves and clean every modified L3 page to PoC BEFORE issuing TLBI. */
+     clear_leaf_range_unlocked(smmu, dom, iova, bytes);
+ 
+-    /* 2. Selective per-page TLBIVAL (<= 512 pages) vs TLBIASID (> 512 pages). */
++    /* 2. TLBIASID for every size. TLBIVAL is a 64-bit command with the ASID in the upper word, and ops only has 32-bit writes:
++     * in two halves the bank may run it without the ASID and keep the old translation. The command engine then read the lists
++     * of the stream before at the same address. */
+     const QcomCamOps *ops = smmu->ops;
+-    const uint64_t pages = bytes >> 12;
+-    if (pages <= QCOM_CAM_SMMU_TLBIVAL_MAX_PAGES) {
+-        const uint64_t asid_hi = (uint64_t)dom->asid << 48;
+-        for (uint64_t p = 0ULL; p < pages; p++) {
+-            const uint64_t va = iova + (p << 12);
+-            const uint64_t val = ((va >> 12) & 0x00000FFFFFFFFFFFULL) | asid_hi;
+-            smmu_wr64(ops, dom->cb_mmio_base + QCOM_CAM_SMMU_CB_TLBIVAL_LO, val);
+-            dom->tlbival_ops++;
+-        }
+-    } else {
+-        smmu_wr32(ops, dom->cb_mmio_base + QCOM_CAM_SMMU_CB_TLBIASID, (uint32_t)dom->asid);
+-        dom->tlbiasid_ops++;
+-    }
++    smmu_wr32(ops, dom->cb_mmio_base + QCOM_CAM_SMMU_CB_TLBIASID, (uint32_t)dom->asid);
++    dom->tlbiasid_ops++;
+ 
+     /* 3. Bounded TLBSYNC / TLBSTATUS poll. */
+     return cb_tlbsync(ops, dom);
+diff --git a/tests/cam_smmu_cdm_host.c b/tests/cam_smmu_cdm_host.c
+index c9b789e..4998f2f 100644
+--- a/tests/cam_smmu_cdm_host.c
++++ b/tests/cam_smmu_cdm_host.c
+@@ -419,25 +419,23 @@ static void test_smmu_4cb_driver(void)
+     assert(spill40_iova == QCOM_CAM_SMMU_ICP_IO40_BASE);
+     assert(qcom_cam_smmu_free_iova(smmu, QCOM_CAM_SMMU_POOL_SURFACE_AUTO, spill40_iova, 0x07400000ULL) == 0);
+ 
+-    /* 8. Selective TLBIVAL (<= 512 pages: 20 pages) vs TLBIASID (> 512 pages: 513 pages) */
++    /* 8. TLBIASID for small and large ranges: the 64-bit TLBIVAL cannot be written with the 32-bit ops */
+     const uint32_t cb_ife = smmu->domains[QCOM_CAM_SMMU_CB_IFE].cb_idx;
+     const uint32_t cb_icp = smmu->domains[QCOM_CAM_SMMU_CB_ICP].cb_idx;
+     const uint32_t sync_before_ife = hw.tlbsync_writes[cb_ife];
+     const uint32_t cleans_before_unmap = hw.pt_cleans;
+     assert(qcom_cam_smmu_unmap_and_free(smmu, QCOM_CAM_SMMU_CB_MASK_IFE | QCOM_CAM_SMMU_CB_MASK_ICP,
+                                         QCOM_CAM_SMMU_POOL_SURFACE_AUTO, surf_iova, surf_bytes) == QCOM_CAM_SMMU_OK);
+-    assert(hw.tlbival_writes[cb_ife] == 20U && hw.tlbiasid_writes[cb_ife] == 0U);
+-    assert(hw.tlbival_writes[cb_icp] == 20U && hw.tlbiasid_writes[cb_icp] == 0U);
++    assert(hw.tlbival_writes[cb_ife] == 0U && hw.tlbiasid_writes[cb_ife] == 1U);
++    assert(hw.tlbival_writes[cb_icp] == 0U && hw.tlbiasid_writes[cb_icp] == 1U);
+     assert(hw.tlbsync_writes[cb_ife] == sync_before_ife + 1U);
+-    /* Verify clean_pt_page ran BEFORE TLBIVAL */
++    /* Verify clean_pt_page ran BEFORE the invalidation */
+     assert(hw.pt_cleans_at_last_tlbi > cleans_before_unmap);
+-    /* Verify exact TLBIVAL encoding: ((last_va >> 12) | (asid << 48)) */
+-    const uint64_t last_va = surf_iova + surf_bytes - 4096ULL;
+-    assert(hw.tlbival_last[cb_ife] ==
+-           ((last_va >> 12) | ((uint64_t)smmu->domains[QCOM_CAM_SMMU_CB_IFE].asid << 48)));
++    assert(hw.tlbiasid_last[cb_ife] == smmu->domains[QCOM_CAM_SMMU_CB_IFE].asid);
++    assert(hw.tlbiasid_last[cb_icp] == smmu->domains[QCOM_CAM_SMMU_CB_ICP].asid);
+     assert(qcom_cam_smmu_walk_iova(smmu, QCOM_CAM_SMMU_CB_IFE, surf_iova, &walk_pa, &walk_pte) == QCOM_CAM_SMMU_ERR_RANGE);
+ 
+-    /* > 512 pages (513 pages = 2,101,248 B) -> MUST use TLBIASID (0 TLBIVAL, 1 TLBIASID, 1 TLBSYNC) */
++    /* > 512 pages (513 pages = 2,101,248 B) -> the same command */
+     QcomCamSmmuSgSeg big_seg = { 0x840000000ULL, 513ULL * 4096ULL };
+     uint64_t big_iova = 0ULL, big_bytes = 0ULL;
+     assert(qcom_cam_smmu_map_sg(smmu, QCOM_CAM_SMMU_CB_CDM, QCOM_CAM_SMMU_POOL_CDM_IO,

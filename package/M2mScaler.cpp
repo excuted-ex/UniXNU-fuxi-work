@@ -102,7 +102,7 @@ constexpr const char *kDictKey = "IOSurfaceAcceleratorCapabilitiesDict";
 constexpr uint32_t kCodeStride = 0x4000, kCoefAt = M2mShaderCount * kCodeStride, kCmdAt = kCoefAt + 0x2000, kBoBytes = kCoefAt + 0x8000, kFilters = 8;
 constexpr uint64_t kSlotBytes = 0x10000000ull;       /* one imported surface's address range */
 constexpr uint64_t kWaitNs = 1000000000ull;
-constexpr uint32_t kPluginPriorityNormal = 1, kWritersMs = 500;
+constexpr uint32_t kPluginPriorityNormal = 1, kWritersMs = 500, kLingerMs = 2000;
 
 unsigned gMode, gVideoToolbox;
 const OSMetaClass *gServiceMeta, *gClientMeta;
@@ -151,6 +151,7 @@ class Gpu {
         return client_->externalMethod(method, &a, nullptr, nullptr, nullptr);
     }
 public:
+    bool connected() const {return client_;}
     bool dead = false;      /* a connection that could not be closed: its work may still run, so nothing of it is reused */
     IOReturn open() {
         if (dead) return kIOReturnNotReady;
@@ -271,7 +272,8 @@ class FuxiM2mScaler : public IOService {
     bool idle_ = false;           /* the last client closed */
     thread_t reader_ = nullptr, opener_ = nullptr;   /* who last read the capabilities with no open just before, and who last opened */
     uint64_t readAt_ = 0, openAt_ = 0;
-    uint32_t transforms_ = 0, failures_ = 0, declined_ = 0, lastUs_ = 0, maxUs_ = 0, logged_ = 0;
+    uint32_t transforms_ = 0, failures_ = 0, declined_ = 0, lastUs_ = 0, maxUs_ = 0, logged_ = 0, opens_ = 0, connects_ = 0;
+    uint64_t sumUs_ = 0;
     OSObject *root_ = nullptr;
     Gpu gpu_;
 
@@ -453,8 +455,9 @@ IOReturn FuxiM2mScaler::newUserClient(task_t task, void *security, UInt32 type, 
     if (!client->start(this)) {client->detach(this); client->release(); return kIOReturnNoResources;}
     IOLockLock(lock_);
     ++clients_; idle_ = false;
+    const bool say = ++opens_ <= 32;
     IOLockUnlock(lock_);
-    IOLog("[m2m] opened by %s\n", name);
+    if (say) IOLog("[m2m] opened by %s\n", name);
     *handler = client;
     return kIOReturnSuccess;
 }
@@ -481,6 +484,13 @@ void FuxiM2mScaler::work()
     for (;;) {
         IOLockLock(lock_);
         while (!request_ && !idle_) IOLockSleep(lock_, &request_, THREAD_UNINT);
+        /* cameracaptured opens and closes a client around single frames: the GPU connection outlives the last one by kLingerMs. */
+        if (!request_ && idle_) {
+            uint64_t until = 0;
+            clock_interval_to_deadline(kLingerMs, kMillisecondScale, &until);
+            while (!request_ && idle_ && IOLockSleepDeadline(lock_, &request_, until, THREAD_UNINT) != THREAD_TIMED_OUT) {}
+            if (!request_ && !idle_) {IOLockUnlock(lock_); continue;}
+        }
         Request *r = request_;
         request_ = nullptr;
         const bool closing = !r && idle_;
@@ -527,8 +537,10 @@ IOReturn FuxiM2mScaler::perform(Request &r)
     IOMemoryDescriptor *src = j.fill ? nullptr : native_legacy_surface_descriptor(r.src), *dst = native_legacy_surface_descriptor(r.dst);
     if ((!j.fill && !src) || !dst) return kIOReturnBadArgument;
     if ((src && !describe(r.src, *j.from, src->getLength(), 0, &j.src)) || !describe(r.dst, *j.format, dst->getLength(), 0, &j.dst) || !m2mCheck(j)) return kIOReturnUnsupported;
+    const bool connected = gpu_.connected();
     IOReturn s = gpu_.open();
     if (s) return s;
+    if (!connected) ++connects_;
     Gpu::Import from{}, to{};
     if (src) s = gpu_.import(src, false, &from);
     if (!s) s = gpu_.import(dst, true, &to);
@@ -548,9 +560,10 @@ void FuxiM2mScaler::count(IOReturn status, uint32_t us, const Transform &t, uint
 {
     IOLockLock(lock_);
     ++(!status ? transforms_ : display && status == kIOReturnUnsupported ? declined_ : failures_);
-    lastUs_ = us;
+    lastUs_ = us; sumUs_ += us;
     if (us > maxUs_) maxUs_ = us;
-    const uint32_t done = transforms_, failed = failures_, declined = declined_, longest = maxUs_;
+    const uint32_t done = transforms_, failed = failures_, declined = declined_, longest = maxUs_, opens = opens_, connects = connects_;
+    const uint64_t sum = sumUs_;
     const bool log = status ? logged_ < 256 : done <= 32;
     if (log) ++logged_;
     IOLockUnlock(lock_);
@@ -560,6 +573,9 @@ void FuxiM2mScaler::count(IOReturn status, uint32_t us, const Transform &t, uint
     setProperty("M2mLastStatus", uint32_t(status), 32);
     setProperty("M2mLastMicroseconds", us, 32);
     setProperty("M2mMaxMicroseconds", longest, 32);
+    setProperty("M2mSumMicroseconds", sum, 64);
+    setProperty("M2mClientOpens", opens, 32);
+    setProperty("M2mGpuConnects", connects, 32);
     if (log) IOLog("[m2m] %s%c%c%c%c %u.%ux%u.%u @%u,%u -> %c%c%c%c %ux%u @%u,%u flags 0x%llx: 0x%x, %u us\n", display ? "display " : "",
                    char(from >> 24), char(from >> 16), char(from >> 8), char(from),
                    uint32_t(t.sw >> 16), uint32_t(t.sw & 0xffff), uint32_t(t.sh >> 16), uint32_t(t.sh & 0xffff), uint32_t(t.sx >> 16), uint32_t(t.sy >> 16),

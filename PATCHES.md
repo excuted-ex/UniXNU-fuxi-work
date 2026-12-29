@@ -774,7 +774,7 @@ above in the same change.
   fuxi-camera-command-engine-recover.patch uses that code at a stop and for the
   registers of an error; it keeps RUN set while it pauses, the restart with the
   first configuration, the stall check and the separate lists of a start.
-  latch74, not run yet: `package/M2mScaler.cpp` with `scripts/m2m/` is upstream's
+  latch74: `package/M2mScaler.cpp` with `scripts/m2m/` is upstream's
   service for IOSurfaceAccelerator.framework (night/integration d52dc6f), on by
   `m2m=1 m2m-vt=1` in PE_builtin_boot_args as there.
   `patches/drivers/adreno740-service-client.patch` is Adreno740 561839f, the GPU
@@ -784,8 +784,22 @@ above in the same change.
   that scaler (latch69 with three lenses, latch69 with edge stitching on), and
   clear in the one without it (latch69, two lenses, stitching off). latch74 also
   takes NativeMetal fuxi/camera-merge (74a5561: upstream cdcfa6c, bicubic sampler,
-  null texture test, writable two-plane formats). Which of the two cures the
-  preview is not known; latch73 is latch72 with the NativeMetal part only.
+  null texture test, writable two-plane formats). On the phone (30 Dec, three
+  lenses): latch73, with the NativeMetal part only, still had the blotches and a
+  black 1x; latch74 is clear at 0.5x, 1x and 3x, with 11868 transforms and no
+  failure. So the scaler service cures the preview. One boot of each.
+  latch76, not run yet: `patches/drivers/fuxi-camera-flush-translations.patch`.
+  The driver ended a buffer's address translation with TLBIVAL, a 64-bit command
+  that it wrote in two 32-bit halves; Linux writes it at once, since the address
+  space number is in the upper half. On latch74 one of 3 to 6 switches from the
+  front to the rear camera left the rear one without frames: engine 0 ran a list
+  whose base was the front camera's IFE2 (0x1e000) at the address of its own new
+  list, and stopped there. Ranges above 2 MiB already used TLBIASID, a 32-bit
+  command; now all do. Drop when upstream has it (origin/main db59c12 does not).
+  latch76 also keeps the scaler's GPU connection for 2 s after its last client:
+  cameracaptured opens one about 90 times a second, and each last close tore the
+  connection down. ioreg shows M2mClientOpens, M2mGpuConnects and
+  M2mSumMicroseconds.
   latch75, not run yet: two switches for the speeds under a touch, both at the
   behaviour so far. On latch71 (30 Dec) a scroll in Settings drew 4.5 to 5.0 W and
   held the GPU at 680 MHz while 25 to 30 % busy, and the Gold and Prime votes at
