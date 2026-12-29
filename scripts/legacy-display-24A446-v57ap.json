@@ -1577,7 +1577,8 @@
   "_fuxi_surface_plane_width": "0xfffffe000a332f20",
   "_fuxi_surface_plane_height": "0xfffffe000a332fec",
   "_fuxi_surface_plane_stride": "0xfffffe000a333250",
-  "_fuxi_surface_plane_element": "0xfffffe000a33331c"
+  "_fuxi_surface_plane_element": "0xfffffe000a33331c",
+  "_fuxi_surface_attachments": "0xfffffe000a336cd8"
  },
  "checks": [
   [
@@ -1643,6 +1644,10 @@
   [
    "0xfffffe000a33331c",
    "5f2403d57f2303d5fd7bbfa9"
+  ],
+  [
+   "0xfffffe000a336cd8",
+   "5f2403d57f2303d5ff4303d1"
   ],
   [
    "0xfffffe000a187abc",

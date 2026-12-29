@@ -653,6 +653,10 @@ def main():
     video_objects += [OUT / 'FuxiMmRails.o', OUT / 'VideoProbe.o', OUT / 'VideoToolboxProbe.o', OUT / 'IrisMedia.o',
                       OUT / 'VtHost.o', OUT / 'VtParavirt.late.o']
 
+    # M2M scaler service (m2m=1): AppleM2ScalerCSCDriver's interface over the A740 (package/M2mShaders.h from scripts/m2m/).
+    m2m_object = OUT / 'M2mScaler.o'
+    compile_from_record(cxx_rec, pkg / 'M2mScaler.cpp', m2m_object, extra=['-I', pkg, '-I', resolve_driver('Adreno740')], is_cpp=True)
+
     # 13. Bluetooth (QcaBluetooth over QUP2 SE6 GENI UART14).
     bt_objects = [
         Path(line.split(' ', 1)[1])
@@ -677,6 +681,7 @@ def main():
         *adsp_battery_objects,
         *wifi_objects,
         *video_objects,
+        m2m_object,
         *bt_objects,
     ]
     run(['xcrun', 'ar', 'rcs', archive, *objects])

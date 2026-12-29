@@ -774,6 +774,18 @@ above in the same change.
   fuxi-camera-command-engine-recover.patch uses that code at a stop and for the
   registers of an error; it keeps RUN set while it pauses, the restart with the
   first configuration, the stall check and the separate lists of a start.
+  latch74, not run yet: `package/M2mScaler.cpp` with `scripts/m2m/` is upstream's
+  service for IOSurfaceAccelerator.framework (night/integration d52dc6f), on by
+  `m2m=1 m2m-vt=1` in PE_builtin_boot_args as there.
+  `patches/drivers/adreno740-service-client.patch` is Adreno740 561839f, the GPU
+  connection it uses; drop it with a bump that has the commit. Without the service
+  VideoToolbox scales with its Metal shader VTMTSComputeFunction. On the phone the
+  camera preview was a field of coloured blotches in every session whose log shows
+  that scaler (latch69 with three lenses, latch69 with edge stitching on), and
+  clear in the one without it (latch69, two lenses, stitching off). latch74 also
+  takes NativeMetal fuxi/camera-merge (74a5561: upstream cdcfa6c, bicubic sampler,
+  null texture test, writable two-plane formats). Which of the two cures the
+  preview is not known; latch73 is latch72 with the NativeMetal part only.
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so

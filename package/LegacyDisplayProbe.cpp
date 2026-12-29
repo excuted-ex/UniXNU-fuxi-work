@@ -47,6 +47,7 @@ extern "C" void sheng_thermal_level_probe(void);
 extern "C" void sheng_gpu_power_probe(void);
 extern "C" void sheng_board_clock_probe(void) __attribute__((weak_import));
 extern "C" void sheng_video_probe(void) __attribute__((weak_import));
+extern "C" void fuxi_m2m_probe(void) __attribute__((weak_import));   // the M2M scaler service (m2m=1)
 extern "C" void qcom_dpu9_fuxi_backend_probe(void) __attribute__((weak_import));
 extern "C" void qcom_dsi_backlight_display_power(bool on) __attribute__((weak_import));
 extern "C" void qcom_pmic_flash_set_display_power(bool on) __attribute__((weak_import));
@@ -1507,6 +1508,7 @@ void native_legacy_display_late_probe(void) {
     }
     native_keystore_probe();
     if (&unixnu_fairplay_pager_init) unixnu_fairplay_pager_init();
+    if (&fuxi_m2m_probe) fuxi_m2m_probe();
     IOService *display = pendingLegacyDisplay;
     if (!display) { native_legacy_display_checkpoint(); return; }
     pendingLegacyDisplay = nullptr;
