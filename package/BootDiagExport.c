@@ -103,6 +103,25 @@ SYSCTL_PROC(_kern, OID_AUTO, fuxi_touch_rate,
             CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
             fuxi_sysctl_touch_rate, "I", d_touch_rate);
 
+// How long before the vblank CoreAnimation gets the vsync notification, in us (patches/drivers/gop-framebuffer-vsync-lead.patch).
+// 0 sends it at the vblank. The display driver reads it at every vblank, so both settings can be compared in one boot.
+extern volatile unsigned fuxi_vsync_lead_us;
+volatile unsigned fuxi_vsync_lead_us = 0;
+static int fuxi_sysctl_vsync_lead SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    int value = (int)fuxi_vsync_lead_us;
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    if (value < 0 || value > 4000) return EINVAL;
+    fuxi_vsync_lead_us = (unsigned)value;
+    return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_vsync_lead,
+            CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            fuxi_sysctl_vsync_lead, "I", "Vsync notification lead before the vblank, us");
+
 // Frame cadence of the last 10 s of screen activity (LegacyDisplayProbe.cpp), computed on read.
 static int fuxi_sysctl_frames SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
