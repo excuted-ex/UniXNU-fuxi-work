@@ -35,12 +35,14 @@ extern "C" {
 #include "ShengPowerPolicy.h"
 #include "ThermalProbe.h"
 #include "ThermalPolicy.h"
+#include "FuxiCpuDcvs.h"
 }
 
 extern "C" bool sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out) __attribute__((weak_import));
 extern "C" volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
 extern "C" volatile uint32_t sheng_gpu_busy_pm __attribute__((weak_import));
 extern "C" volatile int32_t native_fuxi_xo_mc __attribute__((weak_import));
+extern "C" volatile int32_t native_fuxi_skin_mc __attribute__((weak_import));
 extern "C" { volatile int32_t sheng_battery_ac_connected = -1; }
 
 extern "C" void sheng_touch_charger_changed(int) __attribute__((weak_import));
@@ -344,8 +346,29 @@ class AppleSmartBattery : public IOPMPowerSource {
             __atomic_store_n(&native_fuxi_xo_mc, THERMAL_NONE, __ATOMIC_RELEASE);
     }
 
+    // The case temperature the CPU limits follow. Without the board's thermistors it is the battery's temperature.
+    void publishSkin(bool boardValid) {
+        if (!&native_fuxi_skin_mc) return;
+        ShengBatterySnapshot snap = {};
+        sheng_battmgr_snapshot(&bm, &snap);
+        int32_t skin = THERMAL_NONE;
+        if (snap.temperature_valid) {
+            const int32_t batteryMc = (int32_t)snap.temperature * 10;
+            skin = boardValid ? fuxi_skin_mc(lastBoardTherms.pa1_mc, lastBoardTherms.quiet_mc, lastBoardTherms.charger0_mc,
+                                             lastBoardTherms.cpu_mc, batteryMc) : batteryMc;
+        }
+        __atomic_store_n(&native_fuxi_skin_mc, skin, __ATOMIC_RELEASE);
+    }
+
+    uint32_t batteryPollMs() const {
+        const uint32_t skinMs = &native_fuxi_skin_mc
+            ? fuxi_skin_poll_ms(__atomic_load_n(&native_fuxi_skin_mc, __ATOMIC_ACQUIRE)) : kXoBattPollMs;
+        return skinMs < kXoBattPollMs ? skinMs : kXoBattPollMs;
+    }
+
     void pollBatteryXoTherm() {
         ensureAdc5();
+        publishSkin(adc5Dev.ready && fuxi_adc5_read_skin_mc(&adc5Dev, &adc5DelayUs, nullptr, &lastBoardTherms) == 0);
         if (!adc5Dev.ready) {
             clearXoTherm();
             return;
@@ -376,7 +399,7 @@ class AppleSmartBattery : public IOPMPowerSource {
          * stays fresh on battery / 100%-idle (5 s) as well as under active charging load (2 s). */
         const bool shouldRun = wasUp && chargeThermalEnabled && !systemSleeping;
         if (shouldRun) {
-            const uint32_t period = fastPoll ? SHENG_CT_POLL_MS : kXoBattPollMs;
+            const uint32_t period = fastPoll ? SHENG_CT_POLL_MS : batteryPollMs();
             if (!chargeThermalArmed || chargeThermalPeriodMs != period) {
                 chargeThermalArmed = true;
                 chargeThermalPeriodMs = period;
@@ -435,8 +458,11 @@ class AppleSmartBattery : public IOPMPowerSource {
                     in.wls_mc = lastBoardTherms.wls_mc;
                     in.wls_valid = 1u;
                 }
+                constexpr uint32_t kSkinBits = FUXI_ADC5_BIT_PA1 | SHENG_ADC5_BIT_QUIET | SHENG_ADC5_BIT_CHG0 | SHENG_ADC5_BIT_CPU;
+                publishSkin((lastBoardTherms.valid_mask & kSkinBits) == kSkinBits);
             } else {
                 clearXoTherm();
+                publishSkin(false);
             }
             const bool panelOff = (&native_legacy_panel_off &&
                                    __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0);
@@ -496,7 +522,7 @@ class AppleSmartBattery : public IOPMPowerSource {
             self->recordChargeThermalStats();
         }
         if (self->wasUp && !self->systemSleeping) {
-            const uint32_t period = runPid ? SHENG_CT_POLL_MS : kXoBattPollMs;
+            const uint32_t period = runPid ? SHENG_CT_POLL_MS : self->batteryPollMs();
             self->chargeThermalArmed = true;
             self->chargeThermalPeriodMs = period;
             sender->setTimeoutMS(period);

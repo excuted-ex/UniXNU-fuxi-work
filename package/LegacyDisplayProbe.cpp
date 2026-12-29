@@ -1150,7 +1150,7 @@ static void fuxiStallDiagThread(void *, wait_result_t) {
                        &native_gpu_ifpc_last_fail ? (int)native_gpu_ifpc_last_fail[1] : 0);
             }
             if (&fuxi_cpufreq_snap_line) {
-                char cbuf[192];
+                char cbuf[288];
                 if (fuxi_cpufreq_snap_line(cbuf, sizeof cbuf) > 0) {
                     printf("[fuxi-snap-cpu t=%us] %s | frame=%u/%u gov=%uM/%u%%,%uM/%u%%,%uM/%u%%\n",
                            sec, cbuf,
@@ -1191,7 +1191,7 @@ static void fuxiStallDiagThread(void *, wait_result_t) {
                    &fuxi_mm_rail_active_mask ? fuxi_mm_rail_active_mask() : 0u,
                    &fuxi_mm_rail_clients_mask ? fuxi_mm_rail_clients_mask() : 0u);
             if (&armcpu_stats_row) {
-                char pbuf[256];
+                char pbuf[384];
                 if (armcpu_stats_row(1u, pbuf, (unsigned)sizeof pbuf) > 0u) {
                     printf("[fuxi-snap-pwr t=%us] %s\n", sec, pbuf);
                 }

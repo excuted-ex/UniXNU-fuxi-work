@@ -18,6 +18,7 @@
 #include <pexpert/pexpert.h>
 #include "WifiPcieTables.h"
 #include <string.h>
+#include "FuxiIcc.h"
 #include "QcomRpmh.h"
 #include "BootResetCore.h"
 #include "MhiBoot.h"
@@ -305,6 +306,26 @@ struct Rail {const char *name; uint32_t millivolts; uint32_t ppid;};
 constexpr Rail kRails[] = {{"smpg5", 850, 0x6a7}, {"ldob15", 1800, 0}, {"smpg2", 850, 0x69e}, {"smpe4", 950, 0x4a4}, {"smpg4", 1300, 0x6a4}, {"smpg6", 1860, 0x6aa}};
 constexpr uint64_t kRscDrv = 0x17a20000, kRscTcs = 0xd00, kCmdDb = 0x81c60000, kCmdDbSize = 0x20000;
 
+// The bandwidth of the PCIe link. pci-msm.c votes ICC_AVG_BW and ICC_PEAK_BW, 500 and 800 kB/s, while the link is up; the WLAN platform
+// driver adds the row of qcom,bus-bw-cfg for the traffic (stock DTB of OS2.0.203.0.VMCCNXM, chip_cfg@1, the entry of the PCIe 0
+// device). The fourth of its nine rows applies here at all times: up to it the peaks are those of the idle row.
+struct PcieBandwidth {char name[10]; uint16_t src, dst; uint32_t avg, peak;};
+constexpr PcieBandwidth kPcieBandwidth[] = {
+    {"pcie0", FUXI_ICC_MASTER_PCIE_0, FUXI_ICC_SLAVE_EBI1, 500, 800},
+    {"wlan-pcie", FUXI_ICC_MASTER_PCIE_0, FUXI_ICC_SLAVE_ANOC_PCIE_GEM_NOC, 100000, 1600000},
+    {"wlan-ddr", FUXI_ICC_MASTER_ANOC_PCIE_GEM_NOC, FUXI_ICC_SLAVE_EBI1, 100000, 2188800}};
+// False without the bandwidth framework.
+bool pcieBandwidth(bool on) {
+    static struct fuxi_icc_path *paths[sizeof kPcieBandwidth / sizeof kPcieBandwidth[0]];
+    if (!&fuxi_icc_get) return false;
+    for (unsigned i = 0; i < sizeof paths / sizeof paths[0]; ++i) {
+        const PcieBandwidth &b = kPcieBandwidth[i];
+        if (!paths[i] && !(paths[i] = fuxi_icc_get(b.name, b.src, b.dst, 0))) return false;
+        if (const int error = fuxi_icc_set_bw(paths[i], on ? b.avg : 0, on ? b.peak : 0)) printf("[wifi] %s bandwidth: error %d\n", b.name, error);
+    }
+    return true;
+}
+
 // [20] bit i: rail i found in the command database and voted | 1 << (8 + i) request done; [21] RSC id | TCS << 24 (negative stage on failure)
 int powerRails(bool shared, bool pcie, bool on = true) {
     // A copy of the command database, held only while the rails are voted (a static copy would sit in the kernel's __DATA).
@@ -364,9 +385,10 @@ int powerRails(bool shared, bool pcie, bool on = true) {
         }
         native_wifi_pmic[22] = enabledMask | (apid < 0 ? 0 : 1u << (8 + i)) | waited << 16;
     }
-    // The endpoint's DMA runs over the PCIe NoC, whose bus clock manager (SN7) the interconnect driver votes for when the link is brought up (pcie-mem path,
-    // always tag); nothing has done that here. Bandwidth in the units of the manager's aux data: vote = ceil(ceil(kBps * width / buswidth) * 1000 / unit), buswidth 16.
-    if (pcie) {
+    // The endpoint's DMA runs over the PCIe NoC, whose bus clock manager is SN7.
+    if (pcie && pcieBandwidth(true)) native_wifi_pon[9] = 0x80000000u;
+    else if (pcie) {
+        // Bandwidth in the units of the manager's aux data: vote = ceil(ceil(kBps * width / buswidth) * 1000 / unit), buswidth 16.
         QcomRpmhResource bcm;
         if (!qcom_cmd_db_find(db, kCmdDbSize, "SN7", &bcm)) {
             uint32_t vote = 0x400;
@@ -428,6 +450,7 @@ extern "C" int sheng_wcn_power_put(unsigned radio) {
     if ((gWcnOwners & bit) && !(gWcnOwners & ~bit)) {
         if (powerRails(true, false, false)) error = EIO;
     }
+    if (!error && radio == SHENG_WCN_WLAN && gWcnOwners & bit) (void)pcieBandwidth(false);
     if (!error) gWcnOwners &= ~bit;
     IOLockUnlock(lock); return error;
 }

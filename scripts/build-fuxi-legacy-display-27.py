@@ -324,6 +324,7 @@ gpu_probe_source = pkg / 'GpuPowerProbe.cpp'
 thermal_probe_source = pkg / 'ThermalProbe.cpp'
 thermal_level_source = pkg / 'ThermalLevel.cpp'
 cpufreq_probe_source = pkg / 'CpuFreqProbe.cpp'
+icc_source = pkg / 'FuxiIcc.cpp'
 
 compile_cpp(source, OUT / 'LegacyDisplayProbe.o', extra=['-I', str(pkg)])
 
@@ -454,6 +455,7 @@ run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
      '--globalize-symbol=__GLOBAL__sub_I_ThermalLevel.cpp',
      OUT / 'ThermalLevel.o', thermal_level_late])
 compile_cpp(cpufreq_probe_source, OUT / 'CpuFreqProbe.o', extra=['-I', str(pkg)])
+compile_cpp(icc_source, OUT / 'FuxiIcc.o', extra=['-I', str(pkg)])
 compile_cpp(gpu_probe_source, OUT / 'GpuPowerProbe.o', extra=[
     '-I', str(pkg),
     '-I', str(ROOT / 'drivers/Adreno740'),
@@ -545,7 +547,7 @@ archive = OUT / 'libNativeLegacyDisplay.late.a'
 archive.unlink(missing_ok=True)
 run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'original-addresses.o',
      OUT / 'LegacyDisplayProbe.o', OUT / 'LegacyDisplaySupport27.o', OUT / 'BoardClock.o',
-     OUT / 'ThermalProbe.o', thermal_level_late, OUT / 'CpuFreqProbe.o', OUT / 'GpuPowerProbe.o',
+     OUT / 'ThermalProbe.o', thermal_level_late, OUT / 'CpuFreqProbe.o', OUT / 'FuxiIcc.o', OUT / 'GpuPowerProbe.o',
      gop_late, OUT / 'KeyStoreProbe.o', keyevents_late,
      aes_late, AES_OUT / 'aes-bindings.o', AES_OUT / 'aes-addresses.o', AES_OUT / 'SoftwareAesProbe.o',
      netstack_late])
@@ -583,8 +585,13 @@ sources = [
     pkg / 'ThermalPolicy.h',
     pkg / 'TouchLatency.h',
     pkg / 'CpuFreqSnapshot.h',
+    pkg / 'FuxiCpuDcvs.h',
+    pkg / 'FuxiIcc.h',
+    pkg / 'FuxiIccKalama.h',
+    pkg / 'QcomRpmh.h',
     pkg / 'ShengPowerPolicy.h',
     cpufreq_probe_source,
+    icc_source,
     gpu_probe_source,
     pkg / 'GpuPowerBoard.h',
     pkg / 'GpuDcvsPolicy.h',

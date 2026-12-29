@@ -65,6 +65,18 @@ static const uint8_t thermal_group_of[THERMAL_CONTROLLERS][THERMAL_SENSORS] SHEN
 };
 #undef TG
 
+/* The hottest sensor of a CPU: CPUs 0 to 2 have one on the second controller, 3 to 6 two and 7 three on the first
+ * (kalama-thermal.dtsi cpu-0-0 to cpu-0-2 and cpu-1-0 to cpu-1-10). */
+static inline int32_t thermal_core_mc(const volatile int32_t (*mc)[THERMAL_SENSORS], unsigned cpu)
+{
+    const unsigned controller = cpu < 3 ? 1 : 0;
+    const unsigned first = cpu < 3 ? 1 + cpu : 5 + 2 * (cpu - 3), count = cpu < 3 ? 1 : cpu < 7 ? 2 : 3;
+    int32_t hottest = THERMAL_NONE;
+    for (unsigned s = first; s < first + count; ++s)
+        if (mc[controller][s] != THERMAL_NONE && (hottest == THERMAL_NONE || mc[controller][s] > hottest)) hottest = mc[controller][s];
+    return hottest;
+}
+
 /* Millidegrees Celsius of a status word's temperature field. */
 static inline int32_t thermal_status_mc(uint32_t status)
 {
@@ -247,6 +259,9 @@ typedef struct {
     int32_t  gpu_mc;        /* hottest GPU TSENS reading in millidegrees (THERMAL_NONE when unavailable) */
     int32_t  mem_mc;        /* TSENS1 sensor 9 (mem-thermal) in millidegrees (THERMAL_NONE when unavailable) */
     uint32_t pressure_level;/* fused multi-source OSThermalPressureLevel (0..4) from ThermalLevel */
+    int32_t  core_mc[8];    /* hottest sensor of each CPU (THERMAL_NONE when unavailable) */
+    int32_t  skin_mc;       /* case temperature (FuxiCpuDcvs.h fuxi_skin_mc; THERMAL_NONE when unavailable) */
+    uint32_t xo_tier;       /* pmk8550_xo_therm tier (ThermalPolicy.h fuxi_thermal_xo_update) */
 } ShengThermalBoostSnapshot;
 
 /* Effective TSENS sampling period in milliseconds: 0 while the system is sleeping (pause all TSENS MMIO),

@@ -533,6 +533,14 @@ above in the same change.
   library, the M2M scaler and planar 10-bit render targets; still photos and
   10-bit video may need the last two. Host tests of e35c090: 13 of 13 pass.
   Not run on the device yet.
+  latch52 (experiment, branch `deney/cpu-stock`): the CPU governor, the L3, LLCC
+  and DDR votes, the CPU heat limits, the idle selection (armcpu-psci-idle=5) and
+  the interrupt routing (armcpu-spi-mask=7) follow the stock Xiaomi software. Taken
+  from UniXNU-fuxi night/cpu-sched (068cf5a) with ArmCpu 542fbbb and QcomDwc3
+  a24abde. It replaces `cpufreq-ui-eff` and the other cpufreq-* tuning arguments.
+  `patches/drivers/qcom-sdx70-icc-votes.patch` is upstream d40b956 for our modem
+  driver version; remove once the submodule contains it. The GPU boost time and
+  the display settings stay ours. Not run on the device yet.
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so

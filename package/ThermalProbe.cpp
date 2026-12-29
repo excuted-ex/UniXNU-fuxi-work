@@ -19,6 +19,8 @@ volatile uint32_t native_thermal_lmh[3][8];
 volatile int32_t native_thermal_limit[3][8];
 // Latest pmk8550_xo_therm (0x044) reading in millidegrees C (updated by ShengBattery ADC5 Gen3).
 volatile int32_t native_fuxi_xo_mc = THERMAL_NONE;
+// Latest case temperature in millidegrees C (ShengBattery, FuxiCpuDcvs.h fuxi_skin_mc).
+volatile int32_t native_fuxi_skin_mc = THERMAL_NONE;
 // Stateful pmk8550_xo_therm hysteresis tier (0=nominal, 1=78 C/8 C hyst, 2=80 C/10 C hyst) folded into ThermalLevel.
 volatile uint32_t native_fuxi_xo_tier = 0;
 
@@ -195,6 +197,9 @@ void publishBoostSnapshot(uint32_t sampleCount) {
     gBoostSnap.gpu_mc = native_thermal_now[THERMAL_GROUP_GPU];
     gBoostSnap.mem_mc = native_thermal_mc[1][9];
     gBoostSnap.pressure_level = pressure;
+    for (unsigned c = 0; c < kCpus; ++c) gBoostSnap.core_mc[c] = thermal_core_mc(native_thermal_mc, c);
+    gBoostSnap.skin_mc = __atomic_load_n(&native_fuxi_skin_mc, __ATOMIC_ACQUIRE);
+    gBoostSnap.xo_tier = xoTier;
     IOLockUnlock(gBoostLock);
 }
 

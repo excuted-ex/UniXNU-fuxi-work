@@ -1,0 +1,91 @@
+commit d40b95683b8e2f01e4286571380bcd95650a4b63
+Author: rpone <rponeawa@qq.com>
+Date:   Tue Dec 29 08:01:54 2026 +0800
+
+    mpss: vote bandwidth through the interconnect framework
+    
+    The boot sequence wrote MC0 = 1/1 and CN0, which lowered the DDR vote
+    the CPU had in place. Where the board has the framework (UniXNU-fuxi
+    FuxiIcc.h) the modem now asks for the DDR at UINT_MAX until the handover,
+    as the PAS driver does (MiCode fuxi-t-oss qcom_q6v5_pas.c:41-42, 366-394,
+    516-526), and IPA for the svs2 row of its bus table (stock DTB of
+    OS2.0.203.0.VMCCNXM, qcom,ipa@3e00000). IP0 is a clock (clk-rpmh.c) and
+    is still written here. Boards without the framework keep the old votes.
+
+diff --git a/transport/QcomSdx70Mpss.cpp b/transport/QcomSdx70Mpss.cpp
+index db7b7d3..11377ed 100644
+--- a/transport/QcomSdx70Mpss.cpp
++++ b/transport/QcomSdx70Mpss.cpp
+@@ -90,6 +90,8 @@ void marble_carrier_slot(uint64_t epoch, unsigned sub, unsigned route,
+                          uint64_t cookie, const uint8_t *ef, bool inserted) __attribute__((weak));
+ int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
+ int armcpu_spi_mask(uint32_t, bool) __attribute__((weak_import));
++struct fuxi_icc_path *fuxi_icc_get(const char *client, uint16_t src, uint16_t dst, uint32_t tag) __attribute__((weak_import));
++int fuxi_icc_set_bw(struct fuxi_icc_path *path, uint32_t avg_kbps, uint32_t peak_kbps) __attribute__((weak_import));
+ 
+ /* Shared C-linkage telemetry and runtime state arrays exported for coachz_baseband.cpp & diagnostics */
+ volatile uint32_t native_xigua_abp[24] = { 1 };
+@@ -618,6 +620,31 @@ static bool sendRscActive(const QcomRscLayout *layout, const uint32_t *addrs,
+     return done;
+ }
+ 
++/* Bandwidth votes through the board's interconnect framework (UniXNU-fuxi FuxiIcc.h), node ids of qcom,kalama.h.
++ * mss-ddr is the PAS driver's rproc_ddr path, at UINT_MAX from the start of the boot to the handover (qcom_q6v5_pas.c
++ * do_bus_scaling). The other two are IPA's paths at the svs2 row of its bus table (stock DTB of OS2.0.203.0.VMCCNXM,
++ * qcom,ipa@3e00000 qcom,svs2, which has 0 for ipa_to_llcc). */
++struct ModemBandwidth { char name[10]; uint16_t src, dst; uint32_t avg, peak; };
++enum { kBwMssDdr, kBwIpaDdr, kBwIpaCfg, kBwCount };
++static const ModemBandwidth kModemBandwidth[kBwCount] = {
++    { "mss-ddr", 3u, 512u, UINT32_MAX, UINT32_MAX },
++    { "ipa-ddr", 3u, 512u, 0u, 1300000u },
++    { "ipa-cfg", 2u, 530u, 0u, 76800u },
++};
++static struct fuxi_icc_path *gModemPath[kBwCount];
++
++/* False when the framework is not there; the caller then writes the bus clock managers itself. */
++static bool modemBandwidth(unsigned i, bool on)
++{
++    if (!&fuxi_icc_get || !&fuxi_icc_set_bw) return false;
++    const ModemBandwidth &b = kModemBandwidth[i];
++    if (!gModemPath[i]) gModemPath[i] = fuxi_icc_get(b.name, b.src, b.dst, 0u);
++    if (!gModemPath[i]) return false;
++    const int rc = fuxi_icc_set_bw(gModemPath[i], on ? b.avg : 0u, on ? b.peak : 0u);
++    if (rc) IOLog("[sdx70] %s bandwidth rc=%d\n", b.name, rc);
++    return true;
++}
++
+ static void publishProxyPowerStats(bool lastRscOk)
+ {
+     native_sdx70_power_stats[0] = gProxyVotes.held ? 1 : 0;
+@@ -634,6 +661,7 @@ static bool assertModemProxyVotes()
+     unsigned count = 0;
+     if (!qcom_sdx70_proxy_prepare_assert(&gProxyVotes, addrs, vals, &count))
+         return false;
++    (void)modemBandwidth(kBwMssDdr, true);
+     bool issued = false;
+     const bool ok = sendRscActive(&gRscLayout, addrs, vals, count, &issued);
+     if (issued) {
+@@ -650,6 +678,7 @@ static bool releaseModemProxyVotes(bool isHandover, const char *reason)
+     unsigned count = 0;
+     if (!qcom_sdx70_proxy_prepare_release(&gProxyVotes, addrs, vals, &count))
+         return false;
++    (void)modemBandwidth(kBwMssDdr, false);
+     bool issued = false;
+     const bool ok = sendRscActive(&gRscLayout, addrs, vals, count, &issued);
+     if (issued) {
+@@ -692,7 +721,14 @@ static int voteModemRailsAndIpa()
+         (void)assertModemProxyVotes();
+         if (!gProxyVotes.held) rc = -EBUSY;
+     }
+-    if (!rc &&
++    /* IP0 is IPA's core clock (clk-rpmh.c ipa), so no bandwidth path votes it. */
++    if (!rc && modemBandwidth(kBwIpaCfg, true)) {
++        (void)modemBandwidth(kBwIpaDdr, true);
++        const uint32_t ip0Vote = QCOM_SDX70_BCM_IP0_VOTE;
++        if (!qcom_cmd_db_find(copy, QCOM_SDX70_CMD_DB_SIZE, "IP0", &ip0) &&
++            !sendRscActive(&gRscLayout, &ip0.address, &ip0Vote, 1u))
++            IOLog("[sdx70] IPA clock vote timed out\n");
++    } else if (!rc &&
+         !qcom_cmd_db_find(copy, QCOM_SDX70_CMD_DB_SIZE, "CN0", &cn0) &&
+         !qcom_cmd_db_find(copy, QCOM_SDX70_CMD_DB_SIZE, "MC0", &mc0) &&
+         !qcom_cmd_db_find(copy, QCOM_SDX70_CMD_DB_SIZE, "IP0", &ip0)) {

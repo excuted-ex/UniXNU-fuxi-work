@@ -146,6 +146,9 @@ jobs:
       - name: patch FuxiFtsTouch report log and driver-level drag
         run: git -C device/drivers/FuxiFtsTouch apply --verbose "$PWD/device/patches/drivers/fuxi-fts-touch-lag.patch"
 
+      - name: patch QcomSdx70Baseband bandwidth votes
+        run: git -C device/drivers/QcomSdx70Baseband apply --verbose "$PWD/device/patches/drivers/qcom-sdx70-icc-votes.patch"
+
       - name: select Xcode
         run: |
           XCODE_DEV=""
