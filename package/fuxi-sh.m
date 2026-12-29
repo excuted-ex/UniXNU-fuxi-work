@@ -1358,18 +1358,27 @@ static int cmdRm(int argc, char **argv) {
     return rc;
 }
 
+// On the read-only root mkdir() of a directory that exists fails with EROFS, not EEXIST.
+static int makeDir(const char *path) {
+    if (mkdir(path, 0755) == 0) return 0;
+    const int err = errno;
+    struct stat st;
+    if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) return 0;
+    errno = err;
+    return -1;
+}
+
 static int mkdirP(const char *path) {
     char tmp[PATH_MAX];
     if (strlcpy(tmp, path, sizeof(tmp)) >= sizeof(tmp)) return -1;
     for (char *p = tmp + 1; *p; ++p) {
         if (*p == '/') {
             *p = '\0';
-            if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return -1;
+            if (makeDir(tmp) != 0) return -1;
             *p = '/';
         }
     }
-    if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return -1;
-    return 0;
+    return makeDir(tmp);
 }
 
 static int cmdMkdir(int argc, char **argv) {

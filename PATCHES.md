@@ -539,8 +539,8 @@ above in the same change.
   did not get shorter (median 655 ms off, 648 ms on, 16 each), so it is removed.
   latch50: `fuxi-sh reboot-fastboot` resets the SoC without unmounting, so
   changes that APFS still held in memory were lost (the likely cause of the lost
-  cache). It now commits the data volume (`F_FULLFSYNC`) before the reset. Not
-  run on the device yet.
+  cache). It now commits the data volume (`F_FULLFSYNC`) before the reset. A file
+  written right before the reset was there after the next boot (29 Dec).
 
 ## Permanent port infrastructure (not planned for removal)
 
