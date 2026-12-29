@@ -1,62 +1,77 @@
 diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
-index b8159a4..830c39d 100644
+index 05b4cab..78110b0 100644
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
-@@ -69,6 +69,9 @@ extern "C" void sheng_dpu_vblank_arm(bool enable) __attribute__((weak_import));
+@@ -67,6 +67,9 @@ extern "C" void sheng_gpu_note_display_wait(void) __attribute__((weak_import));
+ extern "C" int sheng_dpu_vblank_register(void (*cb)(void *), void *ctx) __attribute__((weak_import));
+ extern "C" void sheng_dpu_vblank_arm(bool enable) __attribute__((weak_import));
  extern "C" uint64_t sheng_dpu_vblank_last_abs(void) __attribute__((weak_import));
- // Optional board policy: true leaves the notification of the vblank at `now` out (the vblank itself, latches and kicks are unaffected).
- extern "C" bool fuxi_vsync_skip(uint64_t now) __attribute__((weak_import));
-+// Optional board policy: true keeps a frame accepted at `accepted` for the next vblank although it could be flipped now. All times are
-+// mach_absolute_time(): the last hardware vblank, the last confirmed latch and the refresh period.
-+extern "C" bool fuxi_present_hold(uint64_t accepted,uint64_t vblank,uint64_t latch,uint64_t period) __attribute__((weak_import));
++// Optional board policy: true keeps a frame accepted at `accepted` for a later vblank although it could be flipped now. Times are
++// mach_absolute_time(): the last hardware vblank seen, the last confirmed latch, the refresh period. `latching`: a flip is in flight.
++extern "C" bool fuxi_present_hold(uint64_t accepted,uint64_t vblank,uint64_t latch,uint64_t period,bool latching) __attribute__((weak_import));
  // The compositor's swapped surfaces, for a display that fetches them itself: [0] distinct surfaces seen, [1] swaps checked; for the first four, at
  // [2 + 3 * k]: allocation bytes, physical segments, largest segment (KiB). The pages are wired for the count and released.
  extern "C" {volatile uint32_t native_legacy_surfaces[14];}
-@@ -1189,6 +1192,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -1187,6 +1190,20 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
      bool directOn=false,directBoot=true;
      IOInterruptEventSource *vblankWakeSource; // no initializer: zero-allocated by IOKit
      bool gopHwVblank;                         // no initializer: zero-allocated by IOKit
-+    uint64_t holdVblankAbs,holdLatchAbs;      // no initializer: zero-allocated by IOKit (fuxi_present_hold)
++    bool holdOff;                             // no initializer: zero-allocated by IOKit; the kick of the hold's watchdog
++    uint64_t holdVblankAbs,holdLatchAbs;      // no initializer: zero-allocated by IOKit
++    // iOS 27 registers no vsync client, so a held frame keeps the hardware vblank armed itself; hwVblankTick kicks it again.
++    // The software vsync timer, unused without a client, sends the frame if no vblank comes for 25 ms.
++    bool holdFrame(const OriginalLegacySwapRequest *request) {
++        if(holdOff || !request || !gopHwVblank || !vsyncTimer || !vsyncInterval || vsyncWanted())return false;
++        if(!&fuxi_present_hold || !&sheng_dpu_vblank_arm)return false;
++        if(!fuxi_present_hold(validatedMachAt(request),holdVblankAbs,holdLatchAbs,vsyncInterval,latchRequest!=nullptr))return false;
++        timedKickDeferred=true;
++        sheng_dpu_vblank_arm(true);
++        uint64_t wd=0;nanoseconds_to_absolutetime(25000000ull,&wd);
++        vsyncTimer->wakeAtTime(mach_absolute_time()+wd);
++        return true;
++    }
      static void hwVblankCallback(void *ctx) {
          auto *d=static_cast<NativeLegacyDisplay *>(ctx);
          if(d && d->vblankWakeSource)d->vblankWakeSource->interruptOccurred(nullptr,nullptr,0);
-@@ -1200,6 +1204,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -1198,6 +1215,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
          const uint64_t hwTs=(&sheng_dpu_vblank_last_abs)?sheng_dpu_vblank_last_abs():0;
          const uint64_t now=hwTs?hwTs:mach_absolute_time();
          if(gopVsyncPll)vsyncPllAnchor=now;
 +        holdVblankAbs=now;
          if(latchRequest){if(latchTimer)latchTimer->cancelTimeout();latchCoarseWake=false;latchTick();}
          if(vsyncArmed && vsyncWanted() && vsyncTimer) {
-             if(!&fuxi_vsync_skip || !fuxi_vsync_skip(now)) {
-@@ -1216,6 +1221,8 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+             native_legacy_vsync_notify(this,now,mach_continuous_time(),vsyncInterval);
+@@ -1212,7 +1230,8 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
              if(vsyncTimer)vsyncTimer->cancelTimeout();
              native_legacy_vsync_observed(2,vsyncHz);
          }
-+        // The last vsync client left while a frame was held: it goes now.
-+        if(timedKickDeferred && !vsyncArmed){timedKickDeferred=false;kickSwapQueue();}
-         if(!vsyncWanted() && !latchRequest && &sheng_dpu_vblank_arm) {
+-        if(!vsyncWanted() && !latchRequest && &sheng_dpu_vblank_arm) {
++        if(timedKickDeferred && !vsyncWanted()){timedKickDeferred=false;kickSwapQueue();}
++        if(!vsyncWanted() && !latchRequest && !timedKickDeferred && &sheng_dpu_vblank_arm) {
              sheng_dpu_vblank_arm(false);
          }
-@@ -1229,6 +1236,14 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     }
+@@ -1225,6 +1244,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
          static_cast<NativeLegacyDisplay *>(owner)->fenceTick(true);
      }
      bool presentNotDue(const OriginalLegacySwapRequest *request) {
-+#if !(defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS)
-+        // The vblank that ends the hold has to come: only while the hardware vblank drives the notifications. hwVblankTick kicks it.
-+        if(request && gopHwVblank && vsyncArmed && vsyncWanted() && &fuxi_present_hold &&
-+           fuxi_present_hold(validatedMachAt(request),holdVblankAbs,holdLatchAbs,vsyncInterval)) {
-+            timedKickDeferred=true;
-+            return true;
-+        }
-+#endif
++        if(holdFrame(request))return true;
          if(!gopTimedPresent || !request || !vsyncInterval || (!vsyncArmed && !latchRequest))return false;
  #if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
          uint64_t requested=0;
-@@ -2356,6 +2371,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -2352,6 +2372,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
          stat(10);note(5,shownSlot,latchRequest);
          const OriginalLegacySwapRequest *request=latchRequest;latchRequest=nullptr;
          const uint64_t confirmedTime=pending?0:latchNow;
-+        holdLatchAbs=confirmedTime;
++        holdLatchAbs=latchNow;
          if(snapshotPin.active()) {
              const uint64_t seq=seqOf(request);
              const void *wouldReturn=seq?scanReturn.peekRetired(seq):nullptr;
+@@ -2444,6 +2465,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     void vsyncTick() {
+         vsyncArmed=false;
+         if(!vsyncTimer)return;
++        if(timedKickDeferred && !vsyncWanted()){timedKickDeferred=false;holdOff=true;kickSwapQueue();holdOff=false;}
+         if(!vsyncWanted()){native_legacy_vsync_observed(2,vsyncHz);return;}
+         const uint64_t now=mach_absolute_time();
+         native_legacy_vsync_notify(this,now,mach_continuous_time(),vsyncInterval);

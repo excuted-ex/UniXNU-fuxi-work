@@ -20,7 +20,6 @@
 #include <mach/kmod.h>
 #include <machine/machine_routines.h>
 #include "TouchLatency.h"
-#include "VsyncCadence.h"
 #include "PresentHold.h"
 
 extern "C" kmod_info_t g_kernel_kmod_info;
@@ -818,27 +817,22 @@ static void fuxiLatchCadence(const FuxiP1LatchRec *rec, uint32_t first, uint32_t
     }
 }
 
-// Asked by the display driver at every hardware vblank, on its work loop (patches/drivers/gop-framebuffer-vsync-skip.patch): true leaves
-// this vblank's notification to the render server out. Policy and reason in VsyncCadence.h; kern.fuxi_camera_vsync sets the divider.
+// Asked on the display's work loop before a flip (patches/drivers/gop-framebuffer-present-hold.patch): keep the frame for a later vblank?
+// Rules and reasons in PresentHold.h. kern.fuxi_camera_vsync sets the divider of the camera pace, kern.fuxi_present_hold turns the
+// experiment with one frame in reserve on.
 extern "C" volatile uint64_t fuxi_last_input_abs; // HidInputProbe.cpp
-extern "C" { volatile unsigned fuxi_camera_vsync_div = 2; }
-extern "C" bool fuxi_vsync_skip(uint64_t now)
+extern "C" { volatile unsigned fuxi_camera_vsync_div = 2, fuxi_present_hold_on = 0, fuxi_present_holds = 0; }
+extern "C" bool fuxi_present_hold(uint64_t accepted, uint64_t vblank, uint64_t latch, uint64_t period, bool latching)
 {
-    static FuxiVsyncCadence state;
-    uint64_t hold = 0;
-    nanoseconds_to_absolutetime(2000000000ull, &hold);
+    static uint64_t since;
+    uint64_t idle = 0;
+    nanoseconds_to_absolutetime(2000000000ull, &idle);
     const bool camera = &native_h16_stats && native_h16_stats[14] != 0;
-    return fuxi_vsync_cadence_skip(&state, now, fuxi_last_input_abs, camera, hold, fuxi_camera_vsync_div);
-}
-
-// Asked on the display's work loop before a flip (patches/drivers/gop-framebuffer-present-hold.patch): PresentHold.h, an experiment that
-// kern.fuxi_present_hold turns on.
-extern "C" { volatile unsigned fuxi_present_hold_on = 0, fuxi_present_holds = 0; }
-extern "C" bool fuxi_present_hold(uint64_t accepted, uint64_t vblank, uint64_t latch, uint64_t period)
-{
-    if (!fuxi_present_hold_on || !fuxi_present_hold_decide(accepted, vblank, latch, period)) return false;
-    fuxi_present_holds = fuxi_present_holds + 1;
-    return true;
+    const bool rest = fuxi_camera_rest(&since, mach_absolute_time(), fuxi_last_input_abs, camera, idle);
+    const bool hold = (rest && fuxi_present_pace(vblank, latch, period, latching, fuxi_camera_vsync_div)) ||
+                      (fuxi_present_hold_on && !latching && fuxi_present_reserve(accepted, vblank, latch, period));
+    if (hold) fuxi_present_holds = fuxi_present_holds + 1;
+    return hold;
 }
 
 // kern.fuxi_frames (BootDiagExport.c): cadence of the frames latched in the last window_ms of screen activity, computed when it is

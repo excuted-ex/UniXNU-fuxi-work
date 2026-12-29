@@ -103,7 +103,7 @@ SYSCTL_PROC(_kern, OID_AUTO, fuxi_touch_rate,
             CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
             fuxi_sysctl_touch_rate, "I", d_touch_rate);
 
-// While a camera streams and nobody touches the phone, CoreAnimation gets every n-th vsync notification (VsyncCadence.h). 1 = all.
+// While a camera streams and nobody touches the phone, every n-th vblank shows a frame (PresentHold.h). 1 = every one.
 extern volatile unsigned fuxi_camera_vsync_div __attribute__((weak_import));
 static int fuxi_sysctl_camera_vsync SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
@@ -117,7 +117,7 @@ static int fuxi_sysctl_camera_vsync SYSCTL_HANDLER_ARGS {
     fuxi_camera_vsync_div = (unsigned)value;
     return 0;
 }
-static const char d_camera_vsync[] BDE_DC = "Send every n-th vsync notification while a camera streams without input";
+static const char d_camera_vsync[] BDE_DC = "Show a frame at every n-th vblank while a camera streams without input";
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_camera_vsync,
             CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
             fuxi_sysctl_camera_vsync, "I", d_camera_vsync);

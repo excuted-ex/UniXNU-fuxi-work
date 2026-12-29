@@ -603,27 +603,30 @@ above in the same change.
   closed: one little core at 100 % and 2016 MHz. With `jetsam-min-mb=768` on
   the same image: no kill in 90 s, that cluster at 787 MHz, 0.17 instead of at
   least 0.36 busy cores at idle.
-  latch60: `patches/drivers/gop-framebuffer-vsync-skip.patch` with
-  `package/VsyncCadence.h`. With the camera open the render server composed
-  120 frames a second for a 30 fps preview (latch56: 1200 frames in 10 s,
-  backboardd 42 % and cameracaptured 24 % of a core, the Camera app idle).
-  While a camera streams and there was no input for 2 s, every second vsync
-  notification is left out. The panel stays at 120 Hz and a touch or button
-  brings the full rate back at the next vblank. `kern.fuxi_camera_vsync` sets
-  the divider (1 = off, to 4). Host test
-  `package/tests/vsync_cadence_host.cpp`; not run on the device yet.
+  latch60 and latch61 had no effect on the device. latch60 left vsync
+  notifications out while a camera streams, latch61 kept the first frame of a
+  movement for a vblank; both only acted for a registered vsync client, and
+  iOS 27 registers none on this display (`kern.fuxi_present_holds` stayed 0).
+  The render server makes frames on a timer of its own. With the camera open
+  for four minutes on latch60: 1173 to 1200 frames in 10 s with every
+  setting, 0.9 to 1.2 busy cores, SoC 93 C, skin 53 C, 1.8 A from the
+  battery.
   latch57 result (29 Dec, jetsam-min-mb=768 on both images): NativeMetal
   7bbfc07 does not change late frames beyond the spread of equal runs. App
   switching 7.4 and 10.9 % against 7.3 and 12.0 % on latch56, Control Center
   10.6 and 11.8 % against 9.4 and 10.3 %, Safari 22.0 and 22.4 % against 20.1
   and 24.2 %. Load and temperatures while scrolling are the same.
-  latch61 (experiment, off by default): with
-  `patches/drivers/gop-framebuffer-present-hold.patch` and
-  `package/PresentHold.h`, `sysctl -w kern.fuxi_present_hold=1` keeps the
-  first frame of a movement for one more vblank. The render server runs with
-  triple-buffered latency, but the driver flips each frame at once, so no
-  frame is in reserve and a delay of 1 ms costs a vblank. To be compared on
-  one boot in the order 0 1 1 0: late frames, frame rate and touch latency.
+  latch63: `patches/drivers/gop-framebuffer-present-hold.patch` is rewritten
+  and replaces the vsync skip patch. A held frame arms the hardware vblank
+  itself, is offered again at the next one, and goes after 25 ms if none
+  comes. `package/PresentHold.h` decides:
+  - Camera pace, on by default: while a camera streams and there was no input
+    for 2 s, every second vblank shows a frame. The full swap queue makes the
+    render server wait. `kern.fuxi_camera_vsync` sets the divider (1 = off).
+  - Reserve, an experiment that is off by default: with
+    `kern.fuxi_present_hold=1` the first frame of a movement waits for one
+    more vblank. The render server runs with triple-buffered latency, but
+    each frame is flipped at once, so a delay of 1 ms costs a vblank.
   Host test `package/tests/present_hold_host.cpp`; not run on the device yet.
   latch59 result (29 Dec), camera: the strips above and below the 1x picture
   show the right part of the scene in matching colours. Rear focus runs on

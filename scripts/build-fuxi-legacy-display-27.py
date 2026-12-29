@@ -582,7 +582,6 @@ sources = [
     pkg / 'ThermalLevel.h',
     pkg / 'ThermalPolicy.h',
     pkg / 'TouchLatency.h',
-    pkg / 'VsyncCadence.h',
     pkg / 'PresentHold.h',
     pkg / 'CpuFreqSnapshot.h',
     pkg / 'ShengPowerPolicy.h',
