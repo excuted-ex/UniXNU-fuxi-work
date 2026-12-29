@@ -508,6 +508,21 @@ above in the same change.
   once upstream computes stripes that work for every width. Host tests: 14 of 14
   pass. Runs on the device (29 Dec): front and rear without an error when
   switching rear, front, rear. The front picture was not judged (dark room).
+  latch56: `patches/drivers/fuxi-camera-wc-pageable.patch`. The log of latch55
+  (29 Dec) shows why the ultra-wide camera has no ICP work buffer: XNU refuses
+  the 66.5 MiB allocation itself (step 3), 16 times in 8 minutes, from the second
+  opening on, with 397 of 528 MiB of the driver's budget in use. Free memory is
+  not the reason: on latch54 it also failed with about 2 GB free and after a
+  restart of cameracaptured. In `kernel_memory_allocate` the size limit is 2 GiB
+  and the page loop waits instead of failing, so what is left is
+  `kmem_find_space`: the shared data range has no free address run of that size.
+  What fills the range is not known. The patch marks the write-combined buffers
+  over 64 KiB as pageable, as NativeMetal does for its buffers. They are wired by
+  `prepare()` as before, but get their kernel address from IOKit's own 1.5 GiB
+  map. Such a mapping is filled at the first access, which would panic with
+  interrupts off, so the driver writes every page once after mapping. Remove once
+  upstream does the same. Host tests pass, with new checks for the options. Not
+  run on the device yet.
   latch55: `patches/drivers/fuxi-camera-dma-failure-log.patch` (diagnostic). On
   latch53 (29 Dec) the ultra-wide camera started on path 2 in 7 of 7 starts
   while the main camera ran on path 1; the rear preview then shows about 2 fps.
@@ -518,7 +533,7 @@ above in the same change.
   did not log the failure. The patch logs the step, the size and the budget in
   use, and adds the read-only `camdbg dma`. On the host, 100 MiB taken from the
   budget gives the same picture (main path 1, ultra-wide path 2 with four slots).
-  Remove once the cause is fixed. Not run on the device yet.
+  Remove once the cause is fixed. Runs on the device (29 Dec); result under latch56.
   latch54: `patches/drivers/fuxi-camera-icp-window-scatter.patch`. The driver asks
   for the 7 MiB window of the camera coprocessor (ICP) as one physical run. On
   latch52 (29 Dec) no such run was free: `vm_page_find_contiguous(num=448)` found
@@ -526,8 +541,8 @@ above in the same change.
   path 2 and the preview stayed empty until reboot. The patch maps the window
   from scattered pages, as the driver already does for its other large buffers,
   and logs a failure. Remove once upstream does the same. Host tests pass, with
-  a new one for a window without two neighbouring pages. Not run on the device
-  yet.
+  a new one for a window without two neighbouring pages. Runs on the device (29
+  Dec): the ICP started in 5 of 5 starts after 2.5 minutes of app launches.
   latch53: FuxiCamera e35c090 -> d20a3b6 (UniXNU main, 29 Dec). The phase focus
   runs on its own thread; in latch51 the main camera lost about a fifth of its
   frames because buffers were armed too late. Runs on the device (29 Dec): the

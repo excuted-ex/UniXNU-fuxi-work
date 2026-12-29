@@ -1,0 +1,63 @@
+--- a/kernel/QcomCameraDarwin.cpp
++++ b/kernel/QcomCameraDarwin.cpp
+@@ -864,7 +864,11 @@
+     if (!tryReserveDmaBudget(sz)) return dmaFailed(2u, sz, 0);
+     const task_t allocTask  = (mapCacheOpt != 0u) ? nullptr : kernel_task;
+     const IOOptionBits opts = static_cast<IOOptionBits>(kIODirectionInOut) |
+-                              ((mapCacheOpt != 0u) ? static_cast<IOOptionBits>(kIOMemoryMapperNone) : 0u) |
++                              /* Pageable: wired by prepare() below, but its kernel address comes from IOKit's own 1.5 GiB
++                               * map. Without it XNU takes one address run of the full size from the shared data range, which
++                               * has none of 66.5 MiB left a minute after boot, however much memory is free. */
++                              ((mapCacheOpt != 0u) ? (static_cast<IOOptionBits>(kIOMemoryMapperNone) |
++                                                      static_cast<IOOptionBits>(kIOMemoryPageable)) : 0u) |
+                               mapCacheOpt;
+     d.desc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(allocTask, opts, sz, smmuPageMask());
+     if (!d.desc) {
+@@ -944,6 +948,11 @@
+         return dmaFailed(7u, sz, 1);
+     }
+     if (mapCacheOpt != 0u) {
++        /* A pageable buffer enters the kernel page tables at the first access, and that fault panics with interrupts off. Write
++         * every page now; the pages are new and already zero. */
++        for (size_t o = 0u; o < sz; o += QCOM_CAM_SMMU_PAGE_SIZE) *reinterpret_cast<volatile uint32_t *>(d.va + o) = 0u;
++    }
++    if (mapCacheOpt != 0u) {
+         dcacheCleanInv(d.va, sz);
+         volatile uint32_t *wp = reinterpret_cast<volatile uint32_t *>(d.va);
+         const size_t nwords = sz / sizeof(uint32_t);
+--- a/tests/cam_darwin_host.cpp
++++ b/tests/cam_darwin_host.cpp
+@@ -692,6 +692,7 @@
+ 
+         /* P0-1: Verify icpHfiUncached (0xC000_0000, 7 MiB) was allocated & mapped with kIOMapWriteCombineCache! */
+         assert((gIcpHfiAllocOpts & kIOMapWriteCombineCache) != 0U);
++        assert((gIcpHfiAllocOpts & kIOMemoryPageable) != 0U);
+         assert((gIcpHfiMapOpts   & kIOMapWriteCombineCache) != 0U);
+ 
+         /* P0-3 / P0-6 / P0-7: Submit 2 concurrent dual-scaler frames with SecondaryScaler 4K (3840x2160)
+--- a/tests/kernel-stub/IOKit/IOLib.h
++++ b/tests/kernel-stub/IOKit/IOLib.h
+@@ -41,6 +41,7 @@
+ static constexpr IOOptionBits kIOMemoryPhysicallyContiguous = 4u;
+ static constexpr IOOptionBits kIOMemoryMapperNone          = 8u;
+ static constexpr IOOptionBits kIOMemoryIncoherentIOFlush   = 16u;
++static constexpr IOOptionBits kIOMemoryPageable            = 32u;
+ 
+ extern task_t kernel_task;
+ 
+--- a/tests/Titan780HostMock.h
++++ b/tests/Titan780HostMock.h
+@@ -714,8 +714,12 @@
+ };
+ 
+ IOBufferMemoryDescriptor *IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+-    task_t, IOOptionBits allocOpts, size_t capacity, uint64_t physicalMask)
++    task_t task, IOOptionBits allocOpts, size_t capacity, uint64_t physicalMask)
+ {
++    /* Large write-combined buffers: pageable and mapped nowhere until the driver maps them. Everything else stays wired. */
++    const bool largeWc = (allocOpts & kIOMapWriteCombineCache) != 0U && capacity > 65536U;
++    assert(((allocOpts & kIOMemoryPageable) != 0U) == largeWc);
++    assert(!largeWc || (task == nullptr && (allocOpts & kIOMemoryPhysicallyContiguous) == 0U));
+     assert(physicalMask == 0x0000000FFFFFF000ULL ||
+            physicalMask == 0x000000FFFFFFF000ULL ||
+            physicalMask == 0x000000FFFFFFFF00ULL);

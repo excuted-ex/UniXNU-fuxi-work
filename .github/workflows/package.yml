@@ -146,6 +146,9 @@ jobs:
       - name: patch FuxiCamera log of failed buffer allocations
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-dma-failure-log.patch"
 
+      - name: patch FuxiCamera large buffers from the pageable map
+        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-wc-pageable.patch"
+
       - name: patch FuxiFtsTouch report rate switch
         run: git -C device/drivers/FuxiFtsTouch apply --verbose "$PWD/device/patches/drivers/fuxi-fts-touch-report-rate.patch"
 
