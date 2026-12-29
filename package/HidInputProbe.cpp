@@ -207,7 +207,10 @@ __attribute__((noinline)) void native_hid_live_checkpoint(IOService *device) {
     __asm__ volatile("" ::: "memory");
 }
 
+extern "C" { volatile uint64_t fuxi_last_input_abs; } // read at every vblank by fuxi_vsync_skip (LegacyDisplayProbe.cpp)
+
 void native_hid_input_observed(unsigned event, int result) {
+    if (event == 4 || event == 5 || event == 6) fuxi_last_input_abs = mach_absolute_time();
     if (event < 8) {
         native_hid_input_events[event] = native_hid_input_events[event] + 1;
         native_hid_input_results[event] = result;

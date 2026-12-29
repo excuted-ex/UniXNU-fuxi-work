@@ -103,6 +103,25 @@ SYSCTL_PROC(_kern, OID_AUTO, fuxi_touch_rate,
             CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
             fuxi_sysctl_touch_rate, "I", d_touch_rate);
 
+// While a camera streams and nobody touches the phone, CoreAnimation gets every n-th vsync notification (VsyncCadence.h). 1 = all.
+extern volatile unsigned fuxi_camera_vsync_div __attribute__((weak_import));
+static int fuxi_sysctl_camera_vsync SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    if (!&fuxi_camera_vsync_div) return ENOENT;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    int value = (int)fuxi_camera_vsync_div;
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    if (value < 1 || value > 4) return EINVAL;
+    fuxi_camera_vsync_div = (unsigned)value;
+    return 0;
+}
+static const char d_camera_vsync[] BDE_DC = "Send every n-th vsync notification while a camera streams without input";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_camera_vsync,
+            CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            fuxi_sysctl_camera_vsync, "I", d_camera_vsync);
+
 // Frame cadence of the last 10 s of screen activity (LegacyDisplayProbe.cpp), computed on read.
 static int fuxi_sysctl_frames SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)

@@ -20,6 +20,7 @@
 #include <mach/kmod.h>
 #include <machine/machine_routines.h>
 #include "TouchLatency.h"
+#include "VsyncCadence.h"
 
 extern "C" kmod_info_t g_kernel_kmod_info;
 extern "C" void native_legacy_display_static_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");
@@ -814,6 +815,19 @@ static void fuxiLatchCadence(const FuxiP1LatchRec *rec, uint32_t first, uint32_t
         prevLate = isLate;
         ++sinceGap;
     }
+}
+
+// Asked by the display driver at every hardware vblank, on its work loop (patches/drivers/gop-framebuffer-vsync-skip.patch): true leaves
+// this vblank's notification to the render server out. Policy and reason in VsyncCadence.h; kern.fuxi_camera_vsync sets the divider.
+extern "C" volatile uint64_t fuxi_last_input_abs; // HidInputProbe.cpp
+extern "C" { volatile unsigned fuxi_camera_vsync_div = 2; }
+extern "C" bool fuxi_vsync_skip(uint64_t now)
+{
+    static FuxiVsyncCadence state;
+    uint64_t hold = 0;
+    nanoseconds_to_absolutetime(2000000000ull, &hold);
+    const bool camera = &native_h16_stats && native_h16_stats[14] != 0;
+    return fuxi_vsync_cadence_skip(&state, now, fuxi_last_input_abs, camera, hold, fuxi_camera_vsync_div);
 }
 
 // kern.fuxi_frames (BootDiagExport.c): cadence of the frames latched in the last window_ms of screen activity, computed when it is

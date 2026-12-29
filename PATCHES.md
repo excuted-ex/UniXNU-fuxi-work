@@ -603,6 +603,15 @@ above in the same change.
   closed: one little core at 100 % and 2016 MHz. With `jetsam-min-mb=768` on
   the same image: no kill in 90 s, that cluster at 787 MHz, 0.17 instead of at
   least 0.36 busy cores at idle.
+  latch60: `patches/drivers/gop-framebuffer-vsync-skip.patch` with
+  `package/VsyncCadence.h`. With the camera open the render server composed
+  120 frames a second for a 30 fps preview (latch56: 1200 frames in 10 s,
+  backboardd 42 % and cameracaptured 24 % of a core, the Camera app idle).
+  While a camera streams and there was no input for 2 s, every second vsync
+  notification is left out. The panel stays at 120 Hz and a touch or button
+  brings the full rate back at the next vblank. `kern.fuxi_camera_vsync` sets
+  the divider (1 = off, to 4). Host test
+  `package/tests/vsync_cadence_host.cpp`; not run on the device yet.
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so
