@@ -2,6 +2,7 @@
 // Host ASan+UBSan test for BootResetCore.h against a software model of SM8550 SPMI PMIC arbiter v7.
 #include <assert.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,7 +12,7 @@
 static volatile uint32_t core[0x3000 / 4], cnfg[0x4000 / 4];
 static volatile uint32_t obs[0x8000 / 4];
 static volatile uint32_t chn[0x1000 * 64 / 4];
-static volatile int stop, deny_writes, fail_reads;
+static volatile int running, stop, deny_writes, fail_reads;
 static uint8_t sdam[256];
 static unsigned writes_seen, reads_seen;
 static int wrote_apid = -1;
@@ -45,14 +46,22 @@ static void serve(volatile uint32_t *ch, int is_write, int apid) {
 
 static void *device(void *arg) {
     (void)arg;
+    running = 1;
     while (!stop) {
         for (int apid = 0; apid < 64; ++apid) {
             serve(&obs[(0x20 * apid) / 4], 0, apid);
             serve(&chn[(0x1000 * apid) / 4], 1, apid);
         }
-        usleep(50);
+        sched_yield();
     }
     return NULL;
+}
+
+// Returns once the device runs: the poll loop under test can end before a new thread gets a CPU.
+static void start_device(pthread_t *t) {
+    running = 0;
+    assert(pthread_create(t, NULL, device, NULL) == 0);
+    while (!running) sched_yield();
 }
 
 static void rearm(void) {
@@ -101,7 +110,7 @@ int main(void) {
     setup(0x70000001u, 0);  assert(br_find(&a, &f) == 2);
 
     setup(0x70000001u, 40); assert(br_find(&a, &f) == 0);
-    pthread_create(&t, NULL, device, NULL);
+    start_device(&t);
     rearm(); assert(br_read8(obs, &a, f.apid, BR_REBOOT_CELL, &before) == 0 && before == 0x03);
     rearm(); chn[(0x1000 * f.apid) / 4] = 0;
     assert(br_write8(chn, f.apid, BR_REBOOT_CELL,
@@ -112,7 +121,7 @@ int main(void) {
     stop = 1; pthread_join(t, NULL); stop = 0;
 
     setup(0x70000001u, 40); assert(br_find(&a, &f) == 0); deny_writes = 1;
-    pthread_create(&t, NULL, device, NULL);
+    start_device(&t);
     rearm(); assert(br_write8(chn, f.apid, BR_REBOOT_CELL, 0x05) == 2 && sdam[BR_REBOOT_CELL] == 0x03);
     fail_reads = 1; rearm(); assert(br_read8(obs, &a, f.apid, BR_REBOOT_CELL, &v) == 2);
     stop = 1; pthread_join(t, NULL);
