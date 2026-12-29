@@ -559,18 +559,6 @@ above in the same change.
   library, the M2M scaler and planar 10-bit render targets; still photos and
   10-bit video may need the last two. Host tests of e35c090: 13 of 13 pass.
   Not run on the device yet.
-  latch55 (experiment, off by default):
-  `patches/drivers/gop-framebuffer-vsync-lead.patch`. In Control Center on
-  latch53 (29 Dec) 90 of 914 frames were late, 72 of them waiting for the GPU.
-  In the median late frame the request came 4.6 ms before the flip and the flip
-  7.05 ms before the latch, so it missed the previous vblank by about 1.3 ms.
-  The GPU already runs at its top level and the display thread of backboardd has
-  no single hot spot. `sysctl kern.fuxi_vsync_lead=<us>` (0 to 4000) sends the
-  vsync notification that long before the vblank, which gives every frame that
-  much more time. A late timer falls back to the notification at the vblank.
-  Keep only if late frames drop in the same boot without more touch delay.
-  Host tests pass, with a new one for the notification timing. Not run on the
-  device yet.
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so
