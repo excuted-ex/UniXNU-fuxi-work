@@ -170,6 +170,9 @@ jobs:
       - name: patch FuxiCamera restart of a stopped command engine
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-command-engine-recover.patch"
 
+      - name: patch FuxiCamera focus window within the width of its filters
+        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-focus-window-width.patch"
+
       - name: patch FuxiFtsTouch report rate switch
         run: git -C device/drivers/FuxiFtsTouch apply --verbose "$PWD/device/patches/drivers/fuxi-fts-touch-report-rate.patch"
 

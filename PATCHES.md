@@ -674,6 +674,15 @@ above in the same change.
   engine when a stream stops, sends the first configuration again when it was
   lost, restarts the engine when updates are not taken for four frames, and
   adds `camdbg cdm`. The built patches have not run on the device yet.
+  latch66: FuxiCamera 77a4dca -> 73edff5 (UniXNU main, 30 Dec); all local
+  patches still apply. It reports a contrast focusing method only while the
+  lens searches, takes the lens choice and FocusDistance from the factory
+  focus points of the telephoto, corrects the colour filter order of the
+  S5K3K1 and the ExposureBias.
+  `patches/drivers/fuxi-camera-focus-window-width.patch` is upstream commit
+  1a1834b (branch night/camera-af-lowtex, not in main yet): a focus region
+  wider than the filters accept had one column of constant energy that hid
+  the change of contrast. Drop it once main has it. Not run on the device yet.
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so
