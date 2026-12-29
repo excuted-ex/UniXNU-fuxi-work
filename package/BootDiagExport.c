@@ -152,6 +152,32 @@ SYSCTL_PROC(_kern, OID_AUTO, fuxi_present_holds,
             CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
             fuxi_sysctl_present_holds, "I", d_present_holds);
 
+// Level of the rails that display, camera and video share (FuxiMmRails.cpp). Reads as text; root writes an int:
+// 0 = automatic, or 128, 192 or 256 for a measurement.
+extern int fuxi_mm_rail_set_level(uint32_t level) __attribute__((weak_import));
+extern void fuxi_mm_rail_describe(char *text, unsigned size) __attribute__((weak_import));
+static int fuxi_sysctl_mm_level SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&fuxi_mm_rail_describe || !&fuxi_mm_rail_set_level) return ENOENT;
+    if (req->newptr) {
+        const int auth = unixnu_require_root(req);
+        if (auth) return auth;
+        uint32_t level = 0;
+        if (req->newlen != sizeof(level)) return EINVAL;
+        const int error = SYSCTL_IN(req, &level, sizeof(level));
+        if (error) return error;
+        const int rc = fuxi_mm_rail_set_level(level);
+        if (rc) return rc;
+    }
+    char text[224];
+    fuxi_mm_rail_describe(text, sizeof(text));
+    return SYSCTL_OUT(req, text, strlen(text) + 1);
+}
+static const char d_mm_level[] BDE_DC = "Level of the rails shared by display, camera and video";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_mm_level,
+            CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            fuxi_sysctl_mm_level, "A", d_mm_level);
+
 // Frame cadence of the last 10 s of screen activity (LegacyDisplayProbe.cpp), computed on read.
 static int fuxi_sysctl_frames SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)

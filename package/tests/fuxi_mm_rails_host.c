@@ -70,6 +70,30 @@ int main(void) {
     fuxi_mm_rail_commit_put(&st, FUXI_MM_CLIENT_VIDEO, 1);
     assert(st.clients_mask == 0u && st.active_mask == FUXI_MM_RAIL_DISPLAY_RETAINED && st.off_count == 2u);
 
+    /* 10. MDP clock from DISP_CC: 19.2 MHz * (L + ALPHA / 65536), divided by (hid + 1) / 2. Values per dispcc-sm8550.c. */
+    FuxiMmDispClock c = {0u, 0x105u, 0xdu, 0x6492u}; /* the vendor's pll0 configuration: 257.142 MHz / 3 */
+    assert(fuxi_mm_disp_pll_khz(&c) == 257142u && fuxi_mm_disp_mdp_khz(&c) == 85714u);
+    assert(fuxi_mm_display_level(&c) == FUXI_MM_LEVEL_SVS);
+    c.pll_l = 50u; c.pll_alpha = 0xc800u;            /* 975 MHz / 3 = 325 MHz */
+    assert(fuxi_mm_disp_mdp_khz(&c) == 325000u && fuxi_mm_display_level(&c) == FUXI_MM_LEVEL_SVS);
+    c.pll_l = 58u; c.pll_alpha = 0x9800u;            /* 1125 MHz / 3 = 375 MHz */
+    assert(fuxi_mm_disp_mdp_khz(&c) == 375000u && fuxi_mm_display_level(&c) == FUXI_MM_LEVEL_SVS_L1);
+    c.cfg = 0x107u;                                  /* the same PLL / 4: a slow clock, but the PLL still needs SVS_L1 */
+    assert(fuxi_mm_disp_mdp_khz(&c) == 281250u && fuxi_mm_display_level(&c) == FUXI_MM_LEVEL_SVS_L1);
+    c.cfg = 0x105u; c.pll_l = 80u; c.pll_alpha = 0x5000u; /* 1542 MHz / 3 = 514 MHz */
+    assert(fuxi_mm_disp_mdp_khz(&c) == 514000u && fuxi_mm_display_level(&c) == FUXI_MM_LEVEL_NOM);
+    /* Anything not understood keeps NOM: another source, XO, a pending change, no divider, registers that read 0 or all ones. */
+    const FuxiMmDispClock odd[] = {{0u, 0x405u, 50u, 0u}, {0u, 0x005u, 50u, 0u}, {1u, 0x105u, 50u, 0u}, {0u, 0x100u, 30u, 0u},
+                                   {0u, 0u, 0u, 0u}, {~0u, ~0u, ~0u, ~0u}, {0u, 0x105u, 0u, 0u}};
+    for (unsigned i = 0; i < sizeof(odd) / sizeof(odd[0]); ++i) assert(fuxi_mm_display_level(&odd[i]) == FUXI_MM_LEVEL_NOM);
+
+    /* 11. MXC never goes below SVS_L1; a level by hand never below the display's. */
+    assert(fuxi_mm_mxc_level(FUXI_MM_LEVEL_SVS) == FUXI_MM_LEVEL_SVS_L1);
+    assert(fuxi_mm_mxc_level(FUXI_MM_LEVEL_SVS_L1) == FUXI_MM_LEVEL_SVS_L1);
+    assert(fuxi_mm_mxc_level(FUXI_MM_LEVEL_NOM) == FUXI_MM_LEVEL_NOM);
+    assert(fuxi_mm_test_level_valid(128u, 128u) && fuxi_mm_test_level_valid(256u, 192u));
+    assert(!fuxi_mm_test_level_valid(128u, 192u) && !fuxi_mm_test_level_valid(64u, 0u) && !fuxi_mm_test_level_valid(384u, 128u));
+
     printf("PASS: fuxi_mm_rails_host (BCM encoding, refcount 0->1->2->1->0, display-retained 0x3, idempotency, error retry)\n");
     return 0;
 }

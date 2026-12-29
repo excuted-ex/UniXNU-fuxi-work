@@ -758,6 +758,13 @@ above in the same change.
   argument with a padded value that names no path, so an image can be given a
   list without a build. backboardd also reads `/private/var/tmp/nm_env` when it
   starts, for comparisons without a reboot.
+  latch71, not run yet: `package/FuxiMmRails.cpp` lowers MMCX and MXC again after
+  camera and video. The camera's probe votes both to NOM at every boot, and the
+  votes were never lowered, so display and idle ran at NOM all day. The level now
+  follows from the MDP clock read from DISP_CC (vendor dispcc-kalama.c: 325 MHz at
+  SVS, 375 at SVS_L1, 514 at NOM; anything unclear keeps NOM). MXC stays at SVS_L1
+  or above because the GPU's clock controller uses it. `kern.fuxi_mm_level` shows
+  the state and sets a level by hand for a measurement (0 = automatic).
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so
