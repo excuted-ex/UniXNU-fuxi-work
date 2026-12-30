@@ -437,11 +437,11 @@ jobs:
         if: runner.environment != 'self-hosted'
         with:
           path: |
-            ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-tu-ios27
-            ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-tu-ios27.cross
-            ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-compiler-host
+            ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-compiler-ios27
+            ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-compiler-ios27.cross
+            ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-compiler-ios27-host
             ${{ steps.refs.outputs.work_dir }}/tree/build/native-metal-air-seed-ios27
-            ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-work
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-compiler-work
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-venv
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-tools
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/appsync-signer
@@ -449,10 +449,9 @@ jobs:
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/linux-dts
             NativeMetal/target
             ~/.cargo/registry
-          key: fuxi-runtime-deps-v2-${{ runner.arch }}-${{ hashFiles('NativeMetal/Cargo.lock', 'UniXNU/scripts/build-native-metal-plugin.py', 'UniXNU/scripts/appsync/signer-sources.json') }}
+          key: fuxi-runtime-deps-v3-${{ runner.arch }}-${{ hashFiles('NativeMetal/Cargo.lock', 'UniXNU/scripts/build-native-metal-plugin.py', 'UniXNU/scripts/appsync/signer-sources.json') }}
           restore-keys: |
-            fuxi-runtime-deps-v2-${{ runner.arch }}-
-            fuxi-runtime-deps-v1-${{ runner.arch }}-
+            fuxi-runtime-deps-v3-${{ runner.arch }}-
 
       - uses: actions/cache/restore@v4
         id: xnu-cache
@@ -595,8 +594,8 @@ jobs:
           RAM_TARGET: ${{ inputs.ram }}
           WORK_DIR: ${{ steps.refs.outputs.work_dir }}
         run: |
-          if [ -d "../$WORK_DIR/tree/build/mesa-tu-ios27" ] && [ ! -f "../$WORK_DIR/tree/build/mesa-tu-ios27.cross" ]; then
-            rm -rf "../$WORK_DIR/tree/build/mesa-tu-ios27"
+          if [ -d "../$WORK_DIR/tree/build/mesa-compiler-ios27" ] && [ ! -f "../$WORK_DIR/tree/build/mesa-compiler-ios27.cross" ]; then
+            rm -rf "../$WORK_DIR/tree/build/mesa-compiler-ios27"
           fi
           rm -rf "../$WORK_DIR/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837"*
           args=(
@@ -640,7 +639,7 @@ jobs:
           {
             [ -f "device/.cache/firmware/fuxi/a740_zap.mbn" ] && [ -f "device/.cache/firmware/fuxi/CAMERA_ICP.mbn" ] && echo "firmware=true" || echo "firmware=false"
             [ -f "UniXNU/.cache/apple-auth-deps/libmbedcrypto.a" ] && [ -f "UniXNU/.cache/apple-auth-deps/unicorn-ios/libunicorn_all.a" ] && [ -f "UniXNU/.cache/apple-auth-deps/fp-engines/libstoreapi.so" ] && echo "apple_auth=true" || echo "apple_auth=false"
-            [ -f "$WORK_DIR/tree/build/mesa-tu-ios27/build.ninja" ] && [ -f "$WORK_DIR/tree/build/mesa-tu-ios27.cross" ] && echo "runtime_deps=true" || echo "runtime_deps=false"
+            [ -f "$WORK_DIR/tree/build/mesa-compiler-ios27/build.ninja" ] && [ -f "$WORK_DIR/tree/build/mesa-compiler-ios27.cross" ] && echo "runtime_deps=true" || echo "runtime_deps=false"
             [ -f "$WORK_DIR/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json" ] && echo "xnu=true" || echo "xnu=false"
             [ -f "uefi-fuxi/Build/fuxiPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd" ] && echo "uefi=true" || echo "uefi=false"
             [ -f "device/.cache/fp-engines/libCoreFP.so" ] && [ -f "device/.cache/fp-engines/libstoreapi.so" ] && [ -f "device/.cache/fp-engines/AOSKit_x86_64.zlib" ] && echo "fp_engines=true" || echo "fp_engines=false"
@@ -681,11 +680,11 @@ jobs:
         if: always() && runner.environment != 'self-hosted' && steps.runtime-deps-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.runtime_deps == 'true'
         with:
           path: |
-            ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-tu-ios27
-            ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-tu-ios27.cross
-            ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-compiler-host
+            ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-compiler-ios27
+            ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-compiler-ios27.cross
+            ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-compiler-ios27-host
             ${{ steps.refs.outputs.work_dir }}/tree/build/native-metal-air-seed-ios27
-            ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-work
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-compiler-work
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-venv
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-tools
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/appsync-signer
@@ -693,7 +692,7 @@ jobs:
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/linux-dts
             NativeMetal/target
             ~/.cargo/registry
-          key: fuxi-runtime-deps-v2-${{ runner.arch }}-${{ hashFiles('NativeMetal/Cargo.lock', 'UniXNU/scripts/build-native-metal-plugin.py', 'UniXNU/scripts/appsync/signer-sources.json') }}
+          key: fuxi-runtime-deps-v3-${{ runner.arch }}-${{ hashFiles('NativeMetal/Cargo.lock', 'UniXNU/scripts/build-native-metal-plugin.py', 'UniXNU/scripts/appsync/signer-sources.json') }}
 
       - uses: actions/cache/save@v4
         if: always() && runner.environment != 'self-hosted' && steps.xnu-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.xnu == 'true'

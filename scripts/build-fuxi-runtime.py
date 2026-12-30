@@ -611,6 +611,9 @@ def _runtime_fingerprint(request: dict, device: Path, tree: Path, pagesize: int,
 
     for rel in (
         'scripts/build-native-metal-plugin.py',
+        'scripts/ios_air_specializations.py',
+        'scripts/data/ios-air-fc-manifest.jsonl',
+        'scripts/data/ios-shader-compiler-inputs.json',
         'scripts/make-gpu-addon.py',
         'scripts/bundle-ipsw-trust.py',
         'scripts/addon-add-dir.py',

@@ -303,6 +303,7 @@ def check_host_tests():
             ('bindfs_id_host', [tests_dir / 'bindfs_id_host.c'], ['-I', pkg]),
             ('gpu_ifpc_host', [tests_dir / 'gpu_ifpc_host.c'], ['-I', pkg]),
             ('fuxi_mm_rails_host', [tests_dir / 'fuxi_mm_rails_host.c'], ['-I', pkg]),
+            ('system_cache_host', [tests_dir / 'system_cache_host.c'], ['-I', pkg]),
             ('fuxi_audio_capture_host', [tests_dir / 'fuxi_audio_capture_host.c', pkg / 'ShengAudioReach.c', pkg / 'ShengGpr.c'], ['-I', pkg]),
             ('fuxi_hid_thermal_host', [tests_dir / 'fuxi_hid_thermal_host.c'], ['-I', pkg]),
             ('boot_reset_host', [tests_dir / 'boot_reset_host.c'], ['-I', pkg, '-lpthread']),

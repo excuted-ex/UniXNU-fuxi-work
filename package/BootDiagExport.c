@@ -8,6 +8,7 @@
 #include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include <IOKit/IOLib.h>
+#include "SystemCache.h"
 
 #define BDE_DC __attribute__((section("__DATA_CONST,__const")))
 
@@ -332,10 +333,11 @@ SYSCTL_PROC(_kern, OID_AUTO, fuxi_small_stat, CTLTYPE_STRING | CTLFLAG_RD | CTLF
 // Flips by the number of display planes they showed (GopFramebuffer): with one plane the GPU has put the whole frame together.
 extern volatile uint32_t native_legacy_layer_flips[5] __attribute__((weak_import));
 extern volatile uint32_t native_legacy_layers_asked[5][2] __attribute__((weak_import)), native_legacy_layers_refusal __attribute__((weak_import));
+extern volatile uint32_t native_legacy_layers_last[12] __attribute__((weak_import));
 static int fuxi_sysctl_layers SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
     if (!&native_legacy_layer_flips) return ENOENT;
-    char row[256];
+    char row[384];
     const volatile uint32_t *const f = native_legacy_layer_flips;
     int n = snprintf(row, sizeof(row), "0:%u 1:%u 2:%u 3:%u 4:%u", f[0], f[1], f[2], f[3], f[4]);
     if (&native_legacy_layers_asked && &native_legacy_layers_refusal) {
@@ -344,6 +346,12 @@ static int fuxi_sysctl_layers SYSCTL_HANDLER_ARGS {
             n += snprintf(row + n, sizeof(row) - (size_t)n, " %u=%u/%u", i, native_legacy_layers_asked[i][0] + native_legacy_layers_asked[i][1],
                           native_legacy_layers_asked[i][1]);
         n += snprintf(row + n, sizeof(row) - (size_t)n, " last=%u,%u", native_legacy_layers_refusal >> 8, native_legacy_layers_refusal & 255u);
+    }
+    // Of the last frame with more than one surface: the masks, the layers with a surface and the first eight rectangle words.
+    if (&native_legacy_layers_last && native_legacy_layers_last[3]) {
+        n += snprintf(row + n, sizeof(row) - (size_t)n, " many=%x", native_legacy_layers_last[3]);
+        for (unsigned i = 0; i < 12; ++i)
+            if (i != 3) n += snprintf(row + n, sizeof(row) - (size_t)n, "%c%x", i ? ',' : ':', native_legacy_layers_last[i]);
     }
     return SYSCTL_OUT(req, row, (size_t)n + 1u);
 }
@@ -394,6 +402,73 @@ static int fuxi_sysctl_autorefresh SYSCTL_HANDLER_ARGS {
 }
 static const char d_autorefresh[] BDE_DC = "INTF_1 automatic refresh register";
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_autorefresh, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_autorefresh, "A", d_autorefresh);
+
+// kern.fuxi_system_cache (SystemCache.h): the slices of the chip's shared cache. Reads as text; root writes an int: 0 puts the slices this
+// turned on back off, 1 turns on the processors' slice, 2 the five that Linux turns on at every start.
+static vm_offset_t bde_sc_window[5];
+static uint32_t bde_sc_on;                      // bit n: fuxi_sc_slices[n] was turned on here
+static int bde_sc_result[FUXI_SC_SLICES];
+static uint32_t bde_sc_read(void *cookie, unsigned window, uint32_t offset) {
+#pragma unused(cookie)
+    return *(volatile uint32_t *)(bde_sc_window[window] + offset);
+}
+static void bde_sc_write(void *cookie, uint32_t offset, uint32_t value) {
+#pragma unused(cookie)
+    *(volatile uint32_t *)(bde_sc_window[FUXI_SC_BROADCAST] + offset) = value;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+static void bde_sc_delay(void *cookie, unsigned us) {
+#pragma unused(cookie)
+    IODelay(us);
+}
+static int fuxi_sysctl_system_cache SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    static IOLock *lock;
+    const FuxiScIo io = { NULL, bde_sc_read, bde_sc_write, bde_sc_delay };
+    int want = -1;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    if (!lock) {
+        IOLock *l = IOLockAlloc();
+        if (!l) return ENOMEM;
+        if (!OSCompareAndSwapPtr(NULL, l, &lock)) IOLockFree(l);
+    }
+    if (req->newptr) {
+        if (req->newlen != sizeof(want)) return EINVAL;
+        const int error = SYSCTL_IN(req, &want, sizeof(want));
+        if (error) return error;
+        if (want < 0 || want > 2) return EINVAL;
+    }
+    IOLockLock(lock);
+    for (unsigned w = 0; w < 5; w++) {
+        if (!bde_sc_window[w]) bde_sc_window[w] = ml_io_map(FUXI_SC_BASE + w * FUXI_SC_BANK_STRIDE, FUXI_SC_WINDOW);
+        if (!bde_sc_window[w]) {
+            IOLockUnlock(lock);
+            return ENOMEM;
+        }
+    }
+    for (unsigned i = 0; want >= 0 && i < FUXI_SC_SLICES; i++) {
+        const bool on = want == 2 || (want == 1 && i == 0), ours = (bde_sc_on >> i) & 1u;
+        if (on == ours) continue;
+        bde_sc_result[i] = fuxi_sc_set(&io, &fuxi_sc_slices[i], on);
+        if (bde_sc_result[i] == FUXI_SC_OK) bde_sc_on ^= 1u << i;
+    }
+    char row[640];
+    int n = snprintf(row, sizeof(row), "v=%#x banks=%u ours=%#x last=%d,%d,%d,%d,%d wrsc=%#x", bde_sc_read(NULL, 0, FUXI_SC_VERSION),
+                     bde_sc_read(NULL, 0, FUXI_SC_STATUS0) >> 28, bde_sc_on, bde_sc_result[0], bde_sc_result[1], bde_sc_result[2],
+                     bde_sc_result[3], bde_sc_result[4], bde_sc_read(NULL, 0, FUXI_SC_WRSC_EN));
+    for (unsigned s = 0; s < 32 && n < (int)sizeof(row) - 48; s++) {
+        const uint32_t st = fuxi_sc_status(&io, 0, s), a1 = bde_sc_read(NULL, 0, FUXI_SC_ATTR1 + 8u * s);
+        if ((st & 3u) == FUXI_SC_ACTIVE || a1) {
+            n += snprintf(row + n, sizeof(row) - (size_t)n, " %u:%s/%uK/%#x", s, (st & 3u) == FUXI_SC_ACTIVE ? "on" : "off",
+                          (a1 >> 16) * FUXI_SC_BANKS / 16u, a1 & 0xffffu);
+        }
+    }
+    IOLockUnlock(lock);
+    return SYSCTL_OUT(req, row, (size_t)n + 1u);
+}
+static const char d_system_cache[] BDE_DC = "Shared system cache: 0 as the boot loader left it, 1 with the processors' slice, 2 with the slices of Linux";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_system_cache, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_system_cache, "A", d_system_cache);
 
 // kern.fuxi_gpu_governor (GpuPowerProbe.cpp): 0 = the rules of GpuDcvsPolicy.h with the top level under a touch, 1 = the governor of Linux's
 // msm driver with a boost only for a frame that is late. The string counts those boosts.

@@ -1051,3 +1051,17 @@ out of the shim count; upstreaming individual fixes is optional.
 | --- | --- | --- | --- |
 | P-000 | Baseband Voice bind guard | `da6afd7` rejected excess host `Bind Subscription` requests locally with `QMI_ERR_CLIENT_IDS_EXHAUSTED`. It kept the modem from crashing but left CommCenter's MO Dial client unbound, so outgoing calls failed with `QMI_ERR_NO_SUBSCRIPTION (0x5f)`. | Replaced by P-001 (`418218e`, `c234575`): alias the extra host clients to the bound primary and drive the native call lease for MO/MT. |
 | P-006 | Display / DPU9 latch | `drivers/GopFramebuffer` fork `ec3e090` latch frame-counter fallback. | latch21 retried upstream `526b52c` (#30+#32); #32 introduced 5 s `IOMFB swap_wait_gated` stalls on fuxi, so latch22 pins upstream `94af491` (#30 HW VBlank CoarseOvershoot) with upstream fuxi glue instead; strict counter guard retained. |
+
+  latch95 (not run yet): `kern.fuxi_system_cache` (`package/SystemCache.h`) shows the
+  slices of the SM8550's shared cache and turns on the processors' one (1) or the five
+  that Linux turns on at every start (2); 0, the default, leaves the boot loader's state.
+  Only the GPU's two slices were set up before. Encodings are those of Linux
+  `llcc-qcom.c` for version 4.1; the ones of the nuwa port differ and are not used.
+  `kern.fuxi_layers` counts layers by their surfaces instead of the request's second mask
+  and keeps the masks and rectangles of the last frame with more than one.
+  package.yml builds with the shader compiler that UniXNU 8cf5077c pins for iOS (Mesa
+  3fd4d5d, compiler only) and caches it; NativeMetal is UniXNU fdd5aefa merged into the
+  fuxi branch (compositor shaders compile in 10 ms instead of 62 ms on its authors' host).
+  `kern.fuxi_rest_vsync` is 2 by default: 4 s after the last input a moving picture is
+  shown at every second vblank. Weather on latch93: 6.78 W at 120, 5.26 to 5.52 W at 60
+  frames a second, every frame on its vblank; input brings 120 back at once.

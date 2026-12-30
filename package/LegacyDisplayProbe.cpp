@@ -460,16 +460,32 @@ void native_legacy_vsync_observed(unsigned event, unsigned hz) {
     vsyncHz = hz;
 }
 
-// kern.fuxi_layers: frames QuartzCore asked for by number of layers, accepted and refused, and the reason of the last refusal.
-volatile uint32_t native_legacy_layers_asked[5][2], native_legacy_layers_refusal;
+// kern.fuxi_layers: frames QuartzCore asked for by number of layers, accepted and refused, and the reason of the last refusal. A layer is on
+// when it has a surface (NativeLegacyDisplay.cpp validateSwapMultiLayer); the request's second mask, counted here before, is not that. The last
+// request with more than one surface keeps its masks, and for each layer whether there was a surface and its source and destination words.
+volatile uint32_t native_legacy_layers_asked[5][2], native_legacy_layers_refusal, native_legacy_layers_last[3 + 1 + 8];
 
 void native_legacy_swap_validation_observed(bool accepted, unsigned reason, const void *request, const void *surface) {
     if (request) {
-        uint32_t completed = 0;
-        memcpy(&completed, reinterpret_cast<const unsigned char *>(request) + native_legacy_request_layout[2] + 4, sizeof(completed));
-        const unsigned layers = (unsigned)__builtin_popcount(completed & 15u);
+        const unsigned char *bytes = reinterpret_cast<const unsigned char *>(request);
+        void *surfaces[4] = {};
+        memcpy(surfaces, bytes + native_legacy_request_layout[5], sizeof(surfaces));
+        unsigned layers = 0, present = 0;
+        for (unsigned l = 0; l < 4; ++l) {
+            if (!surfaces[l]) continue;
+            layers++;
+            present |= 1u << l;
+        }
         __atomic_fetch_add(&native_legacy_layers_asked[layers][accepted ? 0 : 1], 1u, __ATOMIC_RELAXED);
         if (!accepted) native_legacy_layers_refusal = layers << 8 | (reason & 255u);
+        if (layers > 1) {
+            uint32_t words[11];
+            memcpy(words, bytes + native_legacy_request_layout[2], 12);
+            memcpy(words + 3, bytes + native_legacy_request_layout[0], 32);
+            for (unsigned i = 0; i < 3; ++i) native_legacy_layers_last[i] = words[i];
+            native_legacy_layers_last[3] = present;
+            for (unsigned i = 0; i < 8; ++i) native_legacy_layers_last[4 + i] = words[3 + i];
+        }
     }
     if (accepted) native_legacy_swap_stage(0);
     if (accepted) native_legacy_swap_accepted_count = native_legacy_swap_accepted_count + 1;
@@ -844,7 +860,7 @@ extern "C" uint64_t native_legacy_refresh_period_ns(unsigned hz)
 // Rules and reasons in PresentHold.h. kern.fuxi_camera_vsync sets the divider of the camera pace, kern.fuxi_present_hold turns the
 // experiment with one frame in reserve on.
 extern "C" volatile uint64_t fuxi_last_input_abs; // HidInputProbe.cpp
-extern "C" { volatile unsigned fuxi_camera_vsync_div = 2, fuxi_rest_vsync_div = 1, fuxi_present_hold_on = 0, fuxi_present_holds = 0; }
+extern "C" { volatile unsigned fuxi_camera_vsync_div = 2, fuxi_rest_vsync_div = 2, fuxi_present_hold_on = 0, fuxi_present_holds = 0; }
 extern "C" bool fuxi_present_hold(uint64_t accepted, uint64_t vblank, uint64_t latch, uint64_t period, bool latching)
 {
     static uint64_t since;
