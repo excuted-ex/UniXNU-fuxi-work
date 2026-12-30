@@ -174,23 +174,28 @@ static const char d_gpu_touch[] BDE_DC = "Lowest GPU level under a touch, 0 = to
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_cpu_ui, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_touch_speed, "I", d_cpu_ui);
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_gpu_touch, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 1, fuxi_sysctl_touch_speed, "I", d_gpu_touch);
 
-// Highest memory request of the CPU governor (CpuFreqProbe.cpp), for comparisons without a reboot: 0 = automatic, 1 = none,
-// 2 = half of the top bandwidth, 3 = the top one.
-extern volatile unsigned fuxi_mem_cap __attribute__((weak_import));
-static int fuxi_sysctl_mem_cap SYSCTL_HANDLER_ARGS {
-#pragma unused(arg1, arg2)
-    if (!&fuxi_mem_cap) return ENOENT;
-    const int auth = unixnu_require_root(req);
-    if (auth) return auth;
-    int value = (int)fuxi_mem_cap;
+// CPU limits by case temperature (ThermalSkin.h), for comparisons without a reboot: 0 = none, 1 = the stock camera scene while
+// the camera is on, 2 = the stock normal scene as well. fuxi_skin_mc is the temperature in millidegrees C.
+extern volatile unsigned fuxi_skin_mode __attribute__((weak_import));
+extern volatile int32_t native_fuxi_skin_mc __attribute__((weak_import));
+static int fuxi_sysctl_skin SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1)
+    if (!&fuxi_skin_mode || !&native_fuxi_skin_mc) return ENOENT;
+    int value = arg2 ? (int)native_fuxi_skin_mc : (int)fuxi_skin_mode;
+    if (req->newptr) {
+        const int auth = unixnu_require_root(req);
+        if (auth) return auth;
+    }
     const int error = sysctl_handle_int(oidp, &value, 0, req);
-    if (error || !req->newptr) return error;
-    if (value < 0 || value > 3) return EINVAL;
-    fuxi_mem_cap = (unsigned)value;
+    if (error || !req->newptr || arg2) return error;
+    if (value < 0 || value > 2) return EINVAL;
+    fuxi_skin_mode = (unsigned)value;
     return 0;
 }
-static const char d_mem_cap[] BDE_DC = "Highest memory tier + 1, 0 = automatic";
-SYSCTL_PROC(_kern, OID_AUTO, fuxi_mem_cap, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_mem_cap, "I", d_mem_cap);
+static const char d_skin[] BDE_DC = "CPU limits by case temperature: 0 none, 1 camera, 2 always";
+static const char d_skin_mc[] BDE_DC = "Case temperature in millidegrees C";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_skin, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_skin, "I", d_skin);
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_skin_mc, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 1, fuxi_sysctl_skin, "I", d_skin_mc);
 
 // Level of the rails that display, camera and video share (FuxiMmRails.cpp). Reads as text; root writes an int:
 // 0 = automatic, or 128, 192 or 256 for a measurement.

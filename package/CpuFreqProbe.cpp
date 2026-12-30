@@ -52,6 +52,7 @@
 #include "ShengPowerPolicy.h"
 #include "ThermalProbe.h"
 #include "ThermalPolicy.h"
+#include "ThermalSkin.h"
 
 extern "C" {
 char native_cpufreq_row[120];
@@ -78,7 +79,9 @@ extern volatile uint32_t native_adreno_method_stats[22][4] __attribute__((weak_i
 uint32_t native_adreno_submit_count(void) __attribute__((weak_import));
 extern volatile uint32_t native_hid_input_events[8] __attribute__((weak_import));
 volatile unsigned fuxi_cpu_ui_floors = SHENG_UI_FLOORS_DEFAULT;   // kern.fuxi_cpu_ui (ThermalPolicy.h)
-volatile unsigned fuxi_mem_cap;                                 // kern.fuxi_mem_cap: highest memory tier + 1, 0 = automatic
+volatile unsigned fuxi_skin_mode;            // kern.fuxi_skin: CPU limits by case temperature (ThermalSkin.h fuxi_skin_scene)
+volatile int32_t native_fuxi_skin_mc = THERMAL_NONE;               // case temperature in millidegrees C, from ShengBattery
+uint32_t fuxi_mm_rail_clients_mask(void) __attribute__((weak_import));
 extern volatile int32_t native_keyboard_hid_stats[6] __attribute__((weak_import));
 extern volatile uint32_t native_thermal_info[9] __attribute__((weak_import));
 extern volatile uint32_t native_thermal_over[3] __attribute__((weak_import));
@@ -987,6 +990,7 @@ void governorThread(void *, wait_result_t) {
     uint32_t memTier = 0;
     uint64_t memDownNs = 0;
     ShengThermalBoostSnapshot lastValidTsnap = {};
+    fuxi_skin_state skinSt = {};
     bool haveLastValidTsnap = false;
     uint64_t d1ClipHoldNs = 0, d1ActiveHoldNs = 0;
     sheng_gold_shed_state goldShedSt = {};
@@ -1212,6 +1216,10 @@ void governorThread(void *, wait_result_t) {
             gpuBusyPm >= 500u && pHotMc != kThermalNone && pHotMc >= 86000;
         const bool uiEff = !gThermalLegacy && gUiEffEnabled && !panelOff;
         const uint32_t uiFloors = fuxi_cpu_ui_floors;
+        const bool cameraOn = &fuxi_mm_rail_clients_mask && (fuxi_mm_rail_clients_mask() & 1u);   // FUXI_MM_CLIENT_CAMERA
+        uint32_t skinKHz[FUXI_SKIN_DOMAINS];
+        fuxi_skin_update(&skinSt, __atomic_load_n(&native_fuxi_skin_mc, __ATOMIC_ACQUIRE),
+                         fuxi_skin_scene(fuxi_skin_mode, cameraOn ? 1 : 0), skinKHz);
         if (renderFraming && busy[2] >= 500u) d1ActiveHoldNs = 250000000ull;
         else d1ActiveHoldNs = d1ActiveHoldNs > ns ? d1ActiveHoldNs - ns : 0;
         const uint32_t d1EffD2Busy = (renderFraming && d1ActiveHoldNs > 0 && busy[2] < 500u) ? 500u : (uint32_t)busy[2];
@@ -1408,6 +1416,8 @@ void governorThread(void *, wait_result_t) {
                     if (want < prevWant || (want < cur[d] && curKHz > antiCap)) thermalUrgent = true;
                 }
             }
+            if (skinKHz[d] && want > nonTurboMax) want = nonTurboMax;
+            while (skinKHz[d] && want > 0 && l.khz[want] > skinKHz[d]) --want;
             if (want > cur[d]) {
                 cur[d] = want; downNs[d] = 0; setLevel(d, want); ++changes[d];
             } else if (want < cur[d]) {
@@ -1545,8 +1555,6 @@ void governorThread(void *, wait_result_t) {
                       policy.mem_bcm_max_tier);
             // MiCode kalama-thermal.dtsi ddr0-config (90 C / 5 C hyst -> &ddr_cdev): cap DDR tier unconditionally.
             if (gMemThermalActive && maxMemTier > 1u) maxMemTier = 1u;
-            const uint32_t memCap = fuxi_mem_cap;
-            if (memCap && maxMemTier > memCap - 1u) maxMemTier = memCap - 1u;
             gMemBcm.wantTier = wantTier;
             gMemBcm.capTier = maxMemTier;
             if (wantTier > maxMemTier) {

@@ -831,12 +831,19 @@ above in the same change.
   is gone. The camera and the scaler call IOSurface's end of a device write
   (0xfffffe000a336048, upstream f8c830e): NativeMetal keeps its RGB copy of a
   420v surface until the surface's seed moves.
-  latch79, not run yet: `kern.fuxi_mem_cap` limits the CPU governor's memory
-  request (0 = automatic as before, 1 = none, 2 = half, 3 = top). The governor asks
-  for the top bandwidth (68.8 GB/s, with the ACV performance mode) as soon as
-  frames come at 60 Hz or more, whatever they need: all samples of the camera and
-  of a scroll on latch75 and latch76 show tier 2. A new default follows only from
-  power and late frames measured on the phone.
+  latch81, not run yet: `kern.fuxi_skin` limits the CPU speeds by the case
+  temperature with the tables of the stock software (`package/ThermalSkin.h`, from
+  UniXNU-fuxi night/camera-power-cpu 5cc7025): 0 = no limits as before, 1 = the
+  stock camera scene while the camera is on, 2 = the normal scene as well.
+  `kern.fuxi_skin_mc` reads the temperature. It is the stock sum of four
+  thermistors and the battery, not the `vskin=` of the charge limits. The governor
+  had no limit from the case at all: Gold and Prime ran at 1.9 to 2.3 GHz in the
+  camera with `vskin=` above 50 C, where the stock tables allow at most 1.5 GHz
+  from 41 C on. The default follows from power and frames on the phone.
+  latch79 (30 Dec): `kern.fuxi_mem_cap` limited the governor's memory request to
+  the top, half or none. A scroll drew 5.4, 5.6 and 5.0 W with 1.3, 1.2 and 1.3 %
+  late frames, the camera 8.7, 8.8 and 8.7 W, two runs each and single samples
+  4.9 to 6.0 W apart. No gain outside the noise; the switch is gone again.
   latch75: two switches for the speeds under a touch, both at the
   behaviour so far. On latch71 (30 Dec) a scroll in Settings drew 4.5 to 5.0 W and
   held the GPU at 680 MHz while 25 to 30 % busy, and the Gold and Prime votes at

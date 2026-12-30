@@ -581,6 +581,7 @@ sources = [
     pkg / 'ThermalProbe.h',
     pkg / 'ThermalLevel.h',
     pkg / 'ThermalPolicy.h',
+    pkg / 'ThermalSkin.h',
     pkg / 'TouchLatency.h',
     pkg / 'PresentHold.h',
     pkg / 'CpuFreqSnapshot.h',

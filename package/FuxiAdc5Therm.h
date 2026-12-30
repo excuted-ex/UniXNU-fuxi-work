@@ -400,6 +400,20 @@ static inline int fuxi_adc5_read_xo_mc(
     return sheng_adc5_read_therm_mc(dev, FUXI_ADC5_XO_SID, FUXI_ADC5_XO_CH, delay_us, delay_ctx, xo_mc_out);
 }
 
+/* The four thermistors of the case temperature (pa_therm0, quiet_therm, charger_therm0, cpu_therm). Returns 0 with all four read. */
+static inline int fuxi_adc5_read_skin_mc(
+    const struct sheng_adc5_dev *dev,
+    sheng_adc5_delay_us_fn delay_us,
+    void *delay_ctx,
+    struct sheng_adc5_board_therms *out)
+{
+    int rc = sheng_adc5_read_therm_mc(dev, FUXI_ADC5_PA1_SID, FUXI_ADC5_PA1_CH, delay_us, delay_ctx, &out->pa1_mc);
+    if (!rc) rc = sheng_adc5_read_therm_mc(dev, FUXI_ADC5_MSM_SID, FUXI_ADC5_MSM_CH, delay_us, delay_ctx, &out->quiet_mc);
+    if (!rc) rc = sheng_adc5_read_therm_mc(dev, FUXI_ADC5_CHG0_SID, FUXI_ADC5_CHG0_CH, delay_us, delay_ctx, &out->charger0_mc);
+    if (!rc) rc = sheng_adc5_read_therm_mc(dev, FUXI_ADC5_WLAN_SID, FUXI_ADC5_WLAN_CH, delay_us, delay_ctx, &out->cpu_mc);
+    return rc;
+}
+
 /* Sample all 10 Xiaomi 13 (fuxi) board thermistors in one pass. */
 static inline void sheng_adc5_read_board_therms(
     const struct sheng_adc5_dev *dev,
