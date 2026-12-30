@@ -164,6 +164,9 @@ jobs:
       - name: let Adreno740 tell the writes of a device from the CPU's
         run: git -C device/drivers/Adreno740 apply --verbose "$PWD/device/patches/drivers/adreno740-device-writes.patch"
 
+      - name: order the two rings of Adreno740 around shared surfaces
+        run: git -C device/drivers/Adreno740 apply --verbose "$PWD/device/patches/drivers/adreno740-surface-order.patch"
+
       - name: patch FuxiCamera ICP window from scattered pages
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-icp-window-scatter.patch"
 
@@ -223,6 +226,9 @@ jobs:
 
       - name: patch FuxiFtsTouch report log and driver-level drag
         run: git -C device/drivers/FuxiFtsTouch apply --verbose "$PWD/device/patches/drivers/fuxi-fts-touch-lag.patch"
+
+      - name: patch FuxiFtsTouch with shared locks and repeated transfers
+        run: git -C device/drivers/FuxiFtsTouch apply --verbose "$PWD/device/patches/drivers/fuxi-fts-touch-bus-retry.patch"
 
       - name: select Xcode
         run: |

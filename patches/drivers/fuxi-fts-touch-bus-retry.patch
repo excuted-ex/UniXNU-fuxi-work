@@ -1,0 +1,257 @@
+diff --git a/FtsProtocol.c b/FtsProtocol.c
+index 19069a6..d5fccdb 100644
+--- a/FtsProtocol.c
++++ b/FtsProtocol.c
+@@ -19,15 +19,20 @@ size_t fts_frame_hw_read(uint8_t *out, uint32_t addr) {
+     return 1 + FTS_HW_ADDR_BYTES;
+ }
+ 
+-static int xfer(struct fts_chip *c, size_t len) {
+-    if (!c || !c->bus || !c->bus->xfer || !c->tx || !c->rx || len > FTS_XFER_MAX) return FTS_ERR_PARAM;
+-    return c->bus->xfer(c->bus->ctx, c->tx, c->rx, len) ? FTS_ERR_BUS : FTS_OK;
+-}
+-
+ static void wait_ms(struct fts_chip *c, unsigned ms) {
+     if (c->bus->delay_ms) c->bus->delay_ms(c->bus->ctx, ms);
+ }
+ 
++static int xfer(struct fts_chip *c, size_t len) {
++    if (!c || !c->bus || !c->bus->xfer || !c->tx || !c->rx || len > FTS_XFER_MAX) return FTS_ERR_PARAM;
++    for (unsigned attempt = 0; attempt < FTS_XFER_RETRIES; ++attempt) {
++        if (attempt) ++c->xfer_retries;
++        if (!c->bus->xfer(c->bus->ctx, c->tx, c->rx, len)) return FTS_OK;
++        wait_ms(c, FTS_XFER_RETRY_WAIT_MS);
++    }
++    return FTS_ERR_BUS;
++}
++
+ // A read is one full-duplex transfer: the command goes out while the first bytes clocked in are ignored, then one
+ // dummy byte, then the data. The transmit side is zero after the command.
+ static int read_after(struct fts_chip *c, size_t cmd_len, uint8_t *out, size_t len) {
+@@ -56,6 +61,47 @@ int fts_read_chip_id(struct fts_chip *c) {
+     return c->id[0] == FTS_CHIP_ID0 && c->id[1] == FTS_CHIP_ID1 ? FTS_OK : FTS_ERR_CHIP;
+ }
+ 
++static uint16_t le16(const uint8_t *p) {return (uint16_t)(p[0] | p[1] << 8);}
++
++int fts_read_sys_info(struct fts_chip *c) {
++    uint8_t info[26];
++    if (!c || !c->tx || !c->rx) return FTS_ERR_PARAM;
++    c->tx[0] = FTS_OP_FRAMEBUFFER_R;
++    c->tx[1] = c->tx[2] = 0;
++    const size_t total = 3 + FTS_DUMMY_BYTES + FTS_SYS_INFO_SIZE;
++    for (size_t i = 3; i < total; ++i) c->tx[i] = 0;
++    const int r = xfer(c, total);
++    if (r) return r;
++    for (size_t i = 0; i < sizeof info; ++i) info[i] = c->rx[3 + FTS_DUMMY_BYTES + i];
++    if (info[0] != FTS_SYS_INFO_SIGNATURE || info[1] != FTS_SYS_INFO_ID) return FTS_ERR_CHIP;
++    // Header 4, API version 4, chip 0 and chip 1 version and id 8, then the versions, little-endian.
++    c->fw_version = le16(info + 16);
++    c->svn_revision = le16(info + 18);
++    c->config_version = le16(info + 20);
++    c->config_project = le16(info + 22);
++    return FTS_OK;
++}
++
++int fts_read_crc(struct fts_chip *c, uint8_t *status) {
++    uint8_t v = 0;
++    const int r = fts_hw_read(c, FTS_ADDR_CRC, &v, 1);
++    if (!r) *status = v & FTS_CRC_MASK;
++    return r;
++}
++
++static int spi4_mode_set(struct fts_chip *c) {
++    static const struct {uint32_t addr; uint8_t value;} seq[] = {
++        {FTS_ADDR_GPIO_DIRECTION, FTS_SPI4_GPIO_DIRECTION}, {FTS_ADDR_GPIO_PULLUP, FTS_SPI4_GPIO_PULLUP},
++        {FTS_ADDR_GPIO_CONFIG_REG3, FTS_SPI4_GPIO_CONFIG_REG3}, {FTS_ADDR_GPIO_CONFIG_REG0, FTS_SPI4_GPIO_CONFIG_REG0},
++        {FTS_ADDR_ICR, FTS_ICR_SPI4},
++    };
++    for (unsigned i = 0; i < sizeof seq / sizeof seq[0]; ++i) {
++        const int r = fts_hw_write(c, seq[i].addr, &seq[i].value, 1);
++        if (r) return r;
++    }
++    return FTS_OK;
++}
++
+ int fts_read_fifo(struct fts_chip *c, uint8_t *out, unsigned count) {
+     if (!c || !c->tx || !count || count > FTS_FIFO_DEPTH) return FTS_ERR_PARAM;
+     c->tx[0] = FTS_OP_FIFO_READ;
+@@ -109,12 +155,11 @@ int fts_reset(struct fts_chip *c) {
+         }
+         r = fts_wait_event(c, FTS_EVT_CONTROLLER_READY, FTS_POLL_TIMEOUT_MS);
+         if (!r) return FTS_OK;
+-        if (r == FTS_ERR_BUS || r == FTS_ERR_PARAM) return r;
++        if (r == FTS_ERR_PARAM) return r;
+     }
+     c->reset_attempts = FTS_RESET_RETRIES;
+     c->spi4_fallback = 1;
+-    const uint8_t icr = FTS_ICR_SPI4;
+-    int w = fts_hw_write(c, FTS_ADDR_ICR, &icr, 1);
++    int w = spi4_mode_set(c);
+     if (w) return w;
+     wait_ms(c, 1);
+     for (unsigned i = 0; i < FTS_ID_RETRIES; ++i) {
+diff --git a/FtsProtocol.h b/FtsProtocol.h
+index ba535e2..3f6a966 100644
+--- a/FtsProtocol.h
++++ b/FtsProtocol.h
+@@ -18,6 +18,7 @@ extern "C" {
+ #define FTS_OP_CUSTOM 0xC0          // ftsSoftware.h FTS_CMD_CUSTOM
+ #define FTS_CUSTOM_REPORT_RATE 0x20 // fts_set_report_rate: C0 20 <rate>
+ #define FTS_OP_SCAN_MODE 0xA0       // ftsSoftware.h FTS_CMD_SCAN_MODE: A0 <mode> <settings>
++#define FTS_OP_FRAMEBUFFER_R 0xA7   // FTS_CMD_FRAMEBUFFER_R for SPI, 16-bit address (BITS_16)
+ #define FTS_HW_ADDR_BYTES 4         // ADDR_SIZE_HW_REG = BITS_32, sent big-endian
+ #define FTS_DUMMY_BYTES 1           // DUMMY_HW_REG / DUMMY_FIFO: the first byte clocked in after the command is discarded
+ 
+@@ -28,6 +29,17 @@ extern "C" {
+ #define FTS_SYSTEM_RESET_VALUE 0x81     // soft reset, used only without a reset GPIO
+ #define FTS_ADDR_ICR 0x2000002Du        // interface control; SPI4_MASK selects 4-wire SPI
+ #define FTS_ICR_SPI4 0x02
++// fts_spi4_mode_set (fts.c): written in this order before the ICR, because a chip without running firmware talks 3-wire SPI.
++#define FTS_ADDR_GPIO_DIRECTION 0x20000032u
++#define FTS_SPI4_GPIO_DIRECTION 0x10
++#define FTS_ADDR_GPIO_PULLUP 0x20000034u
++#define FTS_SPI4_GPIO_PULLUP 0x02
++#define FTS_ADDR_GPIO_CONFIG_REG3 0x2000003Eu
++#define FTS_SPI4_GPIO_CONFIG_REG3 0x07  // SALIXP
++#define FTS_ADDR_GPIO_CONFIG_REG0 0x2000003Du
++#define FTS_SPI4_GPIO_CONFIG_REG0 0x30
++#define FTS_ADDR_CRC 0x20000078u        // ADDR_CRC; CRC_MASK bits set: the flash image fails its CRC and no firmware runs
++#define FTS_CRC_MASK 0x03
+ #define FTS_CHIP_ID0 0x36               // DCHIP_ID_0 (SALIXP)
+ #define FTS_CHIP_ID1 0x40               // DCHIP_ID_1; the firmware header target of st_fts_m3.ftb is 0x4036
+ 
+@@ -36,6 +48,11 @@ extern "C" {
+ #define FTS_SCAN_SENSE_OFF 0x00         // settings byte of A0 00 00
+ #define FTS_SCAN_SENSE_ON 0x01          // settings byte of A0 00 01 (fts_init_sensing and the resume path)
+ 
++// ---- System info: the firmware places it at frame buffer address 0 after every reset (readSysInfo) ----
++#define FTS_SYS_INFO_SIZE 208
++#define FTS_SYS_INFO_SIGNATURE 0xA5     // HEADER_SIGNATURE
++#define FTS_SYS_INFO_ID 0x01            // LOAD_SYS_INFO
++
+ // ---- FIFO and events ----
+ #define FTS_EVENT_SIZE 8
+ #define FTS_FIFO_DEPTH 32
+@@ -68,6 +85,8 @@ extern "C" {
+ #define FTS_POLL_TIMEOUT_MS 100         // GENERAL_TIMEOUT
+ #define FTS_RESET_RETRIES 3             // RETRY_SYSTEM_RESET
+ #define FTS_SENSE_OFF_WAIT_MS 50        // WAIT_AFTER_SENSEOFF
++#define FTS_XFER_RETRIES 3              // I2C_RETRY (ftsIO.h): attempts for one transfer, also on SPI
++#define FTS_XFER_RETRY_WAIT_MS 2        // I2C_WAIT_BEFORE_RETRY
+ #define FTS_ID_RETRIES 3                // fts_init: chip id read three times, 10 ms apart, after a failed reset
+ 
+ // ---- Buffers ----
+@@ -97,7 +116,9 @@ struct fts_chip {
+     unsigned polls;                   // FIFO reads spent in the last wait
+     unsigned reset_attempts;          // attempts used by the last fts_reset
+     unsigned errors_seen;             // error events met while polling
++    unsigned xfer_retries;            // transfers repeated after a bus error
+     int spi4_fallback;                // 1: the reset gave no ready event and the ICR fallback ran
++    uint16_t fw_version, svn_revision, config_version, config_project;   // from the system info
+ };
+ 
+ static inline unsigned fts_event_class(uint8_t id) {return id >> 4;}
+@@ -120,7 +141,12 @@ int fts_read_fifo(struct fts_chip *c, uint8_t *out, unsigned count);
+ int fts_read_events(struct fts_chip *c, uint8_t *out, unsigned *count);
+ // Polls the FIFO every FTS_POLL_STEP_MS until an event whose first byte is id arrives.
+ int fts_wait_event(struct fts_chip *c, uint8_t id, unsigned timeout_ms);
+-// fts_system_reset: pulse the reset line (or write the soft reset), then wait for CONTROLLER_READY; up to three attempts.
++// Reads the firmware and configuration versions from the system info (readSysInfo(0)); call it right after a reset.
++int fts_read_sys_info(struct fts_chip *c);
++// The flash CRC status (0: good); read after a reset without a ready event.
++int fts_read_crc(struct fts_chip *c, uint8_t *status);
++// fts_system_reset: pulse the reset line (or write the soft reset), then wait for CONTROLLER_READY; up to three attempts,
++// whether the attempt failed on the bus or by timeout.
+ // Without a ready event it falls back as fts_init does: select 4-wire SPI in the ICR and read the chip id, so a chip
+ // without firmware is told from a missing one (FTS_ERR_TIMEOUT with id 36 40, FTS_ERR_CHIP without).
+ int fts_reset(struct fts_chip *c);
+diff --git a/FuxiTouchProbe.cpp b/FuxiTouchProbe.cpp
+index bf53043..bc8067b 100644
+--- a/FuxiTouchProbe.cpp
++++ b/FuxiTouchProbe.cpp
+@@ -64,8 +64,8 @@ volatile uint32_t native_touch_play_seq, native_touch_play_done[2];
+ extern volatile uint32_t native_touch_hid_multi[3];
+ extern volatile uint32_t native_touch_edge_install[3];
+ extern volatile uint32_t native_touch_edge_stats[4];
+-extern IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), void *context,
+-                                  uint32_t *readback, uint64_t *router);
++extern IOReturn armcpu_spi_share(uint32_t intid, void (*handler)(void *), void *context);
++extern bool sm8550_gcc_update32(volatile uint32_t *reg, uint32_t clear, uint32_t set) __attribute__((weak_import));
+ }
+ 
+ namespace {
+@@ -112,6 +112,15 @@ void dmaInval(void *, void *p, size_t len) { cacheRange(p, len, 2); }
+ uint32_t smmuRd(void *ctx, unsigned o) { return rd32(reinterpret_cast<uintptr_t>(ctx), o); }
+ void smmuWr(void *ctx, unsigned o, uint32_t v) { wr32(reinterpret_cast<uintptr_t>(ctx), o, v); }
+ 
++// The GCC vote registers are shared by every QUP, PCIe and GPU user, so each change holds the platform's GCC lock.
++void gccVoteOn(uintptr_t base, uint32_t reg, uint32_t bits) {
++    if (&sm8550_gcc_update32) {
++        (void)sm8550_gcc_update32(reinterpret_cast<volatile uint32_t *>(base + reg), 0, bits);
++        return;
++    }
++    wr32(base, reg, rd32(base, reg) | bits);
++}
++
+ uint32_t ioRd(void *ctx, uint32_t reg) { return rd32(reinterpret_cast<uintptr_t>(ctx), reg); }
+ void ioWr(void *ctx, uint32_t reg, uint32_t value) { wr32(reinterpret_cast<uintptr_t>(ctx), reg, value); }
+ void ioDelayUs(void *, unsigned us) {
+@@ -392,10 +401,10 @@ bool powerOn(Session &s) {
+ bool enable(Session &s, bool power) {
+     mark(s, 2);
+     if (power && !powerOn(s)) return false;
+-    wr32(s.gccVote.va, FTB_GCC_GPLL0_ENABLE & 0xfffu, rd32(s.gccVote.va, FTB_GCC_GPLL0_ENABLE & 0xfffu) | 1u);
++    gccVoteOn(s.gccVote.va, FTB_GCC_GPLL0_ENABLE & 0xfffu, 1u);
+     for (unsigned i = 0; i < 10000 && !(rd32(s.gccLow.va, FTB_GCC_GPLL0_MODE) & (1u << 31)); ++i) IODelay(10);
+     s.vals[6] = rd32(s.gccLow.va, FTB_GCC_GPLL0_MODE);
+-    wr32(s.gccVote.va, FTB_GCC_VOTE_ENABLE & 0xfffu, rd32(s.gccVote.va, FTB_GCC_VOTE_ENABLE & 0xfffu) | FTB_VOTE_ALL);
++    gccVoteOn(s.gccVote.va, FTB_GCC_VOTE_ENABLE & 0xfffu, FTB_VOTE_ALL);
+     auto running = [](uint32_t cbcr) { return !(cbcr & FTB_CBCR_CLK_OFF) || (cbcr & 2u); };
+     bool ok = false;
+     for (unsigned i = 0; i < 2000 && !ok; ++i) {
+@@ -447,6 +456,9 @@ bool prepareDma(Session &s) {
+     memset(virt, 0, 2 * kDmaBytes);
+     cacheRange(virt, 2 * kDmaBytes, 1);
+     if (!mapRegion(FTB_APPS_SMMU_BASE, FTB_APPS_SMMU_SIZE, s.smmu)) { fail(43, -12); return false; }
++    // The stream-match groups are shared by every DMA master: picking a free one and filling it is one critical section.
++    AppsSmmuLock smmuOwner;
++    if (!smmuOwner.ready()) { s.smmuErr = 3; fail(43, -16); return false; }
+     struct smmu_io io = { reinterpret_cast<void *>(s.smmu.va), smmuRd, smmuWr };
+     struct smmu_plan plan = smmu_plan_bypass(&io, FTB_QUP_SMMU_SID, s.dmaPhys, 2 * kDmaBytes);
+     s.smmuSlot = static_cast<int>(plan.slot);
+@@ -508,7 +520,7 @@ static bool armTouchIrq(Session &s) {
+     gTouchPin[0x8 / 4] = cfg;
+     gTouchPin[0xc / 4] = 0;
+     __asm__ volatile("dsb sy" ::: "memory");
+-    const IOReturn rc = armcpu_spi_attach(32 + FTB_TLMM_SUMMARY_GIC_SPI, false, touchIrq, nullptr, nullptr, nullptr);
++    const IOReturn rc = armcpu_spi_share(32 + FTB_TLMM_SUMMARY_GIC_SPI, touchIrq, nullptr);
+     native_touch_irq_stats[3] = static_cast<uint32_t>(rc);
+     if (rc) { native_touch_irq_stats[0] = 2; return false; }
+     gTouchPin[0x8 / 4] = cfg | 1u;
+diff --git a/tests/fts-protocol.c b/tests/fts-protocol.c
+index fdaedc9..247db72 100644
+--- a/tests/fts-protocol.c
++++ b/tests/fts-protocol.c
+@@ -101,7 +101,7 @@ int main(void) {
+ 
+     // Chip id: one transfer of 5 + 1 + 2 bytes, the dummy byte skipped.
+     model_reset();
+-    c = (struct fts_chip){&bus, tx, rx, {0}, {0}, 0, 0, 0, 0};
++    c = (struct fts_chip){.bus = &bus, .tx = tx, .rx = rx};
+     CHECK(fts_read_chip_id(&c) == FTS_OK && c.id[0] == 0x36 && c.id[1] == 0x40);
+     CHECK(m.log_n == 1 && m.log_len[0] == 8);
+     m.id[1] = 0x41;
+@@ -131,10 +131,10 @@ int main(void) {
+     model_reset();
+     m.firmware = 0; m.id[0] = m.id[1] = 0;
+     CHECK(fts_reset(&c) == FTS_ERR_CHIP);
+-    // A bus failure stops at once.
++    // A dead bus: three resets with one read each, then the first write of the fallback; every transfer is tried three times.
+     model_reset();
+     m.fail_xfer = 1;
+-    CHECK(fts_reset(&c) == FTS_ERR_BUS && m.xfers == 1);
++    CHECK(fts_reset(&c) == FTS_ERR_BUS && m.resets == 3 && m.xfers == 4 * FTS_XFER_RETRIES);
+ 
+     // Sensing: A0 00 00, 50 ms, A0 00 01.
+     model_reset();

@@ -84,7 +84,7 @@ char PE_builtin_boot_args[] =
     "lite=0 no-lc=1 jetsam-min-mb=256 "
     "ios-auth-compat=1 ios-store-compat=1 unixnu-fp-pager=1 thid_should_crash=0 "
     "m2m=1 m2m-vt=1 "
-    "disable-jobs=com.apple.ReportMemoryException"
+    "disable-jobs=com.apple.ReportMemoryException,com.apple.modelcatalogd" // modelcatalogd: Apple Intelligence models, 8 s of CPU after a start
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     " gop-timed-present=1 platform-sleep=1 thermal-level=1 board-clock=7"
 #endif

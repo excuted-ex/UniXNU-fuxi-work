@@ -1062,6 +1062,11 @@ out of the shim count; upstreaming individual fixes is optional.
 | P-000 | Baseband Voice bind guard | `da6afd7` rejected excess host `Bind Subscription` requests locally with `QMI_ERR_CLIENT_IDS_EXHAUSTED`. It kept the modem from crashing but left CommCenter's MO Dial client unbound, so outgoing calls failed with `QMI_ERR_NO_SUBSCRIPTION (0x5f)`. | Replaced by P-001 (`418218e`, `c234575`): alias the extra host clients to the bound primary and drive the native call lease for MO/MT. |
 | P-006 | Display / DPU9 latch | `drivers/GopFramebuffer` fork `ec3e090` latch frame-counter fallback. | latch21 retried upstream `526b52c` (#30+#32); #32 introduced 5 s `IOMFB swap_wait_gated` stalls on fuxi, so latch22 pins upstream `94af491` (#30 HW VBlank CoarseOvershoot) with upstream fuxi glue instead; strict counter guard retained. |
 
+  latch99: `patches/drivers/adreno740-surface-order.patch` (Adreno740 5caf765),
+  applied to drivers/Adreno740 after adreno740-device-writes.patch: the two rings are
+  ordered around shared surfaces. `patches/drivers/fuxi-fts-touch-bus-retry.patch`
+  (FuxiFtsTouch 482a3b1, aa3f8d0), after fuxi-fts-touch-lag.patch: shared locks and
+  repeated SPI transfers. modelcatalogd stays off (8 s of CPU after a start).
   latch98: reading `kern.fuxi_system_cache` reset the chip on latch97 (it read all 32
   slices); a read no longer touches a register, and a written offset reads that one.
   latch98: `scripts/data/fuxi-air-fc-manifest.jsonl` holds 634 shader specializations that
