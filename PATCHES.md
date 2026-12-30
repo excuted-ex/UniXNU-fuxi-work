@@ -811,7 +811,8 @@ above in the same change.
   releases what a send mapped when the channel stops, and `map=` in the
   `[fuxi-h16]` line is now the number held. Drop when upstream has it
   (origin/main a10d10a does not).
-  latch77, not run yet: FuxiCamera 0970c75 -> a10d10a (UniXNU main, 30 Dec), the
+  latch77, did not link (fuxi_camera_set_bw missing; FuxiMmRails.cpp now answers
+  -ENODEV), so latch78 is its first image: FuxiCamera 0970c75 -> a10d10a (UniXNU main, 30 Dec), the
   local patches rebased. New in it: autofocus on near objects, exposure and tone,
   the front sensor's second exposure and gain registers and its quad pixel
   calibration, a lens factor in the frame metadata (without it CMCapture's shift

@@ -219,3 +219,10 @@ extern "C" void fuxi_mm_rail_describe(char *text, unsigned size) {
              gMm.mmcxLevel, gMm.mxcLevel, gMm.dispLevel, fuxi_mm_disp_mdp_khz(&gMm.disp), fuxi_mm_disp_pll_khz(&gMm.disp), gMm.disp.cfg,
              gMm.state.clients_mask, gMm.testLevel, gMm.state.on_count, gMm.state.off_count, gMm.state.errors);
 }
+
+// FuxiCamera's bandwidth requests go through an interconnect framework, which this board package does not have. -ENODEV is the
+// answer for that: the driver then votes for its own paths, as it did before. The kernel link needs the symbol.
+extern "C" int fuxi_camera_set_bw(uint32_t port, uint64_t ab_bytes_per_s, uint64_t ib_bytes_per_s) {
+    (void)port; (void)ab_bytes_per_s; (void)ib_bytes_per_s;
+    return -19;
+}
