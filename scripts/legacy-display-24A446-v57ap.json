@@ -1578,7 +1578,8 @@
   "_fuxi_surface_plane_height": "0xfffffe000a332fec",
   "_fuxi_surface_plane_stride": "0xfffffe000a333250",
   "_fuxi_surface_plane_element": "0xfffffe000a33331c",
-  "_fuxi_surface_attachments": "0xfffffe000a336cd8"
+  "_fuxi_surface_attachments": "0xfffffe000a336cd8",
+  "_native_legacy_surface_device_unlock": "0xfffffe000a336048"
  },
  "checks": [
   [

@@ -1,8 +1,8 @@
 diff --git a/kernel/QcomCameraDarwin.cpp b/kernel/QcomCameraDarwin.cpp
-index 7e40a9e..fb90f83 100644
+index e54d737..7f529d6 100644
 --- a/kernel/QcomCameraDarwin.cpp
 +++ b/kernel/QcomCameraDarwin.cpp
-@@ -169,6 +169,14 @@ struct StreamDmaPool {
+@@ -172,6 +172,14 @@ struct StreamDmaPool {
      size_t   pd_bytes  = 0u;
  };
  
@@ -17,7 +17,7 @@ index 7e40a9e..fb90f83 100644
  struct CameraBridge {
      IOLock           *streamLock[QCOM_CAM_ACTIVE_STREAMS]{};
      IOLock           *boardLock = nullptr;
-@@ -197,6 +205,13 @@ struct CameraBridge {
+@@ -200,6 +208,13 @@ struct CameraBridge {
      bool              irqAttached[kCamSpiCount]{};
      bool              irqsAttached = false;
      volatile int32_t  hwPowered    = 0;
@@ -31,7 +31,7 @@ index 7e40a9e..fb90f83 100644
      bool              initialized  = false;
      QcomCamFlashMode  flashMode[QCOM_CAM_ACTIVE_STREAMS]{};
      volatile uint32_t flashStrobeActive[QCOM_CAM_ACTIVE_STREAMS]{};
-@@ -1413,6 +1428,7 @@ void ensureActiveBoardResourcesLocked()
+@@ -1449,6 +1464,7 @@ void ensureActiveBoardResourcesLocked()
  
  void releaseIdleBoardResourcesLocked()
  {
@@ -39,7 +39,7 @@ index 7e40a9e..fb90f83 100644
      /* Disarm ISRs BEFORE masking SPIs and collapsing clocks/GDSCs so camSpiIsr() never reads unclocked MMIO! */
      __atomic_store_n(&gCam.hwPowered, 0, __ATOMIC_RELEASE);
      maskSpisLocked();
-@@ -1431,6 +1447,46 @@ void releaseIdleBoardResourcesLocked()
+@@ -1468,6 +1484,46 @@ void releaseIdleBoardResourcesLocked()
      }
  }
  
@@ -86,7 +86,7 @@ index 7e40a9e..fb90f83 100644
  void syncStats()
  {
      native_camera_stats[1]  = static_cast<int32_t>(gCam.pipe.bringup.rpmh_mask);
-@@ -1556,6 +1612,62 @@ void stopAfWorker()
+@@ -1593,6 +1649,62 @@ void stopAfWorker()
      }
  }
  
@@ -149,15 +149,15 @@ index 7e40a9e..fb90f83 100644
  /* ---- Single RT Hardware Completion Thread (3A/AFD/ICA411/IPE/CDM/drain — ZERO CPU pixels!) ---- */
  void hwWorkerEntry(void *, wait_result_t)
  {
-@@ -1766,6 +1878,7 @@ extern "C" int qcom_camera_probe(void)
- 
-     startHwWorker();
-     startAfWorker();
+@@ -1809,6 +1921,7 @@ extern "C" int qcom_camera_probe(void)
+     PE_parse_boot_argn("cam-jpeg", &jpeg, sizeof(jpeg));
+     gCam.jpegEnabled = jpeg != 0u ? 1u : 0u;
+ #endif
 +    startIdleWorker();
      gCam.initialized = true;
      setProbeStage(2); /* 2 = fully ready */
      syncStats();
-@@ -1798,6 +1911,7 @@ extern "C" void qcom_camera_shutdown(void)
+@@ -1841,6 +1954,7 @@ extern "C" void qcom_camera_shutdown(void)
          freeStreamPool(i);
          if (gCam.streamLock[i]) IOLockUnlock(gCam.streamLock[i]);
      }
@@ -165,7 +165,7 @@ index 7e40a9e..fb90f83 100644
      stopHwWorker();
      stopAfWorker();
      if (gCam.boardLock) IOLockLock(gCam.boardLock);
-@@ -1966,17 +2080,13 @@ extern "C" int qcom_camera_start(uint32_t idx)
+@@ -2010,17 +2124,13 @@ extern "C" int qcom_camera_start(uint32_t idx)
          gCam.firstStartTraceDone = true;
          __atomic_store_n(&gCam.firstStartTraceActive, 1, __ATOMIC_RELEASE);
      }
@@ -185,7 +185,7 @@ index 7e40a9e..fb90f83 100644
          IOLockUnlock(gCam.streamLock[idx]);
          return -2;
      }
-@@ -2047,11 +2157,7 @@ extern "C" int qcom_camera_start(uint32_t idx)
+@@ -2107,11 +2217,7 @@ extern "C" int qcom_camera_start(uint32_t idx)
          freeStreamHwWorkspace(idx);
          qcom_cam_pipeline_detach_rings(&gCam.pipe, idx);
          freeStreamPool(idx);
@@ -198,7 +198,7 @@ index 7e40a9e..fb90f83 100644
          syncStats();
          IOLockUnlock(gCam.streamLock[idx]);
          return rc;
-@@ -2059,6 +2165,7 @@ extern "C" int qcom_camera_start(uint32_t idx)
+@@ -2119,6 +2225,7 @@ extern "C" int qcom_camera_start(uint32_t idx)
      if (idx != 1u && gCam.flashMode[idx] == QCOM_CAM_FLASH_TORCH) {
          flashSetTorchOn(kTorchMaPerChan);
      }
@@ -206,7 +206,7 @@ index 7e40a9e..fb90f83 100644
      syncStats();
      IOLockUnlock(gCam.streamLock[idx]);
      return 0;
-@@ -2095,13 +2202,7 @@ extern "C" void qcom_camera_stop(uint32_t idx)
+@@ -2162,13 +2269,7 @@ extern "C" void qcom_camera_stop(uint32_t idx)
      (void)qcom_cam_pipeline_hw_drain_done(&gCam.pipe);
  
      /* 1 -> 0 active streams: full idle power collapse (~0 W) while preserving 6 NEVER_OFF rails */
@@ -221,7 +221,7 @@ index 7e40a9e..fb90f83 100644
      syncStats();
  }
  
-@@ -2110,6 +2211,11 @@ extern "C" void qcom_camera_stop_stream(uint32_t idx)
+@@ -2177,6 +2278,11 @@ extern "C" void qcom_camera_stop_stream(uint32_t idx)
      qcom_camera_stop(idx);
  }
  
@@ -233,7 +233,7 @@ index 7e40a9e..fb90f83 100644
  extern "C" void qcom_camera_idle(void)
  {
      if (!gCam.initialized) return;
-@@ -3530,6 +3636,16 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
+@@ -4028,6 +4134,16 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
          return 0;
      }
  
@@ -251,10 +251,10 @@ index 7e40a9e..fb90f83 100644
      if (strcmp(tok[0], "dma") == 0) {
          const QcomCamSmmuIovaPool &pool = gCam.pipe.smmu.pools[QCOM_CAM_SMMU_POOL_SHARED_ICP];
 diff --git a/kernel/QcomCameraDarwin.h b/kernel/QcomCameraDarwin.h
-index 628c522..38e02d1 100644
+index a81a06f..6759acc 100644
 --- a/kernel/QcomCameraDarwin.h
 +++ b/kernel/QcomCameraDarwin.h
-@@ -120,6 +120,7 @@ int  qcom_camera_start_stream(uint32_t idx, QcomCamModeId mode);
+@@ -121,6 +121,7 @@ int  qcom_camera_start_stream(uint32_t idx, QcomCamModeId mode);
  void qcom_camera_stop(uint32_t idx);
  void qcom_camera_stop_stream(uint32_t idx);
  void qcom_camera_idle(void);
@@ -263,10 +263,10 @@ index 628c522..38e02d1 100644
  QcomCamSensorId qcom_camera_get_rear_sensor(void);
  size_t qcom_camera_total_dma_bytes(void);
 diff --git a/tests/Titan780HostMock.h b/tests/Titan780HostMock.h
-index 9037dce..0d79d5e 100644
+index 86af61e..95f36a2 100644
 --- a/tests/Titan780HostMock.h
 +++ b/tests/Titan780HostMock.h
-@@ -850,6 +850,14 @@ void thread_set_thread_name(thread_t thread, const char *name)
+@@ -855,6 +855,14 @@ void thread_set_thread_name(thread_t thread, const char *name)
      snprintf(slot->name, sizeof(slot->name), "%s", name);
  }
  
@@ -281,7 +281,7 @@ index 9037dce..0d79d5e 100644
  kern_return_t kernel_thread_start(thread_continue_t cont, void *parameter, thread_t *new_thread)
  {
      std::lock_guard<std::mutex> lk(gWaitMtx);
-@@ -927,6 +935,7 @@ wait_result_t thread_block(thread_continue_t)
+@@ -932,6 +940,7 @@ wait_result_t thread_block(thread_continue_t)
  {
      std::unique_lock<std::mutex> lk(gWaitMtx);
      if (tlCurSlot->isTimeoutWait) {

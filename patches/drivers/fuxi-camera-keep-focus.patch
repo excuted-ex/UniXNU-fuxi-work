@@ -1,8 +1,8 @@
 diff --git a/src/QcomCamPipeline.c b/src/QcomCamPipeline.c
-index dc1dfcd..3e6a066 100644
+index c438dca..0ebea8f 100644
 --- a/src/QcomCamPipeline.c
 +++ b/src/QcomCamPipeline.c
-@@ -4036,10 +4036,9 @@ void qcom_cam_pipeline_stop_hw_zero_copy(QcomCamPipeline *p, uint32_t idx)
+@@ -4184,10 +4184,9 @@ void qcom_cam_pipeline_stop_hw_zero_copy(QcomCamPipeline *p, uint32_t idx)
  
      /* Park AK7314 VCM soft-landing curve before standby */
      if (qcom_cam_sensor_has_vcm(s->sensor_id)) {
@@ -15,7 +15,7 @@ index dc1dfcd..3e6a066 100644
          (void)qcom_cam_vcm_standby(&p->ops, s->sensor_id);
      }
  
-@@ -5645,10 +5644,9 @@ void qcom_cam_pipeline_stop(QcomCamPipeline *p, uint32_t idx)
+@@ -5839,10 +5838,9 @@ void qcom_cam_pipeline_stop(QcomCamPipeline *p, uint32_t idx)
      if (!d) return;
  
      if (qcom_cam_sensor_has_vcm(s->sensor_id)) {

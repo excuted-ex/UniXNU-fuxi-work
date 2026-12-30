@@ -43,7 +43,7 @@ index 49efb5e..ee75206 100644
      /* 3. Bounded TLBSYNC / TLBSTATUS poll. */
      return cb_tlbsync(ops, dom);
 diff --git a/tests/cam_smmu_cdm_host.c b/tests/cam_smmu_cdm_host.c
-index c9b789e..4998f2f 100644
+index 8b31aa7..cf74e21 100644
 --- a/tests/cam_smmu_cdm_host.c
 +++ b/tests/cam_smmu_cdm_host.c
 @@ -419,25 +419,23 @@ static void test_smmu_4cb_driver(void)

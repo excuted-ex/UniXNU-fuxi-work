@@ -1,8 +1,8 @@
 diff --git a/src/QcomCamIfe780.c b/src/QcomCamIfe780.c
-index ff7cb46..ee1a3fb 100644
+index 015d33a..b71b6cf 100644
 --- a/src/QcomCamIfe780.c
 +++ b/src/QcomCamIfe780.c
-@@ -1989,9 +1989,10 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
+@@ -1988,9 +1988,10 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
              uint32_t lsc_hdr[3];
              lsc_hdr[0] = lsc_bank;
              lsc_hdr[1] = lsc_bank;

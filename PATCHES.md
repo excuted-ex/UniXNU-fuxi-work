@@ -800,6 +800,15 @@ above in the same change.
   cameracaptured opens one about 90 times a second, and each last close tore the
   connection down. ioreg shows M2mClientOpens, M2mGpuConnects and
   M2mSumMicroseconds.
+  latch77, not run yet: FuxiCamera 0970c75 -> a10d10a (UniXNU main, 30 Dec), the
+  local patches rebased. New in it: autofocus on near objects, exposure and tone,
+  the front sensor's second exposure and gain registers and its quad pixel
+  calibration, a lens factor in the frame metadata (without it CMCapture's shift
+  after a lens change was not a number), a JPEG encoder (off). Upstream now gives
+  each list of a start its own memory, so that part of the command engine patch
+  is gone. The camera and the scaler call IOSurface's end of a device write
+  (0xfffffe000a336048, upstream f8c830e): NativeMetal keeps its RGB copy of a
+  420v surface until the surface's seed moves.
   latch75, not run yet: two switches for the speeds under a touch, both at the
   behaviour so far. On latch71 (30 Dec) a scroll in Settings drew 4.5 to 5.0 W and
   held the GPU at 680 MHz while 25 to 30 % busy, and the Gold and Prime votes at

@@ -1,8 +1,8 @@
 diff --git a/kernel/QcomCameraDarwin.cpp b/kernel/QcomCameraDarwin.cpp
-index 7fcb095..7e40a9e 100644
+index 54f1b83..e54d737 100644
 --- a/kernel/QcomCameraDarwin.cpp
 +++ b/kernel/QcomCameraDarwin.cpp
-@@ -864,7 +864,11 @@ bool allocMappedDmaBuf(DmaBuf &d, size_t bytes, uint32_t cbMask, uint32_t poolId
+@@ -900,7 +900,11 @@ bool allocMappedDmaBuf(DmaBuf &d, size_t bytes, uint32_t cbMask, uint32_t poolId
      if (!tryReserveDmaBudget(sz)) return dmaFailed(2u, sz, 0);
      const task_t allocTask  = (mapCacheOpt != 0u) ? nullptr : kernel_task;
      const IOOptionBits opts = static_cast<IOOptionBits>(kIODirectionInOut) |
@@ -15,7 +15,7 @@ index 7fcb095..7e40a9e 100644
                                mapCacheOpt;
      d.desc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(allocTask, opts, sz, smmuPageMask());
      if (!d.desc) {
-@@ -943,6 +947,11 @@ bool allocMappedDmaBuf(DmaBuf &d, size_t bytes, uint32_t cbMask, uint32_t poolId
+@@ -979,6 +983,11 @@ bool allocMappedDmaBuf(DmaBuf &d, size_t bytes, uint32_t cbMask, uint32_t poolId
          d = DmaBuf{};
          return dmaFailed(7u, sz, 1);
      }
@@ -28,10 +28,10 @@ index 7fcb095..7e40a9e 100644
          dcacheCleanInv(d.va, sz);
          volatile uint32_t *wp = reinterpret_cast<volatile uint32_t *>(d.va);
 diff --git a/tests/Titan780HostMock.h b/tests/Titan780HostMock.h
-index 4721341..9037dce 100644
+index e1e6d79..86af61e 100644
 --- a/tests/Titan780HostMock.h
 +++ b/tests/Titan780HostMock.h
-@@ -714,8 +714,12 @@ private:
+@@ -719,8 +719,12 @@ private:
  };
  
  IOBufferMemoryDescriptor *IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
@@ -58,10 +58,10 @@ index 33ccc50..280cbca 100644
  
          /* P0-3 / P0-6 / P0-7: Submit 2 concurrent dual-scaler frames with SecondaryScaler 4K (3840x2160)
 diff --git a/tests/kernel-stub/IOKit/IOLib.h b/tests/kernel-stub/IOKit/IOLib.h
-index a9cbb09..ab91a25 100644
+index 9a5a08e..49c312a 100644
 --- a/tests/kernel-stub/IOKit/IOLib.h
 +++ b/tests/kernel-stub/IOKit/IOLib.h
-@@ -41,6 +41,7 @@ static constexpr IOOptionBits kIODirectionInOut            = 3u;
+@@ -44,6 +44,7 @@ static constexpr IOOptionBits kIODirectionInOut            = 3u;
  static constexpr IOOptionBits kIOMemoryPhysicallyContiguous = 4u;
  static constexpr IOOptionBits kIOMemoryMapperNone          = 8u;
  static constexpr IOOptionBits kIOMemoryIncoherentIOFlush   = 16u;

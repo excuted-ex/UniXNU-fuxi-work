@@ -53,6 +53,7 @@ uint64_t native_legacy_surface_height(OSObject *surface);
 uint64_t native_legacy_surface_stride(OSObject *surface);
 uint32_t native_legacy_surface_format(OSObject *surface);
 uint32_t native_legacy_surface_planes(OSObject *surface);
+IOReturn native_legacy_surface_device_unlock(OSObject *surface, uint32_t options);
 uint64_t fuxi_surface_plane_offset(OSObject *surface, uint32_t plane);
 uint64_t fuxi_surface_plane_stride(OSObject *surface, uint32_t plane);
 uint64_t fuxi_surface_plane_width(OSObject *surface, uint32_t plane);
@@ -547,6 +548,7 @@ IOReturn FuxiM2mScaler::perform(Request &r)
     if (!s) {
         for (unsigned p = 0; p < j.format->planes; ++p) {j.src.plane[p].gpu += from.iova; j.dst.plane[p].gpu += to.iova;}
         s = gpu_.run(j, src ? &from : nullptr, to);
+        if (!s) (void)native_legacy_surface_device_unlock(r.dst, 0);   /* the end of a device's write: the surface's seed advances */
     }
     const bool toFreed = gpu_.drop(&to), fromFreed = gpu_.drop(&from), freed = toFreed && fromFreed;
     /* After a failure of the GPU's (a timeout, a lost address space) the connection starts over; its close waits for the work. A surface the GPU
