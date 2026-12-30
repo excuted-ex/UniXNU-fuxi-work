@@ -1,8 +1,16 @@
 diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
-index 2f3f762..05b4cab 100644
+index 2f3f762..9d08a7a 100644
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
-@@ -2927,6 +2927,7 @@ public:
+@@ -76,6 +76,7 @@ extern "C" {volatile uint32_t native_legacy_surfaces[14];}
+ // [9] swaps held back until the GPU had written the frame (the compositor submits the swap when the command buffer is scheduled), [10] total
+ // and [11] longest wait (us), [12] waits that reached 250 ms, [13] waits of 8 ms or more (longer than a refresh at 120 Hz: the frame missed a flip).
+ extern "C" {volatile uint32_t native_legacy_direct[14]; volatile uint64_t native_legacy_last_display_wait;}
++extern "C" { volatile uint32_t native_legacy_layer_flips[native_dpu::kMaxLayers+1u]={}; } // flips by the number of planes they show
+ // Direct scanout v3 (40 u64, backward-compatible prefix [0..34] with v2):
+ // [0]=3; [19..25] active confirmed intervals in units of period; [26..30] 5 paths;
+ // [31] first confirmations; [32] rate changes; [33] invalid clock intervals;
+@@ -2927,6 +2928,7 @@ public:
                  noteScanTaken(request,&scanBlank);
                  native_legacy_swap_stage(1);
                  native_legacy_direct[0]=native_legacy_direct[0]+1;
@@ -10,15 +18,16 @@ index 2f3f762..05b4cab 100644
                  stat(9);note(4,-1,request);noteFlipDelay(request);
                  shadowValid=false;latchRequest=request;transferred=true;
                  latchStart=mach_absolute_time();armLatchTimer(true);
-@@ -3076,6 +3077,7 @@ public:
+@@ -3076,6 +3078,8 @@ public:
                  noteScanTaken(request,scanPage);
                  native_legacy_swap_stage(1);
                  native_legacy_direct[0]=native_legacy_direct[0]+1;countFormat(5);
 +                notePhase1LayersFlip(request,updatedCount);
++                if(activeCount<=native_dpu::kMaxLayers)native_legacy_layer_flips[activeCount]=native_legacy_layer_flips[activeCount]+1;
                  stat(9);note(4,slots[0],request);noteFlipDelay(request);
                  shadowValid=false;latchRequest=request;transferred=true;
                  latchStart=mach_absolute_time();armLatchTimer(true);
-@@ -3101,6 +3103,15 @@ public:
+@@ -3101,6 +3105,15 @@ public:
          mlSyncValidatedState();
          return true;
      }

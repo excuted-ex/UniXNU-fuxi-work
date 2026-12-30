@@ -380,7 +380,7 @@ scan_proc(proc_t p, void *arg)
 			crow.pid = pid;
 			crow.tid = tid;
 			crow.delta_mach = delta;
-			crow.pc = pc;
+			crow.pc = pc ? pc : cont ? (uint64_t)VM_KERNEL_UNSLIDE(FUXI_STRIP_PC(cont)) : 0;	/* a kernel thread: where it goes on */
 			crow.fp = fp;
 			crow.trap = trap;
 			crow.state = st;

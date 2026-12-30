@@ -867,13 +867,28 @@ above in the same change.
   is gone. The camera and the scaler call IOSurface's end of a device write
   (0xfffffe000a336048, upstream f8c830e): NativeMetal keeps its RGB copy of a
   420v surface until the surface's seed moves.
-  latch83, not run yet: `patches/xnu/fuxi-walt-demand.patch` (UniXNU-fuxi
+  latch87, not run yet: `patches/xnu/fuxi-small-cores.patch`. XNU leaves the choice
+  of a cluster for each thread group to a performance controller, and this board
+  has none, so all work from default priority up prefers the A715 cores. In the
+  camera (30 Dec, 8.5 to 8.7 W with or without a log stream) they ran at 1.9 GHz
+  and about 85 %, with the A510 cores mostly at 10 to 35 %. Android's camera on the
+  same phone took about 3.9 W (2.2 W of it assumed from USB, brightness not
+  matched) with the A510 cores at 65 %, the A715 cores at 1.1 GHz, the X3 asleep
+  and every layer on a display plane. `kern.fuxi_small_rule` = 1 lets the default
+  and user-initiated threads of a group prefer the A510 cores while each of them
+  fits there; 2 adds the higher threads of groups that are neither an application
+  nor critical. The default is 0. `kern.fuxi_small_stat` counts the moves,
+  `kern.fuxi_layers` the flips by number of display planes, and `[fuxi-top]` shows
+  where a kernel thread goes on. Host test: `scripts/test-small-cores.py`.
+  latch83: `patches/xnu/fuxi-walt-demand.patch` (UniXNU-fuxi
   night/integration d2d9fc2) keeps the demand of every thread as the stock
   scheduler does. With `kern.fuxi_prime_rule` = 2 the X3 runs only threads that
   need more than 95 % of a gold core, and the governor gives a CPU the speed for a
   task as soon as the task runs there. The default stays 1 (upstream's is 2): the
   X3 for threads that submit GPU work, and for any foreground thread while the GPU
-  is below 25 % busy. The default follows from power and late frames on the phone.
+  is below 25 % busy. On the phone (30 Dec) 2 gave no gain in a scroll (4.7 to
+  4.9 W, 1.3 to 1.5 % late frames with both) and took 0.4 W more in the camera
+  (9.1 against 8.7 W), so the default stays 1.
   Measured on latch82 (30 Dec, 64 s per arm, arms alternated): scrolling takes
   5.22 W with 1.3 % late frames at `kern.fuxi_skin` = 0 and 4.18 W with 4.4 % at 2.
   The camera takes 8.8 W at both 0 and 1, with the case at 45 to 53 C. The default

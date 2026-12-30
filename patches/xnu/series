@@ -12,6 +12,7 @@ fuxi-amp-edge.patch
 fuxi-edge-matrix.patch
 fuxi-edge-prime-cpu.patch
 fuxi-walt-demand.patch
+fuxi-small-cores.patch
 fuxi-cpu-sched-ccidx.patch
 fuxi-jetsam-floor.patch
 fuxi-dataprotect-create.patch

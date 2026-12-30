@@ -1,0 +1,166 @@
+Steer light work to the small cores, as a performance controller does (kern.fuxi_small_rule, boot argument edge-small-rule, default 0).
+
+XNU leaves the choice of a cluster for each thread group to a performance controller, which this board does not have: every bucket from
+default up prefers the P cluster. In the camera (30 Dec 2026) the three A510 cores were mostly 10 to 35 % busy while the A715 cores ran at
+1.9 GHz and about 85 %; Android's camera on the same phone keeps the A510 cores at 65 %, the A715 cores at 1.1 GHz and the X3 asleep.
+sheng_small_tick (thread_group.c) moves a group's bucket to the E cluster while each of its threads fits there, by the demand that
+fuxi-walt-demand.patch measures, through sched_edge_tg_preferred_pset_change, the scheduler's own entry for such a controller.
+
+diff --git a/osfmk/kern/sched_clutch.c b/osfmk/kern/sched_clutch.c
+index 3c2b18e..b1a8ce0 100644
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -1401,6 +1401,13 @@ sched_edge_default_preferred_pset(sched_bucket_t bucket)
+ 	return sched_boot_pset->pset_id;
+ }
+ 
++/* For sheng_small_tick (thread_group.c). */
++pset_id_t
++sheng_edge_default_pset(sched_bucket_t bucket)
++{
++	return sched_edge_default_preferred_pset(bucket);
++}
++
+ /*
+  * sheng: what the two cluster types do for each other, index 0 for an E pset and 1 for a P pset.
+  * sheng_edge_cross_type_steals: threads a pset of that type took from the run queues of a pset of the other type.
+diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
+index c81f094..83adc32 100644
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -367,6 +367,7 @@ static struct {
+ static uint64_t sheng_walt_window_abs;
+ 
+ void sheng_walt_account(thread_t thread, uint64_t now);
++extern void sheng_small_note(thread_t thread, uint32_t util, uint32_t demand);
+ uint32_t sheng_walt_cpu_task_demand(unsigned int cpu);
+ 
+ /* A window of the thread is over: its new demand. */
+@@ -388,6 +389,7 @@ sheng_walt_update(thread_t thread, uint64_t window_abs)
+ 	}
+ 	const uint32_t mean = sum / SHENG_WALT_HIST, demand = mean > util ? mean : util;
+ 	thread->th_walt_demand = (uint16_t)demand;
++	sheng_small_note(thread, util, demand);
+ 	thread->th_walt_big = thread->base_pri >= BASEPRI_DEFAULT &&
+ 	    demand * (thread->th_walt_big ? 1205 : 1078) > SHENG_WALT_GOLD * 1024;
+ }
+diff --git a/osfmk/kern/thread_group.c b/osfmk/kern/thread_group.c
+index c6b09a7..7d00300 100644
+--- a/osfmk/kern/thread_group.c
++++ b/osfmk/kern/thread_group.c
+@@ -65,6 +65,13 @@ struct thread_group {
+ #if CONFIG_SCHED_CLUTCH
+ 	struct sched_clutch     tg_sched_clutch;
+ #endif /* CONFIG_SCHED_CLUTCH */
++#if __AMP__ && CONFIG_SCHED_EDGE
++	/* sheng_small_tick: per scheduling bucket, highest demand of one thread and scaled run time since the last pass */
++	uint16_t                tg_small_peak[TH_BUCKET_SCHED_MAX];
++	uint32_t                tg_small_sum[TH_BUCKET_SCHED_MAX];
++	uint8_t                 tg_small_quiet[TH_BUCKET_SCHED_MAX];
++	uint8_t                 tg_small_on;            /* bitmap of the buckets that prefer the E cluster */
++#endif
+ 	uint8_t                 tg_machine_data[] __attribute__((aligned(TG_MACHINE_DATA_ALIGN_SIZE)));
+ } __attribute__((aligned(8)));
+ 
+@@ -1483,6 +1490,101 @@ sched_perfcontrol_edge_matrix_set(sched_clutch_edge *edge_matrix, bool *edge_cha
+ 	sched_edge_matrix_set(expanded_matrix, edge_changed_per_qos, flags, matrix_order);
+ }
+ 
++#if __AMP__
++/*
++ * sheng: the part of a performance controller that this board lacks. A thread group's bucket prefers the E cluster while each of its
++ * threads fits an E core with room to spare, and goes back to its default cluster as soon as one does not. The demand is the one of
++ * the stock scheduler (sheng_walt_update in sched_prim.c: 0 to 1024, an E core at its highest frequency being 280).
++ *
++ * sheng_small_rule (kern.fuxi_small_rule): 0 off, 1 default and user-initiated threads, 2 also foreground and fixed priority threads of
++ * groups that are neither an application nor critical. Realtime threads keep their group's bucket where it is.
++ */
++#define SHENG_SMALL_PASS_NS     32000000ULL
++#define SHENG_SMALL_FITS        110             /* about 40 % of an E core: move there */
++#define SHENG_SMALL_LEAVES      200             /* about 70 %: move back */
++#define SHENG_SMALL_PASSES      8               /* passes that must fit in a row */
++#define SHENG_SMALL_BUDGET      420             /* sum over all groups, half of the three E cores */
++TUNABLE_WRITEABLE(int, sheng_small_rule, "edge-small-rule", 0);
++uint32_t sheng_small_stat[4];           /* buckets on E now, their demand, moves to E, moves back */
++extern pset_id_t sheng_edge_default_pset(sched_bucket_t bucket);
++
++/* A window of a thread is over. Called at splsched. */
++void
++sheng_small_note(thread_t thread, uint32_t util, uint32_t demand)
++{
++	const sched_bucket_t bucket = thread->th_sched_bucket;
++	struct thread_group *tg = sheng_small_rule ? thread_group_get(thread) : NULL;
++	if (tg == NULL || bucket >= TH_BUCKET_SCHED_MAX) {
++		return;
++	}
++	os_atomic_max(&tg->tg_small_peak[bucket], (uint16_t)(thread->sched_pri >= BASEPRI_RTQUEUES ? 1024 : demand), relaxed);
++	os_atomic_add(&tg->tg_small_sum[bucket], util, relaxed);
++}
++
++/* One pass over the groups at most every SHENG_SMALL_PASS_NS. Called by the CPU frequency thread with nothing held. */
++void
++sheng_small_tick(void)
++{
++	static uint64_t last_abs, pass_abs, window_abs;
++	static bool active;
++	const int rule = sheng_small_rule;
++	const uint64_t now = mach_absolute_time();
++	if (pass_abs == 0) {
++		nanoseconds_to_absolutetime(SHENG_SMALL_PASS_NS, &pass_abs);
++		nanoseconds_to_absolutetime(8000000ULL, &window_abs);
++	}
++	if ((rule == 0 && !active) || now - last_abs < pass_abs) {
++		return;
++	}
++	const uint64_t windows = MAX((now - last_abs) / window_abs, 1);
++	last_abs = now;
++	uint32_t on = 0, load = 0;
++	struct thread_group *tg;
++	lck_mtx_lock(&tg_lock);
++	qe_foreach_element(tg, &tg_queue, tg_queue_chain) {
++		const uint8_t before = tg->tg_small_on;
++		const bool plain = (tg->tg_flags & (THREAD_GROUP_FLAGS_APPLICATION | THREAD_GROUP_FLAGS_CRITICAL | THREAD_GROUP_FLAGS_UI_APP)) == 0;
++		uint8_t after = 0;
++		for (sched_bucket_t bucket = TH_BUCKET_FIXPRI; bucket < TH_BUCKET_SHARE_UT; bucket++) {
++			const uint32_t peak = os_atomic_xchg(&tg->tg_small_peak[bucket], 0, relaxed);
++			const uint32_t mean = (uint32_t)(os_atomic_xchg(&tg->tg_small_sum[bucket], 0, relaxed) / windows);
++			const bool was = (before & (1u << bucket)) != 0;
++			const bool allowed = rule != 0 && (bucket >= TH_BUCKET_SHARE_IN || (rule == 2 && plain));
++			if (!allowed || peak > (was ? SHENG_SMALL_LEAVES : SHENG_SMALL_FITS)) {
++				tg->tg_small_quiet[bucket] = 0;
++				continue;
++			}
++			if (!was && tg->tg_small_quiet[bucket] < SHENG_SMALL_PASSES) {
++				tg->tg_small_quiet[bucket]++;
++				continue;
++			}
++			if (load + mean > SHENG_SMALL_BUDGET) {
++				continue;
++			}
++			load += mean;
++			after = (uint8_t)(after | (1u << bucket));
++		}
++		on += (uint32_t)__builtin_popcount(after);
++		if (after == before) {
++			continue;
++		}
++		pset_id_t preferred[TH_BUCKET_SCHED_MAX];
++		for (sched_bucket_t bucket = TH_BUCKET_FIXPRI; bucket < TH_BUCKET_SCHED_MAX; bucket++) {
++			preferred[bucket] = (after & (1u << bucket)) ? sched_boot_pset->pset_id : sheng_edge_default_pset(bucket);
++		}
++		tg->tg_small_on = after;
++		sheng_small_stat[2] += (uint32_t)__builtin_popcount(after & ~before);
++		sheng_small_stat[3] += (uint32_t)__builtin_popcount(before & ~after);
++		sched_edge_tg_preferred_pset_change(tg, preferred, (before & ~after) ?
++		    (SCHED_PERFCONTROL_PREFERRED_PSET_MIGRATE_RUNNING | SCHED_PERFCONTROL_PREFERRED_PSET_MIGRATE_RUNNABLE) : 0);
++	}
++	lck_mtx_unlock(&tg_lock);
++	sheng_small_stat[0] = on;
++	sheng_small_stat[1] = load;
++	active = rule != 0;
++}
++#endif /* __AMP__ */
++
+ /*
+  * Note this may be called in both preemption enabled context as well as in the
+  * context of the scheduler csw callout / quantum interrupt / timer interrupt

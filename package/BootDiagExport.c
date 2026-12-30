@@ -197,6 +197,49 @@ static const char d_skin_mc[] BDE_DC = "Case temperature in millidegrees C";
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_skin, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_skin, "I", d_skin);
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_skin_mc, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 1, fuxi_sysctl_skin, "I", d_skin_mc);
 
+// Light work on the small cores (thread_group.c, boot argument edge-small-rule): 0 = off, 1 = default and user-initiated threads,
+// 2 = also the higher ones of groups that are neither an application nor critical. The second value counts groups there, their load and moves.
+extern int sheng_small_rule __attribute__((weak_import));
+extern uint32_t sheng_small_stat[4] __attribute__((weak_import));
+static int fuxi_sysctl_small_rule SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    if (!&sheng_small_rule) return ENOENT;
+    int value = sheng_small_rule;
+    if (req->newptr) {
+        const int auth = unixnu_require_root(req);
+        if (auth) return auth;
+    }
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    if (value < 0 || value > 2) return EINVAL;
+    __atomic_store_n(&sheng_small_rule, value, __ATOMIC_RELEASE);
+    return 0;
+}
+static int fuxi_sysctl_small_stat SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&sheng_small_stat) return ENOENT;
+    char row[64];
+    const int n = snprintf(row, sizeof(row), "on=%u load=%u in=%u out=%u", sheng_small_stat[0], sheng_small_stat[1], sheng_small_stat[2], sheng_small_stat[3]);
+    return SYSCTL_OUT(req, row, (size_t)n + 1u);
+}
+static const char d_small_rule[] BDE_DC = "Light work on the small cores: 0 off, 1 default threads, 2 also system threads";
+static const char d_small_stat[] BDE_DC = "Groups on the small cores, their load, moves in and out";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_small_rule, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_small_rule, "I", d_small_rule);
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_small_stat, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_small_stat, "A", d_small_stat);
+
+// Flips by the number of display planes they showed (GopFramebuffer): with one plane the GPU has put the whole frame together.
+extern volatile uint32_t native_legacy_layer_flips[5] __attribute__((weak_import));
+static int fuxi_sysctl_layers SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&native_legacy_layer_flips) return ENOENT;
+    char row[80];
+    const volatile uint32_t *const f = native_legacy_layer_flips;
+    const int n = snprintf(row, sizeof(row), "0:%u 1:%u 2:%u 3:%u 4:%u", f[0], f[1], f[2], f[3], f[4]);
+    return SYSCTL_OUT(req, row, (size_t)n + 1u);
+}
+static const char d_layers[] BDE_DC = "Flips by number of display planes";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_layers, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_layers, "A", d_layers);
+
 // Threads that get the prime core (sched_prim.c, boot argument edge-gpu-render-boost), for comparisons without a reboot:
 // 0 = any foreground thread, 1 = those that submit GPU work, 2 = those whose demand is above a gold core's capacity.
 extern int sheng_edge_gpu_render_boost __attribute__((weak_import));

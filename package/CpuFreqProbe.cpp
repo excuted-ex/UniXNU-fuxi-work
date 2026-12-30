@@ -86,6 +86,7 @@ uint32_t fuxi_mm_rail_clients_mask(void) __attribute__((weak_import));
 extern int sheng_edge_gpu_render_boost __attribute__((weak_import));
 extern uint32_t sheng_walt_cpu_scale[8] __attribute__((weak_import));
 uint32_t sheng_walt_cpu_task_demand(unsigned int cpu) __attribute__((weak_import));
+void sheng_small_tick(void) __attribute__((weak_import));   // osfmk/kern/thread_group.c, fuxi-small-cores.patch
 extern volatile int32_t native_keyboard_hid_stats[6] __attribute__((weak_import));
 extern volatile uint32_t native_thermal_info[9] __attribute__((weak_import));
 extern volatile uint32_t native_thermal_over[3] __attribute__((weak_import));
@@ -1097,6 +1098,7 @@ void governorThread(void *, wait_result_t) {
         const uint64_t t = mach_absolute_time(), dt = t - lastT;
         lastT = t;
         if (!dt) continue;
+        if (&sheng_small_tick) sheng_small_tick();
         const uint32_t powerMode = readPowerMode();
         const bool panelOff = readPanelOff() != 0;
         const uint32_t liveThermLevel = readThermalLevel();
