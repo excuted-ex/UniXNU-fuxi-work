@@ -294,6 +294,7 @@ def check_host_tests():
         tmp = Path(td)
         c_tests = [
             ('thermal_policy_host', [tests_dir / 'thermal_policy_host.c'], ['-I', pkg]),
+            ('camera_clock_host', [tests_dir / 'camera_clock_host.c'], ['-I', pkg]),
             ('thermallevel_host', [tests_dir / 'thermallevel_host.c'], ['-I', pkg]),
             ('battery_snapshot_host', [tests_dir / 'battery_snapshot_host.c', pkg / 'ShengBattmgr.c'], ['-I', pkg]),
             ('charge_auth_host', [tests_dir / 'charge_auth_host.c', pkg / 'ShengChargeAuth.c'], ['-I', pkg]),

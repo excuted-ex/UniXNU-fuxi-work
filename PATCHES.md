@@ -867,6 +867,15 @@ above in the same change.
   is gone. The camera and the scaler call IOSurface's end of a device write
   (0xfffffe000a336048, upstream f8c830e): NativeMetal keeps its RGB copy of a
   420v surface until the surface's seed moves.
+  latch88, not run yet: `kern.fuxi_cpu_camera` = 1 sets the CPU speeds by the
+  stock software's rule while the camera is on (`package/CameraClock.h`): 1.25
+  times the demand, 1.27, 1.56 and 1.73 GHz for a CPU that is busy all the time,
+  no UI floor. Ours goes to the highest speed from 70 % busy on, and the frame
+  floors hold it there. The first 3 s after opening keep our rule; the stock
+  software also opens the camera at the top. The rule covers the camera alone,
+  because the whole stock governor (latch52, 29 Dec) made app launches take 1.4 s
+  instead of 0.8 s. The default is 0. `fuxi-small-cores.patch` now moves at the
+  stock software's limits for the A510 cores (51 and 61 % of a core).
   latch87, not run yet: `patches/xnu/fuxi-small-cores.patch`. XNU leaves the choice
   of a cluster for each thread group to a performance controller, and this board
   has none, so all work from default priority up prefers the A715 cores. In the

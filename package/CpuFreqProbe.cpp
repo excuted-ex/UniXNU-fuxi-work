@@ -53,6 +53,7 @@
 #include "ThermalProbe.h"
 #include "ThermalPolicy.h"
 #include "ThermalSkin.h"
+#include "CameraClock.h"
 
 extern "C" {
 char native_cpufreq_row[120];
@@ -82,6 +83,7 @@ volatile unsigned fuxi_cpu_ui_floors = SHENG_UI_FLOORS_DEFAULT;   // kern.fuxi_c
 volatile unsigned fuxi_skin_mode;            // kern.fuxi_skin: CPU limits by case temperature (ThermalSkin.h fuxi_skin_scene)
 volatile int32_t native_fuxi_skin_mc = THERMAL_NONE;               // case temperature in millidegrees C, from ShengBattery
 uint32_t fuxi_mm_rail_clients_mask(void) __attribute__((weak_import));
+volatile unsigned fuxi_cpu_camera;            // kern.fuxi_cpu_camera: the stock CPU speeds while the camera is on (CameraClock.h)
 // osfmk/kern/sched_prim.c, fuxi-walt-demand.patch: demand and capacity count from 0 to 1024, the prime core at its highest speed.
 extern int sheng_edge_gpu_render_boost __attribute__((weak_import));
 extern uint32_t sheng_walt_cpu_scale[8] __attribute__((weak_import));
@@ -1232,6 +1234,12 @@ void governorThread(void *, wait_result_t) {
         const bool uiEff = !gThermalLegacy && gUiEffEnabled && !panelOff;
         const uint32_t uiFloors = fuxi_cpu_ui_floors;
         const bool cameraOn = &fuxi_mm_rail_clients_mask && (fuxi_mm_rail_clients_mask() & 1u);   // FUXI_MM_CLIENT_CAMERA
+        static struct fuxi_camclk camClk;
+        const uint32_t camRan[3] = {ready[0] ? levelKHz(gLevels[0], cur[0]) : 0u, ready[1] ? levelKHz(gLevels[1], cur[1]) : 0u,
+                                    ready[2] ? levelKHz(gLevels[2], cur[2]) : 0u};
+        uint32_t camBusy[FUXI_CAMCLK_CPUS];
+        for (unsigned c = 0; c < FUXI_CAMCLK_CPUS; ++c) camBusy[c] = c < kCpus ? (uint32_t)cpuBusy[c] : 0u;
+        const bool camStock = fuxi_camclk_step(&camClk, fuxi_cpu_camera != 0, cameraOn && !panelOff ? 1 : 0, ns, camRan, camBusy) != 0;
         uint32_t skinKHz[FUXI_SKIN_DOMAINS];
         fuxi_skin_update(&skinSt, __atomic_load_n(&native_fuxi_skin_mc, __ATOMIC_ACQUIRE),
                          fuxi_skin_scene(fuxi_skin_mode, cameraOn ? 1 : 0), skinKHz);
@@ -1343,6 +1351,11 @@ void governorThread(void *, wait_result_t) {
                     while (want < effMax && (uint64_t)l.khz[want] * 100ull < (uint64_t)l.khz[effMax] * 75ull) ++want;
                 }
             }
+            if (camStock) {
+                const uint32_t khz = fuxi_camclk_khz(&camClk, d, camBusy, boost ? 1 : 0);
+                want = 0;
+                while (want < effMax && l.khz[want] < khz) ++want;
+            }
             if (want > effMax) want = effMax;
             // On SM8550 VDD_APC1 is shared by d1 (4xGold) and d2 (1xX3): voting d2 3187.2 MHz turbo
             // while >= 2 Gold cores are active never delivers 3187 MHz, only lifts Gold voltage/clocks
@@ -1358,7 +1371,7 @@ void governorThread(void *, wait_result_t) {
                               &sheng_thermal_boost_snapshot ? &tsnap : nullptr, tsnapHave) &&
                 !d2MultiGoldRailBlock && !((gameKneeActive || antiLmhActive) && d > 0u);
             const uint64_t boostBusyMin = (!gThermalLegacy && d == 2) ? 750ull : 900ull;
-            if (boostAllowed && busy[d] >= boostBusyMin)
+            if (boostAllowed && busy[d] >= boostBusyMin && !camStock)
                 want = l.count;
             // Monotonic active thermal ceiling applied AFTER boostAllowed (verified via fresh snapshot).
             bool thermalUrgent = false;
@@ -1446,7 +1459,8 @@ void governorThread(void *, wait_result_t) {
                 cur[d] = want; downNs[d] = 0; setLevel(d, want); ++changes[d];
             } else if (want < cur[d]) {
                 downNs[d] += ns;
-                const uint64_t downHoldNs = (!gThermalLegacy && heavyFraming && d == 2) ? 160000000ull : 64000000ull;
+                const uint64_t downHoldNs = camStock ? FUXI_CAMCLK_DOWN_NS :
+                    (!gThermalLegacy && heavyFraming && d == 2) ? 160000000ull : 64000000ull;
                 const bool forceDrop = (cur[d] == l.count && !boostAllowed) ||
                                        thermalUrgent ||
                                        (cur[d] > effMax && !(cur[d] == l.count && boostAllowed));

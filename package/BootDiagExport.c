@@ -197,6 +197,25 @@ static const char d_skin_mc[] BDE_DC = "Case temperature in millidegrees C";
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_skin, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_skin, "I", d_skin);
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_skin_mc, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 1, fuxi_sysctl_skin, "I", d_skin_mc);
 
+// The stock CPU speeds while the camera is on (CameraClock.h): 0 = off, 1 = on.
+extern volatile unsigned fuxi_cpu_camera __attribute__((weak_import));
+static int fuxi_sysctl_cpu_camera SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    if (!&fuxi_cpu_camera) return ENOENT;
+    int value = (int)fuxi_cpu_camera;
+    if (req->newptr) {
+        const int auth = unixnu_require_root(req);
+        if (auth) return auth;
+    }
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    if (value < 0 || value > 1) return EINVAL;
+    fuxi_cpu_camera = (unsigned)value;
+    return 0;
+}
+static const char d_cpu_camera[] BDE_DC = "Stock CPU speeds while the camera is on";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_cpu_camera, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_cpu_camera, "I", d_cpu_camera);
+
 // Light work on the small cores (thread_group.c, boot argument edge-small-rule): 0 = off, 1 = default and user-initiated threads,
 // 2 = also the higher ones of groups that are neither an application nor critical. The second value counts groups there, their load and moves.
 extern int sheng_small_rule __attribute__((weak_import));

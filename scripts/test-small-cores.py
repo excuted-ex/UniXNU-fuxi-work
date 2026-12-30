@@ -52,7 +52,7 @@ int main(void) {
     pass(&df, 5, 50); assert(groups[0].pset[3] == 1);                           /* not at once */
     pass(&df, 6, 50); assert(groups[0].pset[3] == 0 && groups[0].options == 0); /* light: E */
     assert(groups[0].pset[0] == 1);                                             /* rule 1 leaves fixed priority alone */
-    pass(&df, 3, 180); assert(groups[0].pset[3] == 0);                          /* between the limits: stays */
+    pass(&df, 3, 160); assert(groups[0].pset[3] == 0);                          /* between the limits: stays */
     pass(&df, 1, 260); assert(groups[0].pset[3] == 1 && groups[0].options == 3);/* too heavy: back in one pass, with its threads */
     pass(&df, 20, 150); assert(groups[0].pset[3] == 1);                         /* between the limits: stays on P */
     sheng_small_rule = 2;

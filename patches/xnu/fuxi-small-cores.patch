@@ -76,8 +76,8 @@ index c6b09a7..7d00300 100644
 + * groups that are neither an application nor critical. Realtime threads keep their group's bucket where it is.
 + */
 +#define SHENG_SMALL_PASS_NS     32000000ULL
-+#define SHENG_SMALL_FITS        110             /* about 40 % of an E core: move there */
-+#define SHENG_SMALL_LEAVES      200             /* about 70 %: move back */
++#define SHENG_SMALL_FITS        143             /* move there; stock sched_early_downmigrate of the A510 cores, 51 % */
++#define SHENG_SMALL_LEAVES      171             /* move back; stock sched_early_upmigrate, what an A510 core does at 1228.8 MHz, 61 % */
 +#define SHENG_SMALL_PASSES      8               /* passes that must fit in a row */
 +#define SHENG_SMALL_BUDGET      420             /* sum over all groups, half of the three E cores */
 +TUNABLE_WRITEABLE(int, sheng_small_rule, "edge-small-rule", 0);
