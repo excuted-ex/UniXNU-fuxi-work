@@ -386,6 +386,12 @@ above in the same change.
   Maps, Safari and App Store were still refused on two boots in a row (lsd 1.2 s
   of CPU). A normal boot opened all six (lsd 41 s). The store is still deleted
   at every boot.
+  latch99: the store stays. The apps had been copied into Data on 24 Dec but
+  never installed, because the Data seed says the migration of this build is
+  done. With an older LastSystemVersion iOS ran SystemAppMigrator once (30 Dec,
+  latch97 with other boot switches): 49 of 52 apps installed. The next start
+  with `ls-keep=1` and without the union opened 7 of 7 tested apps (lsd 2.3 s).
+  Built in now: `staged-apps=1 owner-staged-apps=0 ls-keep=1`.
   latch35: FuxiCamera 3dd6e44 (#112) -> 76a4c1c (#113). Device result of
   3dd6e44 (latch33 camera image): preview stays green. IFE ran 603 frames, but
   the IPE finished exactly 3 jobs per session start (15 in 5 starts), then
