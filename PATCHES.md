@@ -906,6 +906,16 @@ above in the same change.
   sustained power target (3.6 W, the unit is inferred) for its whole package, so
   short bursts stay fast; ours had frequency limits only. The default is 0, no
   budget. The value to use has to be measured first.
+  latch97, not run yet: `kern.fuxi_cpu_camera` = 2, the new default, adds the stock
+  software's hints for a burst (vendor/etc/powerhint.xml): every cluster at its top
+  for the first 3 s of the camera (0x1337, camera open) and at least 2189 MHz for the
+  A715 cores for 2 s after a lens change (0x1345, "SAT ZOOM"). Setting 1 had neither,
+  and it was never measured during a lens change. In the logs of latch78 to latch85
+  the preview fell from 30 to 18 to 22 frames per second for 0.6 to 1.5 s after a
+  change and iOS ran out of its 8 preview buffers; those images had no such rule,
+  so the rule cannot be the only cause. `patches/drivers/fuxi-camera-lens-event.patch`
+  reports the change, and `[fuxi-lens]` in the kernel log says how busy the CPUs and
+  the GPU were during it. The thermal limits still come after the minimum.
   latch88, on by default since latch92: `kern.fuxi_cpu_camera` = 1 sets the CPU speeds by the
   stock software's rule while the camera is on (`package/CameraClock.h`): 1.25
   times the demand, 1.27, 1.56 and 1.73 GHz for a CPU that is busy all the time,

@@ -245,7 +245,7 @@ static int fuxi_sysctl_power_stat SYSCTL_HANDLER_ARGS {
 static const char d_power_stat[] BDE_DC = "The CPUs' estimated power and voltage table";
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_power_stat, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_power_stat, "A", d_power_stat);
 
-// The stock CPU speeds while the camera is on (CameraClock.h): 0 = off, 1 = on.
+// The stock CPU speeds while the camera is on (CameraClock.h): 0 = off, 1 = on, 2 = also the bursts of opening and lens changes.
 extern volatile unsigned fuxi_cpu_camera __attribute__((weak_import));
 static int fuxi_sysctl_cpu_camera SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
@@ -257,7 +257,7 @@ static int fuxi_sysctl_cpu_camera SYSCTL_HANDLER_ARGS {
     }
     const int error = sysctl_handle_int(oidp, &value, 0, req);
     if (error || !req->newptr) return error;
-    if (value < 0 || value > 1) return EINVAL;
+    if (value < 0 || value > 2) return EINVAL;
     fuxi_cpu_camera = (unsigned)value;
     return 0;
 }

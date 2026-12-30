@@ -87,7 +87,10 @@ uint32_t fuxi_mm_rail_clients_mask(void) __attribute__((weak_import));
 volatile unsigned fuxi_power_budget_mw;       // kern.fuxi_power_budget: PowerBudget.h
 volatile unsigned fuxi_power_mw[3];           // kern.fuxi_power_stat: the estimate by domain, averaged
 volatile unsigned fuxi_power_effort = FUXI_PB_ONE;
-volatile unsigned fuxi_cpu_camera = 1;        // kern.fuxi_cpu_camera: the stock CPU speeds while the camera is on (CameraClock.h)
+volatile unsigned fuxi_cpu_camera = 2;        // kern.fuxi_cpu_camera: the stock CPU speeds while the camera is on (CameraClock.h), 2 = also its bursts
+static volatile uint32_t gLensEvents;
+extern "C" void fuxi_camera_lens_event(void);
+extern "C" void fuxi_camera_lens_event(void) { __atomic_add_fetch(&gLensEvents, 1u, __ATOMIC_RELAXED); }   // FuxiCamera, fuxi-camera-lens-event.patch
 // osfmk/kern/sched_prim.c, fuxi-walt-demand.patch: demand and capacity count from 0 to 1024, the prime core at its highest speed.
 extern int sheng_edge_gpu_render_boost __attribute__((weak_import));
 extern uint32_t sheng_walt_cpu_scale[8] __attribute__((weak_import));
@@ -104,6 +107,7 @@ extern volatile uint32_t native_external_display_active __attribute__((weak_impo
 extern volatile uint32_t sheng_thermal_pressure_level __attribute__((weak_import));
 extern volatile uint32_t sheng_sched_low_power __attribute__((weak_import));
 extern volatile uint32_t sheng_gpu_busy_pm __attribute__((weak_import));
+extern volatile uint32_t native_gpu_dcvs[15] __attribute__((weak_import));   // [1] = the level (GpuPowerProbe.cpp)
 extern void sheng_wifi_awdl_panel_power(int on) __attribute__((weak_import));
 extern int sheng_edge_prime_cpu __attribute__((weak_import));
 bool sheng_sched_has_active_gpu_render(void) __attribute__((weak_import));
@@ -967,6 +971,31 @@ void quiesceForSleep() {
     }
 }
 
+// One log line per lens change: how busy the CPUs and the GPU were, and at which speed. It says what held the preview up.
+void lensReport(bool active, uint64_t ns, const uint32_t ranKHz[3], const uint32_t busyPm[kCpus], uint32_t gpuPm) {
+    static uint64_t span, khz[3], busy[3], full[3], gpu, gpuLevel;
+    if (active) {
+        const uint64_t us = ns / 1000u;
+        span += us;
+        for (unsigned d = 0; d < 3; ++d) {
+            uint32_t top = 0;
+            for (unsigned c = kDomainFirstCpu[d]; c < kDomainFirstCpu[d] + kDomainCpus[d]; ++c) if (busyPm[c] > top) top = busyPm[c];
+            khz[d] += us * (ranKHz[d] / 1000u);
+            busy[d] += us * top;
+            if (top >= 900u) full[d] += us;
+        }
+        gpu += us * gpuPm;
+        gpuLevel += &native_gpu_dcvs ? us * native_gpu_dcvs[1] : 0u;
+        return;
+    }
+    if (!span) return;
+    printf("[fuxi-lens] %llu ms: MHz %llu/%llu/%llu, busiest CPU %llu/%llu/%llu pm, full %llu/%llu/%llu %%, GPU %llu pm, level x10 %llu\n",
+           span / 1000u, khz[0] / span, khz[1] / span, khz[2] / span, busy[0] / span, busy[1] / span, busy[2] / span,
+           full[0] * 100u / span, full[1] * 100u / span, full[2] * 100u / span, gpu / span, gpuLevel * 10u / span);
+    span = gpu = gpuLevel = 0;
+    for (unsigned d = 0; d < 3; ++d) khz[d] = busy[d] = full[d] = 0;
+}
+
 void governorThread(void *, wait_result_t) {
     uint64_t lastIdle[kCpus] = {}, lastT = mach_absolute_time();
     for (unsigned c = 0; c < kCpus; ++c) lastIdle[c] = sheng_cpu_idle_mach((int)c);
@@ -1246,6 +1275,8 @@ void governorThread(void *, wait_result_t) {
         uint32_t camBusy[FUXI_CAMCLK_CPUS];
         for (unsigned c = 0; c < FUXI_CAMCLK_CPUS; ++c) camBusy[c] = c < kCpus ? (uint32_t)cpuBusy[c] : 0u;
         const bool camStock = fuxi_camclk_step(&camClk, fuxi_cpu_camera != 0, cameraOn && !panelOff ? 1 : 0, ns, camRan, camBusy) != 0;
+        const bool lensChange = fuxi_camclk_lens(&camClk, __atomic_load_n(&gLensEvents, __ATOMIC_RELAXED), ns) != 0;
+        lensReport(lensChange, ns, camRan, camBusy, gpuBusyPm);
         static struct fuxi_power_budget budget = {0, FUXI_PB_ONE};
         static uint64_t domainUw[3];
         uint32_t cpuUw = 0;
@@ -1376,6 +1407,8 @@ void governorThread(void *, wait_result_t) {
                 want = 0;
                 while (want < effMax && l.khz[want] < khz) ++want;
             }
+            const uint32_t burstKHz = fuxi_camclk_burst_khz(&camClk, fuxi_cpu_camera, d);
+            while (want < effMax && l.khz[want] < burstKHz) ++want;
             if (want > effMax) want = effMax;
             // On SM8550 VDD_APC1 is shared by d1 (4xGold) and d2 (1xX3): voting d2 3187.2 MHz turbo
             // while >= 2 Gold cores are active never delivers 3187 MHz, only lifts Gold voltage/clocks

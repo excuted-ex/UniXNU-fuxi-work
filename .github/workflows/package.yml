@@ -215,6 +215,9 @@ jobs:
       - name: "Camera: telephoto not kept out by an old near focus"
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-tele-range.patch"
 
+      - name: "Camera: tell the CPU governor about a lens change"
+        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-lens-event.patch"
+
       - name: patch FuxiFtsTouch report rate switch
         run: git -C device/drivers/FuxiFtsTouch apply --verbose "$PWD/device/patches/drivers/fuxi-fts-touch-report-rate.patch"
 

@@ -28,6 +28,26 @@ int main(void)
     for (int i = 0; i < 5; ++i) fuxi_camclk_step(&s, 1, 1, 8000000, ran, busy);
     assert(fuxi_camclk_khz(&s, 1, busy, 0) == 537600);
     assert(!fuxi_camclk_step(&s, 1, 0, 8000000, ran, busy) && !fuxi_camclk_step(&s, 1, 1, 8000000, ran, busy)); /* closed and opened again */
+    /* setting 2: the top while the camera opens, a gold minimum for 2 s after a lens change */
+    struct fuxi_camclk b = {0};
+    assert(!fuxi_camclk_step(&b, 1, 0, 8000000, ran, busy) && !fuxi_camclk_lens(&b, 1, 8000000));       /* no camera: no burst */
+    assert(fuxi_camclk_burst_khz(&b, 2, 1) == 0);
+    fuxi_camclk_step(&b, 1, 1, 8000000, ran, busy);
+    assert(!fuxi_camclk_lens(&b, 1, 8000000));                          /* the event from before was used up */
+    assert(fuxi_camclk_burst_khz(&b, 2, 0) == UINT32_MAX && fuxi_camclk_burst_khz(&b, 1, 0) == 0);
+    for (int i = 0; i < 400; ++i) { fuxi_camclk_step(&b, 1, 1, 8000000, ran, busy); fuxi_camclk_lens(&b, 1, 8000000); }
+    assert(fuxi_camclk_burst_khz(&b, 2, 1) == 0);                       /* a steady preview */
+    int lens = 0;
+    fuxi_camclk_step(&b, 1, 1, 8000000, ran, busy);
+    while (fuxi_camclk_lens(&b, 2, 8000000)) {
+        assert(fuxi_camclk_burst_khz(&b, 2, 1) == 2188800 && fuxi_camclk_burst_khz(&b, 2, 0) == 0 && fuxi_camclk_burst_khz(&b, 2, 2) == 0);
+        assert(fuxi_camclk_burst_khz(&b, 1, 1) == 0);
+        fuxi_camclk_step(&b, 1, 1, 8000000, ran, busy); ++lens;
+    }
+    assert(lens == 250);
+    fuxi_camclk_lens(&b, 3, 8000000);
+    fuxi_camclk_step(&b, 1, 0, 8000000, ran, busy);
+    assert(!fuxi_camclk_lens(&b, 3, 8000000));                          /* closed in the middle of a change */
     puts("camera clock: ok");
     return 0;
 }

@@ -1,0 +1,135 @@
+diff --git a/include/FuxiAppleH16Abi.h b/include/FuxiAppleH16Abi.h
+index 32b21f2..da41cf7 100644
+--- a/include/FuxiAppleH16Abi.h
++++ b/include/FuxiAppleH16Abi.h
+@@ -841,6 +841,7 @@ typedef struct FuxiH16Ops {
+ 
+     int      (*set_ois_mode)(void *ctx, uint32_t stream_idx, QcomCamOisMode mode);
+     int      (*set_ois_gyro_role)(void *ctx, uint32_t stream_idx, int is_master);
++    void     (*lens_changed)(void *ctx);      /* another camera of a group leads from now on */
+     int      (*read_ois_hall)(void *ctx, uint32_t stream_idx, QcomCamOisHallBatch *out);
+     int      (*read_motion)(void *ctx, uint32_t stream_idx, QcomCamMotionBatch *out);
+     int      (*set_eis_enable)(void *ctx, uint32_t stream_idx, int enable);
+diff --git a/kernel/FuxiAppleH16CamIn.cpp b/kernel/FuxiAppleH16CamIn.cpp
+index 9935a78..189c4e1 100644
+--- a/kernel/FuxiAppleH16CamIn.cpp
++++ b/kernel/FuxiAppleH16CamIn.cpp
+@@ -87,6 +87,12 @@ extern "C" __attribute__((weak, noinline)) void native_adreno_note_device_write(
+     (void)first_pa;
+ }
+ 
++/* A camera starts or another one leads from now on. The board package's definition overrides this and raises the CPU speeds. */
++extern "C" __attribute__((weak, noinline)) void fuxi_camera_lens_event(void)
++{
++    __asm__ volatile("");
++}
++
+ /* Optional V57AP planar IOSurface getters (overridden by strong board fixture symbols). */
+ #ifndef QCOM_CAM_HOST_PLANE_GETTERS_DEFINED
+ __attribute__((weak, noinline)) uint64_t fuxi_surface_plane_offset(OSObject *surface, uint32_t plane)
+@@ -513,7 +519,12 @@ int opsChannelProbed(void *, uint32_t ch, uint32_t *out_chip_id)
+ 
+ int opsGetEeprom(void *, QcomCamSensorId sid, QcomCamEepromCal *out) { return qcom_camera_get_eeprom(sid, out); }
+ int opsGetLsc(void *, QcomCamSensorId sid, QcomCamLscTable *out)     { return qcom_camera_get_lsc(sid, out); }
+-int opsStartStream(void *, uint32_t st, QcomCamModeId mode)          { return qcom_camera_start_stream(st, mode); }
++void opsLensChanged(void *)                                          { fuxi_camera_lens_event(); }
++int opsStartStream(void *, uint32_t st, QcomCamModeId mode)
++{
++    opsLensChanged(nullptr);
++    return qcom_camera_start_stream(st, mode);
++}
+ void opsStopStream(void *, uint32_t st)                              { qcom_camera_stop_stream(st); }
+ int opsSetMode(void *, uint32_t st, QcomCamModeId mode)              { return qcom_camera_set_mode(st, mode); }
+ int opsSetFocusAuto(void *, uint32_t st, int en)                     { return qcom_camera_set_focus_auto(st, en); }
+@@ -1682,6 +1693,7 @@ public:
+         ops.set_manual_awb     = opsSetManualAwb;
+         ops.set_ois_mode       = opsSetOisMode;
+         ops.set_ois_gyro_role  = opsSetOisGyroRole;
++        ops.lens_changed       = opsLensChanged;
+         ops.read_ois_hall      = opsReadOisHall;
+         ops.set_eis_enable     = opsSetEisEnable;
+         ops.set_isp_quality    = opsSetIspQuality;
+diff --git a/src/FuxiAppleH16Abi.c b/src/FuxiAppleH16Abi.c
+index 62e8af6..c2e075f 100644
+--- a/src/FuxiAppleH16Abi.c
++++ b/src/FuxiAppleH16Abi.c
+@@ -1877,6 +1877,13 @@ static void ctrl_apply_frame_skip(FuxiH16Controller *ctrl, uint32_t ch, uint32_t
+     if (ctrl->ops.set_frame_skip != NULL) (void)ctrl->ops.set_frame_skip(ctrl->ops.ctx, stream_idx, skip);
+ }
+ 
++static void ctrl_set_group_primary(FuxiH16Controller *ctrl, uint32_t g, uint32_t ch)
++{
++    const int changed = ctrl->multicam_group_primary[g] != (uint8_t)ch;
++    ctrl->multicam_group_primary[g] = (uint8_t)ch;
++    if (changed && ctrl->ops.lens_changed != NULL) ctrl->ops.lens_changed(ctrl->ops.ctx);
++}
++
+ static void ctrl_clear_secondary_config(FuxiH16Controller *ctrl, uint32_t ch_mask)
+ {
+     for (uint32_t c = 0U; c < FUXI_H16_MAX_CHANNELS; ++c) {
+@@ -4343,7 +4350,7 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
+             if (pri_ch < FUXI_H16_MAX_CHANNELS) {
+                 for (uint32_t g = 0U; g < 3U; ++g) {
+                     if ((ctrl->multicam_group_masks[g] & (1U << pri_ch)) != 0U) {
+-                        ctrl->multicam_group_primary[g] = (uint8_t)pri_ch;
++                        ctrl_set_group_primary(ctrl, g, pri_ch);
+                     }
+                 }
+             }
+@@ -4362,13 +4369,13 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
+                 int matched = 0;
+                 for (uint32_t g = 0U; g < 3U; ++g) {
+                     if ((ctrl->multicam_group_masks[g] & (1U << pri_ch)) != 0U) {
+-                        ctrl->multicam_group_primary[g] = (uint8_t)pri_ch;
++                        ctrl_set_group_primary(ctrl, g, pri_ch);
+                         ctrl_apply_group_config(ctrl, ctrl->multicam_group_masks[g], pri_ch, buf, size);
+                         matched = 1;
+                     }
+                 }
+                 if (!matched && ctrl->multicam_num_groups > 0U) {
+-                    ctrl->multicam_group_primary[0] = (uint8_t)pri_ch;
++                    ctrl_set_group_primary(ctrl, 0U, pri_ch);
+                 }
+             }
+         }
+diff --git a/tests/h16_camin_abi_host.c b/tests/h16_camin_abi_host.c
+index 163ff7f..0d842c1 100644
+--- a/tests/h16_camin_abi_host.c
++++ b/tests/h16_camin_abi_host.c
+@@ -1231,6 +1231,9 @@ static void test_gdc_rect_max_strength_and_af_mod(void)
+     free(ctrl);
+ }
+ 
++static uint32_t g_lens_changes;
++static void count_lens_change(void *ctx) { (void)ctx; g_lens_changes++; }
++
+ static void test_multicam_sync_meta_and_0x3406(void)
+ {
+     FuxiH16Controller *ctrl = (FuxiH16Controller *)calloc(1U, sizeof(*ctrl));
+@@ -1246,6 +1249,8 @@ static void test_multicam_sync_meta_and_0x3406(void)
+     mc.groups[0].ch_mask = (1U << FUXI_H16_CH_REAR_WIDE) | (1U << FUXI_H16_CH_REAR_ULTRAWIDE);
+     assert(fuxi_h16_ctrl_create_multicam(ctrl, &mc) == FUXI_H16_RC_SUCCESS);
+     assert(ctrl->multicam_group_primary[0] == FUXI_H16_CH_REAR_WIDE);
++    ctrl->ops.lens_changed = count_lens_change;
++    g_lens_changes = 0U;
+ 
+     /* CISP 0x3406 SetGroupMasterConfiguration switches primary -> ch4, then back -> ch0 */
+     uint8_t b3406[88];
+@@ -1257,6 +1262,9 @@ static void test_multicam_sync_meta_and_0x3406(void)
+     assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, b3406, sizeof(b3406), &st) == FUXI_H16_RC_SUCCESS);
+     assert(st == FUXI_H16_CISP_STATUS_OK && ctrl->last_cmd_unhandled == 0U);
+     assert(ctrl->multicam_group_primary[0] == FUXI_H16_CH_REAR_ULTRAWIDE);
++    assert(g_lens_changes == 1U);
++    assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, b3406, sizeof(b3406), &st) == FUXI_H16_RC_SUCCESS);
++    assert(g_lens_changes == 1U); /* the same camera again is no change */
+ 
+     /* CISP 0x013a switches primary back -> ch0 */
+     uint8_t b013a[16];
+@@ -1267,6 +1275,7 @@ static void test_multicam_sync_meta_and_0x3406(void)
+     assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, b013a, sizeof(b013a), &st) == FUXI_H16_RC_SUCCESS);
+     assert(st == FUXI_H16_CISP_STATUS_OK && ctrl->last_cmd_unhandled == 0U);
+     assert(ctrl->multicam_group_primary[0] == FUXI_H16_CH_REAR_WIDE);
++    assert(g_lens_changes == 2U);
+ 
+     /* Simulate ch0 & ch4 both streaming and verify paired Slot 0 +0x1F8 & +0x153 */
+     ctrl->streaming_mask = (1U << FUXI_H16_CH_REAR_WIDE) | (1U << FUXI_H16_CH_REAR_ULTRAWIDE);
