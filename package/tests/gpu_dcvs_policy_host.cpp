@@ -57,7 +57,7 @@ void test_fx_t13_floor_span_anti_dilution() {
     const ShengGpuDcvsInput in = {
         1u, 0u, s2.span_active, true, true,
         s2.sum_busy, s2.sum_ns, s2.need_mhz, s2.need_mhz, 0ull, 0ull, UINT64_MAX,
-        false, false, 45000
+        false, false, 45000, 0u, 0u
     };
     const ShengGpuDcvsDecision dec = sheng_gpu_dcvs_decide(&cfg, &in, &st);
     assert(dec.want == 4u); // L4 = 401 MHz
@@ -75,7 +75,7 @@ void test_fx_t13_floor_span_anti_dilution() {
     const ShengGpuDcvsInput in2 = {
         4u, 1u, s3.span_active, true, true,
         s3.sum_busy, s3.sum_ns, s3.need_mhz, s3.need_mhz, 0ull, 0ull, UINT64_MAX,
-        false, false, 46000
+        false, false, 46000, 0u, 0u
     };
     const ShengGpuDcvsDecision dec2 = sheng_gpu_dcvs_decide(&cfg, &in2, &st);
     assert(dec2.want == SHENG_GPU_TOP); // >= 85% busy -> L8 (680 MHz)
@@ -161,7 +161,7 @@ void test_ios_vs_macos_display_wake_defaults() {
     const ShengGpuDcvsInput dispIn = {
         1u, 0u, 1u, true, true,
         5ull * kMs, 16ull * kMs, 137ull, 137ull, 0ull, 0ull, 4ull * kMs,
-        false, false, 50000
+        false, false, 50000, 0u, 0u
     };
     const ShengGpuDcvsDecision dispDec = sheng_gpu_dcvs_decide(&iosRender, &dispIn, &st);
     assert(dispDec.want == SHENG_GPU_TOP);
@@ -198,7 +198,7 @@ void test_poll_intervals_and_thermal_envelope() {
     ShengGpuDcvsInput hotIn = {
         8u, 0u, 7u, true, true,
         15ull * kMs, 16ull * kMs, 1200ull, 1200ull, 0ull, 0ull, UINT64_MAX,
-        false, false, 95000
+        false, false, 95000, 0u, 0u
     };
     ShengGpuDcvsDecision dec = sheng_gpu_dcvs_decide(&cfg, &hotIn, &st);
     assert(st.cooling && dec.cooling_sample && dec.want == 1u);
@@ -226,7 +226,7 @@ void test_fx_t16_idle_compositor_no_wake_boost() {
     const ShengGpuDcvsInput lightFlip = {
         1u, 0u, 7u, true, true,
         1514000ull, 48ull * kMs, 14ull, 14ull, 0ull, 0ull, 4ull * kMs,
-        false, false, 45000
+        false, false, 45000, 0u, 0u
     };
     ShengGpuDcvsDecision dec = sheng_gpu_dcvs_decide(&cfg, &lightFlip, &st);
     assert(dec.want == 1u);
@@ -236,7 +236,7 @@ void test_fx_t16_idle_compositor_no_wake_boost() {
     const ShengGpuDcvsInput zeroWake = {
         1u, 0u, 1u, true, true,
         0ull, 16ull * kMs, 0ull, 0ull, 0ull, 0ull, 4ull * kMs,
-        false, true, 45000
+        false, true, 45000, 0u, 0u
     };
     dec = sheng_gpu_dcvs_decide(&cfg, &zeroWake, &st);
     assert(dec.want == 1u);
@@ -246,7 +246,7 @@ void test_fx_t16_idle_compositor_no_wake_boost() {
     const ShengGpuDcvsInput realBusy = {
         1u, 0u, 1u, true, true,
         1400000ull, 16ull * kMs, 38ull, 38ull, 0ull, 0ull, 4ull * kMs,
-        false, false, 45000
+        false, false, 45000, 0u, 0u
     };
     dec = sheng_gpu_dcvs_decide(&cfg, &realBusy, &st);
     assert(dec.want == SHENG_GPU_TOP);
@@ -256,7 +256,7 @@ void test_fx_t16_idle_compositor_no_wake_boost() {
     const ShengGpuDcvsInput heavyJob = {
         1u, 0u, 1u, true, true,
         4200000ull, 100ull * kMs, 18ull, 18ull, 0ull, 0ull, 4ull * kMs,
-        false, false, 45000
+        false, false, 45000, 0u, 0u
     };
     dec = sheng_gpu_dcvs_decide(&cfg, &heavyJob, &st);
     assert(dec.want == SHENG_GPU_TOP);
@@ -266,15 +266,39 @@ void test_fx_t16_idle_compositor_no_wake_boost() {
     const ShengGpuDcvsInput realWake = {
         1u, 0u, 1u, true, true,
         1500000ull, 16ull * kMs, 41ull, 41ull, 0ull, 0ull, UINT64_MAX,
-        false, true, 45000
+        false, true, 45000, 0u, 0u
     };
     dec = sheng_gpu_dcvs_decide(&cfg, &realWake, &st);
     assert(dec.want == 7u && dec.reason == 6u);
 }
 
+// ShengGpuDevfreq: one decision every 50 ms, the top above 50 % load, no change above 40 %, else the level that gives 45 %; a touch
+// does not raise it, a late frame does.
+static void test_linux_governor() {
+    ShengGpuDevfreq d = {};
+    assert(sheng_gpu_devfreq_update(&d, 4u, 16 * kMs, 16 * kMs) == 4u);
+    assert(sheng_gpu_devfreq_update(&d, 4u, 40 * kMs, 20 * kMs) == SHENG_GPU_TOP);
+    assert(sheng_gpu_devfreq_update(&d, 6u, 50 * kMs, 22 * kMs) == 6u);
+    assert(sheng_gpu_devfreq_update(&d, 8u, 50 * kMs, 10 * kMs) == 3u);   // 680 MHz x 20 % / 45 % = 302 MHz
+    assert(sheng_gpu_devfreq_update(&d, 5u, 50 * kMs, 0) == 1u);
+    ShengGpuDcvsConfig cfg = sheng_gpu_dcvs_make_config(1u, 1u, 80u, true, 95u, 5u);
+    ShengGpuDcvsState st = {};
+    ShengGpuDcvsInput in = {
+        3u, 0u, 1u, true, true,
+        3 * kMs, 16 * kMs, 130ull, 130ull, 0ull, 0ull, 0ull,
+        true, true, 45000, 3u, 0u
+    };
+    ShengGpuDcvsDecision dec = sheng_gpu_dcvs_decide(&cfg, &in, &st);
+    assert(dec.want == 3u);
+    in.boost_mhz = 696u;
+    dec = sheng_gpu_dcvs_decide(&cfg, &in, &st);
+    assert(dec.want == SHENG_GPU_TOP && dec.reason == 6u);
+}
+
 } // namespace
 
 int main() {
+    test_linux_governor();
     test_fx_t13_floor_span_anti_dilution();
     test_slow_to_early_wake_transition();
     test_fast_poll_three_window_span_preserved();

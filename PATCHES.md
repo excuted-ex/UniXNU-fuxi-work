@@ -933,6 +933,28 @@ above in the same change.
   idle state of the cores and the cores parked with the panel off while the phone
   runs; `kern.fuxi_autorefresh` reads whether INTF_1 sends frames by itself. The
   defaults do not change.
+  latch94 (not run yet): `patches/drivers/qcom-display-send-once.patch`
+  (QcomDsiDcsDisplay 45aaa4f and ed67acb, night/integration) turns off the
+  automatic refresh that the boot loader leaves on. The display hardware read and
+  sent the whole frame 120 times a second with nothing new to show, also with the
+  panel off. `kern.fuxi_dpu_auto` = 1 (boot argument `dpu-autorefresh=1`) brings it
+  back for comparison; `kern.fuxi_autorefresh` also counts the frames.
+  `patches/drivers/qcom-display-panel-sleep.patch`: with `kern.fuxi_panel_sleep` = 1
+  the panel gets Sleep In (0x10) after Display Off, and Sleep Out with 120 ms on the
+  way back. The registers that turn its regulators off are not sent. Off by default.
+  `package/GpuPowerProbe.cpp` takes the last accepted vote as the GPU level (UniXNU-fuxi
+  04a29a6): after the display had been off, the GPU could stay at the lowest level.
+  `kern.fuxi_gpu_governor` = 1 selects the GPU governor of Linux's msm driver
+  (UniXNU-fuxi 0c854f0): no level held for a touch, twice the frequency for 50 ms when
+  the display still waits for a frame 3 ms before its refresh
+  (`patches/drivers/gop-framebuffer-fence-wait.patch` names that frame). Its authors
+  measured the same frame rate at 518 instead of 648 MHz in Weather. 0, the rules so far,
+  stays the default until it is measured here.
+  ArmCpu 3e255bb: `kern.fuxi_psci_idle` = 5 selects the idle state as the stock kernel
+  does; `armcpu-psci-idle=2` stays the default.
+  NativeMetal: a second write of a surface through another wrapper refreshes the copy
+  that a rotated wrapper keeps, and a shader that needs a longer uniform range than the
+  one copied for the shader before it gets it (UniXNU-nuwa 0011).
   latch83: `patches/xnu/fuxi-walt-demand.patch` (UniXNU-fuxi
   night/integration d2d9fc2) keeps the demand of every thread as the stock
   scheduler does. With `kern.fuxi_prime_rule` = 2 the X3 runs only threads that

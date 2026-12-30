@@ -2794,6 +2794,24 @@ bool sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out) __attribute__(
 void sheng_gpu_note_display_wait(void);
 }
 uint64_t gDcvsLastDisplayWait = 0, gDcvsPendingDisplayWait = 0;
+// kern.fuxi_gpu_governor = 1: the governor of Linux's msm driver (GpuDcvsPolicy.h ShengGpuDevfreq, from UniXNU-fuxi 0c854f0). No level is
+// held for a touch; a frame that the display still waits for 3 ms before its refresh doubles the frequency for 50 ms (msm_fence.c
+// deadline_work, msm_devfreq_boost).
+extern "C" {
+volatile uint32_t fuxi_gpu_governor = 0;
+volatile uint32_t fuxi_gpu_deadline_boosts;
+extern volatile uint64_t native_legacy_fence_wait[2] __attribute__((weak_import));   // NativeLegacyDisplay.cpp
+uint64_t sheng_dpu_vblank_last_abs(void) __attribute__((weak_import));
+}
+uint64_t gBoostEnd = 0, gRefreshAbs = 0, gDeadlineLeadAbs = 0, gDeadlineFrame = 0;
+uint32_t gBoostMHz = 0;
+thread_call_t gDeadlineCall = nullptr;
+void gpuBoost(unsigned level, uint64_t now) {
+    uint64_t hold = 0;
+    nanoseconds_to_absolutetime(50000000ull, &hold);
+    __atomic_store_n(&gBoostMHz, kGpuMHz[level <= kGpuTop ? level : kGpuTop] * 2u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gBoostEnd, now + hold, __ATOMIC_RELEASE);
+}
 uint32_t gDcvsArmed = 0;
 bool gDcvsDisplayWake = true;
 IOLock *gGpuHfiLock = nullptr;
@@ -2808,6 +2826,31 @@ extern "C" void sheng_gpu_note_display_wait(void) {
         if (__atomic_load_n(&gDcvsArmed, __ATOMIC_SEQ_CST))
             thread_wakeup(event_t(&gDcvsArmed));
     }
+    if (fuxi_gpu_governor == 0u || !&native_legacy_fence_wait || !&sheng_dpu_vblank_last_abs) return;
+    // msm_fence_set_deadline: the refresh the swap asked for, the next one without such a time.
+    const uint64_t frame = __atomic_load_n(&native_legacy_fence_wait[0], __ATOMIC_ACQUIRE);
+    const uint64_t last = sheng_dpu_vblank_last_abs();
+    const thread_call_t call = __atomic_load_n(&gDeadlineCall, __ATOMIC_ACQUIRE);
+    if (!frame || !call || !gRefreshAbs || !last || last > now) return;
+    uint64_t refresh = (now - last) / gRefreshAbs + 1u;
+    const uint64_t wanted = native_legacy_fence_wait[1];
+    if (wanted > now && wanted - now < gRefreshAbs * 8u) {
+        const uint64_t w = (wanted - last + gRefreshAbs / 2u) / gRefreshAbs;
+        if (w > refresh) refresh = w;
+    }
+    const uint64_t at = last + refresh * gRefreshAbs - gDeadlineLeadAbs;
+    __atomic_store_n(&gDeadlineFrame, frame, __ATOMIC_RELEASE);
+    if (at <= now) thread_call_enter(call);
+    else thread_call_enter_delayed(call, at);
+}
+void gpuDeadline(thread_call_param_t, thread_call_param_t) {
+    const uint64_t frame = __atomic_load_n(&gDeadlineFrame, __ATOMIC_ACQUIRE);
+    if (fuxi_gpu_governor == 0u || !frame || __atomic_load_n(&native_legacy_fence_wait[0], __ATOMIC_ACQUIRE) != frame) return;
+    const uint64_t now = mach_absolute_time();
+    gpuBoost(native_gpu_dcvs[1], now);
+    fuxi_gpu_deadline_boosts = fuxi_gpu_deadline_boosts + 1u;
+    __atomic_store_n(&gDcvsPendingDisplayWait, now, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&gDcvsArmed, __ATOMIC_SEQ_CST)) thread_wakeup(event_t(&gDcvsArmed));
 }
 bool waitForGpuDemand(bool eligible, unsigned sleepMs, uint64_t lastT) {
     if (!eligible || !gDcvsDisplayWake) {
@@ -3017,6 +3060,10 @@ void gpuDcvsThread(void *, wait_result_t) {
     const bool tracePerf=bootArg("gpu-perf",0)==1;unsigned perfTick=0;
     uint64_t floorIdleSince = lastT;
     uint64_t lightNs = 0;
+    ShengGpuDevfreq devfreq = {};
+    ShengGpuDcvsConfig stockCfg = baseCfg;
+    stockCfg.floor = stockCfg.active_floor = 1u;
+    stockCfg.idle_ns = 80000000ull;
     unsigned sleepMs = 16;
     for (;;) {
         if (&sheng_system_sleeping && __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE)) {
@@ -3046,6 +3093,13 @@ void gpuDcvsThread(void *, wait_result_t) {
         (void)__atomic_exchange_n(&gDcvsPendingDisplayWait, uint64_t(0), __ATOMIC_ACQ_REL);
         if (&sheng_system_sleeping && __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE))
             continue;
+        {
+            const uint32_t votedNow = native_gpu_perf_vote[0];
+            if (votedNow >= 1u && votedNow <= kGpuTop && cur != votedNow) {
+                cur = votedNow;
+                native_gpu_dcvs[1] = cur;
+            }
+        }
         const uint64_t busy = gpuBusyTicks(), t = mach_absolute_time();
         {
             uint32_t gxSt = 3u;
@@ -3102,17 +3156,21 @@ void gpuDcvsThread(void *, wait_result_t) {
             ? __atomic_load_n(&sheng_thermal_pressure_level, __ATOMIC_ACQUIRE) : 0u;
         const bool activeGpuRender = (&sheng_sched_has_active_gpu_render != nullptr) &&
             sheng_sched_has_active_gpu_render();
-        cfg = sheng_gpu_dcvs_effective_config_ex(&baseCfg, powerMode, panelOff, thermLevel, activeGpuRender);
+        const bool stock = __atomic_load_n(&fuxi_gpu_governor, __ATOMIC_ACQUIRE) != 0u;
+        cfg = sheng_gpu_dcvs_effective_config_ex(stock ? &stockCfg : &baseCfg, powerMode, panelOff, thermLevel, activeGpuRender);
         const bool brightSaveOn = (&sheng_bright_save != nullptr &&
             __atomic_load_n(&sheng_bright_save, __ATOMIC_ACQUIRE) != 0u);
         sheng_gpu_dcvs_apply_bright_save(&cfg, powerMode, panelOff, activeGpuRender, brightSaveOn);
         cfg.touch_level = fuxi_gpu_touch_level;
         gDcvsDisplayWake = cfg.display_wake;
         if (active) {
+            uint64_t idleNs = 0;
+            if (t > idleSince) absolutetime_to_nanoseconds(t - idleSince, &idleNs);
+            if (stock && cfg.allow_boost && idleNs > SHENG_GPU_POLL_WINDOW_NS) gpuBoost(cur, t);   // msm_devfreq_active
             idleSince = t;
             if (idle) {
                 idle = false;
-                if (cfg.allow_boost &&
+                if (!stock && cfg.allow_boost &&
                     (busyNs >= SHENG_GPU_DISPLAY_WAKE_JOB_NS ||
                      busyNs * 1000ull >= ns * SHENG_GPU_DISPLAY_WAKE_BUSY_PM ||
                      t < touchEnd)) {
@@ -3152,7 +3210,9 @@ void gpuDcvsThread(void *, wait_result_t) {
         const ShengGpuDcvsInput dcvsIn = {
             cur, hold, spanActive, active, busyActive,
             sumBusy, sumNs, need, peak, runNs, quietNs, dispAgeNs,
-            t < touchEnd, t < wakeEnd, gpuMc
+            t < touchEnd, t < wakeEnd, gpuMc,
+            stock ? sheng_gpu_devfreq_update(&devfreq, cur, ns, busyNs) : 0u,
+            stock && t < __atomic_load_n(&gBoostEnd, __ATOMIC_ACQUIRE) ? __atomic_load_n(&gBoostMHz, __ATOMIC_ACQUIRE) : 0u
         };
         const ShengGpuDcvsDecision dec = sheng_gpu_dcvs_decide(&cfg, &dcvsIn, &dcvsState);
         if (dec.display_boosted) __atomic_fetch_add(&native_gpu_dcvs_extra[2], 1u, __ATOMIC_RELAXED);
@@ -3199,7 +3259,7 @@ void gpuDcvsThread(void *, wait_result_t) {
             }
         }
         eligible = sheng_gpu_dcvs_eligible(&cfg, dcvsState.cooling, gpuMc, cur);
-        if (tracePerf || cur != cfg.floor || active || ringPending || (cfg.allow_boost && (t < touchEnd || t < wakeEnd)) ||
+        if (tracePerf || cur != cfg.floor || active || ringPending || (!stock && cfg.allow_boost && (t < touchEnd || t < wakeEnd)) ||
             (sleepMs > 16 && busyNs >= 160000ull)) {
             floorIdleSince = t;
             sleepMs = sheng_gpu_dcvs_poll_ms(panelOff, false, tracePerf);
@@ -3207,6 +3267,8 @@ void gpuDcvsThread(void *, wait_result_t) {
             uint64_t floorQuietNs = 0;
             absolutetime_to_nanoseconds(t - floorIdleSince, &floorQuietNs);
             sleepMs = sheng_gpu_dcvs_poll_ms(panelOff, floorQuietNs >= 500000000ull, tracePerf);
+            // The display's next wait for the GPU ends this sleep.
+            if (stock && eligible && sleepMs == 8u) sleepMs = 100u;
         }
         if (winNs >= 10000000000ull) {
             native_gpu_dcvs[4] = (uint32_t)(winBusy * 100 / winNs);
@@ -3219,6 +3281,12 @@ void gpuDcvsThread(void *, wait_result_t) {
     }
 }
 void startGpuDcvs() {
+    if (!__atomic_load_n(&gDeadlineCall, __ATOMIC_ACQUIRE)) {
+        const unsigned hz = bootArg("vsync", 120);
+        nanoseconds_to_absolutetime(1000000000ull / (hz ? hz : 120u), &gRefreshAbs);
+        nanoseconds_to_absolutetime(3000000ull, &gDeadlineLeadAbs);
+        __atomic_store_n(&gDeadlineCall, thread_call_allocate(gpuDeadline, nullptr), __ATOMIC_RELEASE);
+    }
     if (!__atomic_load_n(&gGpuDispPowerCall, __ATOMIC_ACQUIRE)) {
         thread_call_t call = thread_call_allocate_with_options(
             gpuDispPowerOffAsync, nullptr, THREAD_CALL_PRIORITY_HIGH, THREAD_CALL_OPTIONS_ONCE);

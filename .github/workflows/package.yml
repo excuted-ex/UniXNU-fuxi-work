@@ -146,6 +146,15 @@ jobs:
       - name: patch GopFramebuffer real refresh period
         run: git -C device/drivers/GopFramebuffer apply --verbose "$PWD/device/patches/drivers/gop-framebuffer-refresh-period.patch"
 
+      - name: patch GopFramebuffer to name the frame it waits for
+        run: git -C device/drivers/GopFramebuffer apply --verbose "$PWD/device/patches/drivers/gop-framebuffer-fence-wait.patch"
+
+      - name: patch QcomDsiDcsDisplay to send each frame once
+        run: git -C device/drivers/QcomDsiDcsDisplay apply --verbose "$PWD/device/patches/drivers/qcom-display-send-once.patch"
+
+      - name: patch QcomDsiDcsDisplay with a reversible panel sleep
+        run: git -C device/drivers/QcomDsiDcsDisplay apply --verbose "$PWD/device/patches/drivers/qcom-display-panel-sleep.patch"
+
       - name: patch Adreno740 recovery from a refused ring switch
         run: git -C device/drivers/Adreno740 apply --verbose "$PWD/device/patches/drivers/adreno740-freeze-recover.patch"
 

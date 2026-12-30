@@ -69,7 +69,15 @@ typedef struct {
     bool touch_active;
     bool wake_active;
     int32_t gpu_mc;
+    unsigned stock_want;        /* level of the Linux governor (ShengGpuDevfreq), 0 = the load rules below decide */
+    uint32_t boost_mhz;         /* with stock_want: lowest frequency while a boost holds (msm_devfreq_boost), 0 without one */
 } ShengGpuDcvsInput;
+
+/* msm_gpu_devfreq.c of Linux with devfreq's simple_ondemand: every 50 ms the highest frequency above 50 % load, the present one above
+ * 40 %, otherwise the one that gives 45 %. */
+typedef struct {
+    uint64_t busy_ns, ns;
+} ShengGpuDevfreq;
 
 typedef struct {
     unsigned down;
@@ -359,6 +367,18 @@ static inline bool sheng_gpu_dcvs_eligible(const ShengGpuDcvsConfig *cfg, bool c
     return cfg->display_wake && !cooling && (gpu_mc == SHENG_GPU_THERMAL_NONE || gpu_mc < resume_mc) && cur < top;
 }
 
+static inline unsigned sheng_gpu_devfreq_update(ShengGpuDevfreq *d, unsigned cur, uint64_t ns, uint64_t busy_ns)
+{
+    d->ns += ns;
+    d->busy_ns += busy_ns;
+    if (d->ns < SHENG_GPU_POLL_WINDOW_NS) return cur;
+    const uint64_t busy = d->busy_ns / 1000ull, total = d->ns / 1000ull;
+    d->busy_ns = d->ns = 0ull;
+    if (busy * 100ull > total * 50ull) return SHENG_GPU_TOP;
+    if (busy * 100ull > total * 40ull) return cur;
+    return sheng_gpu_level_for((busy * sheng_gpu_mhz[cur] * 100ull + total * 45ull - 1ull) / (total * 45ull));
+}
+
 static inline ShengGpuDcvsDecision sheng_gpu_dcvs_decide(
     const ShengGpuDcvsConfig *cfg,
     const ShengGpuDcvsInput *in,
@@ -374,7 +394,10 @@ static inline ShengGpuDcvsDecision sheng_gpu_dcvs_decide(
     const bool display_bound = cfg->display_wake && !cfg->touch_level && in->active && demand_for_wake &&
         in->disp_age_ns <= cfg->display_bound_ns;
 
-    if (in->sum_busy * 100ull >= in->sum_ns * 85ull || in->run_ns >= 50000000ull || display_bound) {
+    if (in->stock_want) {
+        out.want = in->stock_want < top ? in->stock_want : top;
+        out.reason = 2u;
+    } else if (in->sum_busy * 100ull >= in->sum_ns * 85ull || in->run_ns >= 50000000ull || display_bound) {
         if (display_bound && in->sum_busy * 100ull < in->sum_ns * 85ull && in->cur < top)
             out.display_boosted = true;
         out.want = top;
@@ -405,7 +428,15 @@ static inline ShengGpuDcvsDecision sheng_gpu_dcvs_decide(
         }
     }
 
-    if (cfg->allow_boost && in->touch_active) {
+    if (in->stock_want) {
+        /* A late frame, and work after a pause: twice the frequency for one interval. No boost for a touch. */
+        unsigned boost = in->boost_mhz ? sheng_gpu_level_for(in->boost_mhz) : 0u;
+        if (boost > top) boost = top;
+        if (cfg->allow_boost && out.want < boost) {
+            out.want = boost;
+            out.reason = 6u;
+        }
+    } else if (cfg->allow_boost && in->touch_active) {
         /* touch_level 1..top is a floor under a touch and the load decides above it; 0 holds the top level. */
         const unsigned touch = cfg->touch_level >= 1u && cfg->touch_level < top ? cfg->touch_level : top;
         if (out.want < touch || touch == top) {

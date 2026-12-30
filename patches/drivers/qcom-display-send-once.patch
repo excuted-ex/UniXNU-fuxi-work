@@ -1,0 +1,350 @@
+diff --git a/include/QcomDpu9CmdVblank.h b/include/QcomDpu9CmdVblank.h
+index 09cae45..e50646c 100644
+--- a/include/QcomDpu9CmdVblank.h
++++ b/include/QcomDpu9CmdVblank.h
+@@ -63,6 +63,12 @@ extern "C" {
+ #define QCOM_DPU9_INTF1_TEAR_INTR_STAT  0x35804u
+ #define QCOM_DPU9_INTF1_TEAR_INTR_CLR   0x35808u
+ 
++/* MDP_SSPP_TOP0_INTR (Linux dpu_hwio.h INTR_EN/STATUS/CLEAR); bit 8 is PINGPONG_0 done (dpu_9_0_sm8550.h). */
++#define QCOM_DPU9_MDP_INTR_EN           0x010u
++#define QCOM_DPU9_MDP_INTR_STATUS       0x014u
++#define QCOM_DPU9_MDP_INTR_CLEAR        0x018u
++#define QCOM_DPU9_MDP_INTR_PP0_DONE     (1u << 8)
++
+ #define QCOM_DPU9_TEAR_IRQ_TE           (1u << 0)
+ #define QCOM_DPU9_TEAR_IRQ_WR_PTR       (1u << 1)
+ #define QCOM_DPU9_TEAR_IRQ_RD_PTR       (1u << 2)
+@@ -120,6 +126,8 @@ typedef struct {
+     volatile uint64_t max_age_abs;
+     qcom_dpu9_vblank_cb_t cb;
+     void *cb_ctx;
++    qcom_dpu9_vblank_cb_t pp_done;  /* called when PINGPONG_0 has sent a whole frame to the panel */
++    void *pp_done_ctx;
+ } qcom_dpu9_cmd_vblank_t;
+ 
+ /* Compute SM8550 DPU 9.0 INTF_1 CMD-mode TE registers locked strictly to 120 Hz. */
+@@ -143,6 +151,8 @@ void qcom_dpu9_cmd_vblank_arm(qcom_dpu9_cmd_vblank_t *vb, bool enable);
+ void qcom_dpu9_cmd_vblank_suspend(qcom_dpu9_cmd_vblank_t *vb);
+ void qcom_dpu9_cmd_vblank_suspend_te(qcom_dpu9_cmd_vblank_t *vb, bool reset_te);
+ void qcom_dpu9_cmd_vblank_resume(qcom_dpu9_cmd_vblank_t *vb);
++/* Unmask the PINGPONG_0 done interrupt with a handler, or mask it (NULL). */
++bool qcom_dpu9_cmd_pp_done(qcom_dpu9_cmd_vblank_t *vb, qcom_dpu9_vblank_cb_t cb, void *ctx);
+ uint64_t qcom_dpu9_cmd_vblank_last_abs(const qcom_dpu9_cmd_vblank_t *vb);
+ void qcom_dpu9_cmd_vblank_set_max_age(qcom_dpu9_cmd_vblank_t *vb, uint64_t max_age_abs);
+ uint64_t qcom_dpu9_cmd_vblank_irq_count(const qcom_dpu9_cmd_vblank_t *vb);
+@@ -154,6 +164,7 @@ void qcom_dpu9_cmd_vblank_isr(void *ctx);
+ void qcom_dpu9_cmd_vblank_probe(void);
+ void qcom_dpu9_cmd_vblank_kernel_suspend(bool reset_te);
+ void qcom_dpu9_cmd_vblank_kernel_resume(void);
++bool qcom_dpu9_cmd_kernel_pp_done(qcom_dpu9_vblank_cb_t cb, void *ctx);
+ uint64_t qcom_dpu9_cmd_vblank_kernel_irq_count(void);
+ int sheng_dpu_vblank_register(void (*cb)(void *), void *ctx);
+ void sheng_dpu_vblank_arm(bool enable);
+diff --git a/include/QcomDpu9FuxiScanout.h b/include/QcomDpu9FuxiScanout.h
+index 0ceadb2..0a0c0f7 100644
+--- a/include/QcomDpu9FuxiScanout.h
++++ b/include/QcomDpu9FuxiScanout.h
+@@ -284,6 +284,9 @@ const struct NativeDpuBackendOps *qcom_dpu9_fuxi_backend_ops(void);
+ extern volatile int32_t native_dpu9_stats[8];
+ extern volatile uint32_t native_dpu9_ubwc_diag[10];
+ extern volatile int32_t native_dpu9_ubwc_mode;
++/* Frames started, frames sent, starts left to the interrupt, starts after a timeout, 1 with autorefresh off. */
++extern volatile uint32_t native_dpu9_tx[5];
++void qcom_dpu9_fuxi_set_autorefresh(bool on);
+ 
+ bool native_dpu_ubwc_ready(void);
+ bool native_adreno_dpu_ubwc_ready(void);
+diff --git a/src/QcomDpu9CmdVblank.c b/src/QcomDpu9CmdVblank.c
+index 29f401b..64e2ab3 100644
+--- a/src/QcomDpu9CmdVblank.c
++++ b/src/QcomDpu9CmdVblank.c
+@@ -193,6 +193,22 @@ void qcom_dpu9_cmd_vblank_resume(qcom_dpu9_cmd_vblank_t *vb)
+     }
+ }
+ 
++bool qcom_dpu9_cmd_pp_done(qcom_dpu9_cmd_vblank_t *vb, qcom_dpu9_vblank_cb_t cb, void *ctx)
++{
++    if (!vb || !vb->enabled) {
++        return false;
++    }
++    const uint32_t en = vb_rd_mdp(vb, QCOM_DPU9_MDP_INTR_EN) & ~QCOM_DPU9_MDP_INTR_PP0_DONE;
++    vb_wr_mdp(vb, QCOM_DPU9_MDP_INTR_EN, en);
++    if (cb) {
++        __atomic_store_n(&vb->pp_done_ctx, ctx, __ATOMIC_RELEASE);
++        __atomic_store_n(&vb->pp_done, cb, __ATOMIC_RELEASE);
++        vb_wr_mdp(vb, QCOM_DPU9_MDP_INTR_CLEAR, QCOM_DPU9_MDP_INTR_PP0_DONE);
++        vb_wr_mdp(vb, QCOM_DPU9_MDP_INTR_EN, en | QCOM_DPU9_MDP_INTR_PP0_DONE);
++    }
++    return true;
++}
++
+ uint64_t qcom_dpu9_cmd_vblank_last_abs(const qcom_dpu9_cmd_vblank_t *vb)
+ {
+     if (!vb) {
+@@ -235,13 +251,24 @@ uint64_t qcom_dpu9_cmd_vblank_irq_count(const qcom_dpu9_cmd_vblank_t *vb)
+ void qcom_dpu9_cmd_vblank_isr(void *ctx)
+ {
+     qcom_dpu9_cmd_vblank_t *vb = (qcom_dpu9_cmd_vblank_t *)ctx;
+-    if (!vb || !vb->enabled ||
+-        __atomic_load_n(&vb->faulted, __ATOMIC_ACQUIRE) != 0u ||
++    if (!vb || !vb->enabled) {
++        return;
++    }
++    const uint32_t mdss_st = vb_rd_mdss(vb, QCOM_DPU9_MDSS_HW_INTR_STATUS);
++    qcom_dpu9_vblank_cb_t pp_done = __atomic_load_n(&vb->pp_done, __ATOMIC_ACQUIRE);
++    bool sent = false;
++    if (pp_done && (mdss_st & QCOM_DPU9_MDSS_INTR_MDP) != 0u &&
++        (vb_rd_mdp(vb, QCOM_DPU9_MDP_INTR_STATUS) & vb_rd_mdp(vb, QCOM_DPU9_MDP_INTR_EN) &
++         QCOM_DPU9_MDP_INTR_PP0_DONE) != 0u) {
++        vb_wr_mdp(vb, QCOM_DPU9_MDP_INTR_CLEAR, QCOM_DPU9_MDP_INTR_PP0_DONE);
++        pp_done(__atomic_load_n(&vb->pp_done_ctx, __ATOMIC_ACQUIRE));
++        sent = true;
++    }
++    if (__atomic_load_n(&vb->faulted, __ATOMIC_ACQUIRE) != 0u ||
+         __atomic_load_n(&vb->suspended, __ATOMIC_ACQUIRE) != 0u) {
+         return;
+     }
+ 
+-    const uint32_t mdss_st = vb_rd_mdss(vb, QCOM_DPU9_MDSS_HW_INTR_STATUS);
+     if ((mdss_st & QCOM_DPU9_MDSS_INTR_MDP) == 0u) {
+         if (__atomic_fetch_add(&vb->spurious, 1u, __ATOMIC_RELAXED) > QCOM_DPU9_VBLANK_MAX_SPURIOUS) {
+             __atomic_store_n(&vb->faulted, 1u, __ATOMIC_RELEASE);
+@@ -264,6 +291,9 @@ void qcom_dpu9_cmd_vblank_isr(void *ctx)
+         }
+         return;
+     }
++    if (sent) {
++        return;
++    }
+ 
+     if (__atomic_fetch_add(&vb->spurious, 1u, __ATOMIC_RELAXED) > QCOM_DPU9_VBLANK_MAX_SPURIOUS) {
+         __atomic_store_n(&vb->faulted, 1u, __ATOMIC_RELEASE);
+@@ -454,6 +484,12 @@ void qcom_dpu9_cmd_vblank_kernel_resume(void)
+     }
+ }
+ 
++bool qcom_dpu9_cmd_kernel_pp_done(qcom_dpu9_vblank_cb_t cb, void *ctx)
++{
++    qcom_dpu9_kernel_vblank_t *k = __atomic_load_n(&g_kernel_vb, __ATOMIC_ACQUIRE);
++    return k && qcom_dpu9_cmd_pp_done(&k->vb, cb, ctx);
++}
++
+ uint64_t qcom_dpu9_cmd_vblank_kernel_irq_count(void)
+ {
+     const qcom_dpu9_kernel_vblank_t *k = __atomic_load_n(&g_kernel_vb, __ATOMIC_ACQUIRE);
+diff --git a/src/QcomDpu9FuxiScanout.cpp b/src/QcomDpu9FuxiScanout.cpp
+index 9a9783d..cb637ea 100644
+--- a/src/QcomDpu9FuxiScanout.cpp
++++ b/src/QcomDpu9FuxiScanout.cpp
+@@ -114,6 +114,8 @@ struct MmioOps {
+     void    *dsiLockCookie;
+     void     (*dsiLock)(void *cookie);
+     void     (*dsiUnlock)(void *cookie);
++    void     (*sleepMs)(unsigned ms);
++    bool     (*ppDone)(void (*done)(void *ctx), void *ctx);  // PINGPONG_0 done interrupt; without it autorefresh stays on
+ };
+ 
+ #ifndef QCOM_DPU9_FUXI_HOST_TEST
+@@ -178,6 +180,8 @@ void     kScanoutReleased(void *) {
+ uint64_t kVblankIrqCount(void *) { return qcom_dpu9_cmd_vblank_kernel_irq_count(); }
+ void     kDsiLock(void *) { qcom_dsi_cmd_lock(); }
+ void     kDsiUnlock(void *) { qcom_dsi_cmd_unlock(); }
++void     kSleepMs(unsigned ms) { IOSleep(ms); }
++bool     kPpDone(void (*done)(void *), void *ctx) { return qcom_dpu9_cmd_kernel_pp_done(done, ctx); }
+ 
+ uint32_t kFdtHbb(void *) {
+     static const char *const kPaths[] = {
+@@ -229,6 +233,12 @@ struct FuxiDpu9State {
+     bool hasLayout = false;
+     bool ubwcReady = false;
+     bool cmdModeNeedStart = true;
++    bool txTracked = false;       // autorefresh is off and PINGPONG_0 done reports each frame sent
++    bool keepAutorefresh = false;
++    volatile uint32_t txState = 0u;
++    volatile uint32_t txDeferredMask = 0u;
++    volatile uint64_t txStartAbs = 0u;
++    uint64_t txTimeoutAbs = 0u;
+     bool lmBlendInited = false;
+     bool hasAppliedBg = false;
+     uint32_t appliedBg = 0u;
+@@ -711,10 +721,66 @@ static void programPipeRec1(FuxiDpu9State &st, const sm8550_dpu9::rm::Assign &a,
+     st.io.wrMdp(st.io.cookie, base + kSsppMultirectOp, mrCtl);
+ }
+ 
++/* Command mode sends one frame per CTL_START (Linux dpu_encoder_phys_cmd.c): a kickoff waits until PINGPONG_0 has sent the frame before
++ * it. The wait ends in the interrupt, which leaves the whole gap before the next tearing-effect pulse for the start. */
++enum : uint32_t { kTxIdle = 0u, kTxBusy = 1u, kTxBusyNext = 2u };
++constexpr uint32_t kKickoffTimeoutMs = 84u;  // KICKOFF_TIMEOUT_MS
++
++static void startTx(FuxiDpu9State &st) {
++    const uint32_t ctl = sm8550_dpu9::ctlBase(0u);
++    const uint32_t mask = __atomic_exchange_n(&st.txDeferredMask, 0u, __ATOMIC_ACQ_REL);
++    if (st.io.nowAbs) __atomic_store_n(&st.txStartAbs, st.io.nowAbs(st.io.cookie), __ATOMIC_RELAXED);
++    st.io.barrier(st.io.cookie);
++    st.io.wrMdp(st.io.cookie, ctl + sm8550_dpu9::kCtlFlush, mask);
++    st.io.barrier(st.io.cookie);
++    st.io.wrMdp(st.io.cookie, ctl + sm8550_dpu9::kCtlStart, 1u);
++    st.io.barrier(st.io.cookie);
++    native_dpu9_tx[0] = native_dpu9_tx[0] + 1u;
++}
++
++static void txDone(void *ctx) {
++    auto &st = *static_cast<FuxiDpu9State *>(ctx);
++    native_dpu9_tx[1] = native_dpu9_tx[1] + 1u;
++    uint32_t s = kTxBusy;
++    if (__atomic_compare_exchange_n(&st.txState, &s, kTxIdle, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) || s != kTxBusyNext) return;
++    startTx(st);
++    __atomic_store_n(&st.txState, kTxBusy, __ATOMIC_RELEASE);
++}
++
++/* dpu_hw_intf_disable_autorefresh: the external TE off, autorefresh off, wait for the frame on its way, the TE on again. */
++static void disableAutorefresh(FuxiDpu9State &st) {
++    constexpr uint32_t tear = QCOM_DPU9_INTF1_BASE;
++    const uint32_t cfg = st.io.rdMdp(st.io.cookie, tear + QCOM_DPU9_INTF_TEAR_AUTOREFRESH);
++    if (!(cfg >> 31)) return;
++    const uint32_t te = st.io.rdMdp(st.io.cookie, tear + QCOM_DPU9_INTF_TEAR_SYNC_CFG);
++    st.io.wrMdp(st.io.cookie, tear + QCOM_DPU9_INTF_TEAR_SYNC_CFG, te & ~QCOM_DPU9_TE_VSYNC_IN_EN);
++    st.io.wrMdp(st.io.cookie, tear + QCOM_DPU9_INTF_TEAR_AUTOREFRESH, cfg & ~(1u << 31));
++    uint32_t line = 0u;
++    for (uint32_t ms = 0; ms <= kKickoffTimeoutMs; ms += 2u) {
++        if (st.io.sleepMs) st.io.sleepMs(2u);
++        line = st.io.rdMdp(st.io.cookie, tear + QCOM_DPU9_INTF_TEAR_LINE_COUNT) & QCOM_DPU9_TEAR_LINE_COUNT_MASK;
++        if (!line || line >= st.panelHeight) break;
++    }
++    st.io.wrMdp(st.io.cookie, tear + QCOM_DPU9_INTF_TEAR_SYNC_CFG, te | QCOM_DPU9_TE_VSYNC_IN_EN);
++}
++
++static void trackTx(FuxiDpu9State &st) {
++    if (st.txTracked || st.keepAutorefresh || !st.io.ppDone || !st.io.ppDone(txDone, &st)) return;
++    disableAutorefresh(st);
++    st.cmdModeNeedStart = true;
++    st.txTracked = true;
++    native_dpu9_tx[4] = 1u;
++}
++
+ static bool ctl0FlushPending(void *cookie) {
+     auto *st = static_cast<const FuxiDpu9State *>(cookie ? cookie : &gFuxiDpu9);
+-    if (!st || !__atomic_load_n(&st->started, __ATOMIC_ACQUIRE) ||
+-        __atomic_load_n(&st->blanked, __ATOMIC_ACQUIRE) || !st->io.rdMdp) {
++    if (!st || !__atomic_load_n(&st->started, __ATOMIC_ACQUIRE) || !st->io.rdMdp) {
++        return false;
++    }
++    if (__atomic_load_n(&st->txState, __ATOMIC_ACQUIRE) == kTxBusyNext) {
++        return true;
++    }
++    if (__atomic_load_n(&st->blanked, __ATOMIC_ACQUIRE) && !st->txTracked) {
+         return false;
+     }
+     const uint32_t mask = __atomic_load_n(&st->pendingFlushMask, __ATOMIC_ACQUIRE);
+@@ -727,6 +793,25 @@ static bool ctl0FlushPending(void *cookie) {
+ 
+ static void kickoffCtl0(FuxiDpu9State &st, uint32_t flushMask) {
+     if (st.io.dsiLock) st.io.dsiLock(st.io.dsiLockCookie);
++    trackTx(st);
++    if (st.txTracked) {
++        __atomic_store_n(&st.pendingFlushMask, flushMask | __atomic_fetch_or(&st.txDeferredMask, flushMask, __ATOMIC_ACQ_REL),
++                         __ATOMIC_RELEASE);
++        if (__atomic_load_n(&st.txState, __ATOMIC_ACQUIRE) != kTxIdle && st.txTimeoutAbs && st.io.nowAbs &&
++            st.io.nowAbs(st.io.cookie) - __atomic_load_n(&st.txStartAbs, __ATOMIC_RELAXED) > st.txTimeoutAbs) {
++            native_dpu9_tx[3] = native_dpu9_tx[3] + 1u;
++            __atomic_store_n(&st.txState, kTxIdle, __ATOMIC_RELEASE);
++        }
++        uint32_t s = kTxBusy;
++        if (__atomic_compare_exchange_n(&st.txState, &s, kTxBusyNext, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++            native_dpu9_tx[2] = native_dpu9_tx[2] + 1u;
++        } else if (s == kTxIdle) {
++            __atomic_store_n(&st.txState, kTxBusy, __ATOMIC_RELEASE);
++            startTx(st);
++        }
++        if (st.io.dsiUnlock) st.io.dsiUnlock(st.io.dsiLockCookie);
++        return;
++    }
+     const uint32_t ctl = sm8550_dpu9::ctlBase(0u);
+     st.io.barrier(st.io.cookie);
+     st.io.wrMdp(st.io.cookie, ctl + sm8550_dpu9::kCtlFlush, flushMask);
+@@ -815,13 +900,17 @@ static bool fuxiDpu9Start(void *ctx, uint32_t width, uint32_t height, uint32_t h
+         if (!gKernelMmio.mapAll()) return false;
+         st->io = {&gKernelMmio, kRdMdss, kWrMdss, kRdMdp, kWrMdp, kNowAbs, kFdtHbb, kBarrier,
+                   kVblankSuspend, kVblankResume, kScanoutReleased, kVblankIrqCount,
+-                  nullptr, kDsiLock, kDsiUnlock};
++                  nullptr, kDsiLock, kDsiUnlock, kSleepMs, kPpDone};
++        nanoseconds_to_absolutetime(kKickoffTimeoutMs * 1000000ull, &st->txTimeoutAbs);
++        unsigned keep = 0u;
++        PE_parse_boot_argn("dpu-autorefresh", &keep, sizeof(keep));
++        st->keepAutorefresh = keep != 0u;
+     }
+ #else
+     if (!st->io.rdMdp) return false;
+ #endif
+ 
+-    /* Detect whether INTF_1 CMD-mode auto-refresh is active; require CTL_START when off. */
++    /* The boot loader leaves autorefresh on for its splash; the first kickoff turns it off (trackTx). */
+     const uint32_t autoRef = st->io.rdMdp(st->io.cookie, QCOM_DPU9_INTF1_BASE + QCOM_DPU9_INTF_TEAR_AUTOREFRESH);
+     st->cmdModeNeedStart = ((autoRef >> 31) == 0u);
+ 
+@@ -929,6 +1018,11 @@ static void fuxiDpu9Stop(void *ctx) {
+     auto unlockFn = st->io.dsiUnlock;
+     void *unlockCookie = st->io.dsiLockCookie;
+     if (st->io.dsiLock) st->io.dsiLock(st->io.dsiLockCookie);
++    if (st->txTracked) {
++        (void)st->io.ppDone(nullptr, nullptr);
++        st->txTracked = false;
++        __atomic_store_n(&st->txState, kTxIdle, __ATOMIC_RELEASE);
++    }
+     __atomic_store_n(&st->started, false, __ATOMIC_RELEASE);
+     __atomic_store_n(&st->blanked, false, __ATOMIC_RELEASE);
+     st->hasLayout = false;
+@@ -1138,6 +1232,7 @@ static bool fuxiDpu9Blank(void *ctx, bool blankOn) {
+     } else {
+         __atomic_store_n(&st->blanked, false, __ATOMIC_RELEASE);
+         st->hasLayout = false;
++        st->txTracked = false;  // the next kickoff unmasks the interrupt again
+         if (st->io.vblankResume) {
+             st->io.vblankResume(st->io.cookie);
+         }
+@@ -1148,6 +1243,7 @@ static bool fuxiDpu9Blank(void *ctx, bool blankOn) {
+ static bool fuxiDpu9PollLatched(void *ctx, uint64_t *outConfirmAbs) {
+     auto *st = static_cast<FuxiDpu9State *>(ctx);
+     if (!st || !st->started) return false;
++    if (__atomic_load_n(&st->txState, __ATOMIC_ACQUIRE) == kTxBusyNext) return false;
+     const uint32_t pending = st->io.rdMdp(st->io.cookie, sm8550_dpu9::ctlBase(0u) + sm8550_dpu9::kCtlFlush);
+     if ((pending & __atomic_load_n(&st->pendingFlushMask, __ATOMIC_ACQUIRE)) != 0u) return false;
+ 
+@@ -1393,6 +1489,27 @@ extern "C" {
+ volatile int32_t native_dpu9_stats[8];
+ volatile uint32_t native_dpu9_ubwc_diag[10];
+ volatile int32_t native_dpu9_ubwc_mode = 0;
++volatile uint32_t native_dpu9_tx[5];
++
++/* kern.unixnu_dpu_autorefresh: 1 has the DPU send the last frame at every tearing-effect pulse again, to compare the two. */
++void qcom_dpu9_fuxi_set_autorefresh(bool on) {
++    auto &st = gFuxiDpu9;
++    if (!st.started || !st.io.ppDone || !st.io.dsiLock) return;
++    st.io.dsiLock(st.io.dsiLockCookie);
++    st.keepAutorefresh = on;
++    if (on && st.txTracked) {
++        for (uint32_t ms = 0; ms < kKickoffTimeoutMs && __atomic_load_n(&st.txState, __ATOMIC_ACQUIRE) != kTxIdle; ++ms) st.io.sleepMs(1u);
++        (void)st.io.ppDone(nullptr, nullptr);
++        __atomic_store_n(&st.txState, kTxIdle, __ATOMIC_RELEASE);
++        st.txTracked = false;
++        st.cmdModeNeedStart = false;
++        st.io.wrMdp(st.io.cookie, QCOM_DPU9_INTF1_BASE + QCOM_DPU9_INTF_TEAR_AUTOREFRESH, (1u << 31) | 1u);
++        native_dpu9_tx[4] = 0u;
++    } else if (!on) {
++        trackTx(st);
++    }
++    st.io.dsiUnlock(st.io.dsiLockCookie);
++}
+ 
+ void fuxiSyncUbwcDiag(void) {
+     native_dpu9_stats[1] = int32_t(gFuxiDpu9.presents);
+@@ -1616,6 +1733,8 @@ void qcom_dpu9_fuxi_host_reset(const qcom_dpu9_fuxi_host_io_t *io) {
+             nullptr,
+             nullptr,
+             nullptr,
++            nullptr,
++            nullptr,
+         };
+     }
+ }

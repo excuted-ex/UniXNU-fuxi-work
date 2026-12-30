@@ -1,0 +1,112 @@
+diff --git a/include/QcomSamsungE6Panel.h b/include/QcomSamsungE6Panel.h
+index e3f7bbc..57b2fb0 100644
+--- a/include/QcomSamsungE6Panel.h
++++ b/include/QcomSamsungE6Panel.h
+@@ -81,6 +81,8 @@ typedef struct {
+     uint32_t last_dbv;
+     bool awake;
+     bool deep_slept;
++    bool soft_sleep;    /* standby also sends Sleep In (0x10), without the registers that turn the panel's regulators off */
++    bool soft_slept;
+     bool locked_120hz;
+     bool dimming_enabled;
+     uint32_t lock_120hz_count;
+diff --git a/src/QcomDsiBacklight.cpp b/src/QcomDsiBacklight.cpp
+index 70e6a19..6fe22a6 100644
+--- a/src/QcomDsiBacklight.cpp
++++ b/src/QcomDsiBacklight.cpp
+@@ -274,6 +274,9 @@ int sendDbv(uint32_t dbv) {
+ 
+ } // namespace
+ 
++extern "C" volatile uint32_t native_dpu9_tx[5];
++extern "C" volatile unsigned fuxi_panel_sleep;
++
+ class QcomDsiBacklight : public IOService {
+     OSDeclareDefaultStructors(QcomDsiBacklight)
+     IOWorkLoop *loop = nullptr;
+@@ -362,6 +365,8 @@ class QcomDsiBacklight : public IOService {
+             sleepRetries = 0u;
+             return true;
+         }
++        /* A sleeping panel sends no tearing-effect pulse, which automatic refresh would wait for. */
++        panel->soft_sleep = fuxi_panel_sleep != 0u && native_dpu9_tx[4] != 0u;
+         const int rc = qcom_e6_standby_sleep(panel, false);
+         syncDmaStats(panel);
+         if (rc != QCOM_DSI_OK) {
+@@ -882,6 +887,9 @@ OSDefineDefaultStructors(QcomDsiBacklight, IOService)
+ OSDefineMetaClassAndStructors(QcomDsiBacklight, IOService)
+ #endif
+ 
++/* kern.fuxi_panel_sleep: 1 = the panel also gets Sleep In when the display goes off. */
++extern "C" { volatile unsigned fuxi_panel_sleep = 0u; }
++
+ extern "C" void qcom_dsi_backlight_display_power(bool on) {
+     if (auto *instance = __atomic_load_n(&QcomDsiBacklight::gInstance, __ATOMIC_ACQUIRE)) {
+         instance->onDisplayPower(on);
+diff --git a/src/QcomSamsungE6Panel.c b/src/QcomSamsungE6Panel.c
+index 22f5dc0..f1a3276 100644
+--- a/src/QcomSamsungE6Panel.c
++++ b/src/QcomSamsungE6Panel.c
+@@ -239,6 +239,14 @@ int qcom_e6_standby_sleep(qcom_samsung_e6_panel_t *panel, bool enter_sleep_in)
+             QCOM_MIPI_DSI_DCS_SHORT_WRITE, 1u, k_e6_disp_off, 20000u,
+         };
+         rc = qcom_dsi_cmd_dma_tx_batch(panel->dma, &standby_off, 1u, QCOM_DSI_TX_HS);
++        /* Sleep In stops the panel's own scan; 0x11 reverses it. The panel wants 120 ms before the next Sleep Out. */
++        if (rc == QCOM_DSI_OK && panel->soft_sleep) {
++            const qcom_dsi_dcs_cmd_t sleep_in = {
++                QCOM_MIPI_DSI_DCS_SHORT_WRITE, 1u, k_e6_sleep_in, 120000u,
++            };
++            panel->soft_slept = true;
++            rc = qcom_dsi_cmd_dma_tx_batch(panel->dma, &sleep_in, 1u, QCOM_DSI_TX_HS);
++        }
+     } else {
+         /* Full panel power-down before rail teardown (MiCode m3_panel_common.dtsi + Sleep In). */
+         qcom_dsi_dcs_cmd_t seq[QCOM_E6_OFF_CMD_COUNT + 1u];
+@@ -270,7 +278,7 @@ int qcom_e6_standby_wake(qcom_samsung_e6_panel_t *panel)
+     const qcom_dsi_tx_mode_t tx_mode = panel->deep_slept ? QCOM_DSI_TX_LP : QCOM_DSI_TX_HS;
+     qcom_dsi_dcs_cmd_t wake_seq[2];
+     size_t count = 0u;
+-    if (panel->deep_slept) {
++    if (panel->deep_slept || panel->soft_slept) {
+         wake_seq[count].dt = QCOM_MIPI_DSI_DCS_SHORT_WRITE;
+         wake_seq[count].payload_len = 1u;
+         wake_seq[count].payload = k_sleep_out;
+@@ -290,6 +298,7 @@ int qcom_e6_standby_wake(qcom_samsung_e6_panel_t *panel)
+ 
+     panel->awake = true;
+     panel->deep_slept = false;
++    panel->soft_slept = false;
+ 
+     /* Unconditionally re-apply locked 120 Hz + TE ON on every wake (zero fallback to 60 Hz). */
+     rc = qcom_e6_lock_120hz(panel);
+diff --git a/tests/test_dsi_dcs_120hz.c b/tests/test_dsi_dcs_120hz.c
+index 3ed6a69..7c55664 100644
+--- a/tests/test_dsi_dcs_120hz.c
++++ b/tests/test_dsi_dcs_120hz.c
+@@ -374,6 +374,25 @@ static void test_standby_sleep_and_wake_restores_120hz(void)
+     assert(!m.log[10].low_power && m.log[10].words[0] == 0x80152853u);
+     assert(!m.log[11].low_power && m.log[11].words[0] == 0xc0390003u && m.log[11].words[1] == 0xff550551u);
+ 
++    /* soft_sleep: 0x28 then 0x10, never the regulator registers (98 / F6); the wake starts with 0x11 and 120 ms. */
++    m.log_count = 0u;
++    m.total_delay_us = 0u;
++    panel.soft_sleep = true;
++    assert(qcom_e6_standby_sleep(&panel, false) == QCOM_DSI_OK);
++    assert(!panel.awake && !panel.deep_slept && panel.soft_slept);
++    assert(m.log_count == 2u && m.log[0].words[0] == 0x80050028u && m.log[1].words[0] == 0x80050010u);
++    assert(m.total_delay_us >= 140000u);
++    m.log_count = 0u;
++    m.total_delay_us = 0u;
++    assert(qcom_e6_standby_wake(&panel) == QCOM_DSI_OK);
++    assert(panel.awake && !panel.soft_slept && panel.locked_120hz && panel.dimming_enabled);
++    assert(m.log_count == 13u && m.log[0].words[0] == 0x80050011u && m.log[1].words[0] == 0x80050029u);
++    assert(m.total_delay_us >= 120000u);
++    assert(m.log[12].words[0] == 0xc0390003u && m.log[12].words[1] == 0xff550551u);
++    panel.soft_sleep = false;
++    panel.lock_120hz_count -= 1u;
++    panel.wake_count -= 1u;
++
+     m.log_count = 0u;
+     m.total_delay_us = 0u;
+ 

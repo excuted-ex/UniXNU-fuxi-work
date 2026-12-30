@@ -350,7 +350,7 @@ static int fuxi_sysctl_layers SYSCTL_HANDLER_ARGS {
 static const char d_layers[] BDE_DC = "Flips by number of display planes; layers QuartzCore asked for and refusals (layers, reason)";
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_layers, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_layers, "A", d_layers);
 
-// Idle cores, live: which idle state ArmCpu uses (ArmCpuPsciIdle.h: 0 = WFI, 1..4) and which cores stay parked while the panel is off
+// Idle cores, live: which idle state ArmCpu uses (ArmCpuPsciIdle.h: 0 = WFI, 1..5) and which cores stay parked while the panel is off
 // (CpuFreqSnapshot.h: 0 = none, 1 = only the small cores work, 2 = only the boot core works).
 extern int armcpu_psci_idle_control(int set, int value) __attribute__((weak_import));
 extern int sheng_cpufreq_panel_off_park_control(int set, int value) __attribute__((weak_import));
@@ -367,13 +367,15 @@ static int fuxi_sysctl_idle_control SYSCTL_HANDLER_ARGS {
     if (error || !req->newptr) return error;
     return control(1, value) ? EINVAL : 0;
 }
-static const char d_psci_idle[] BDE_DC = "Idle state of the cores: 0 WFI, 1 power-down with the panel off, 2 also with it on, 3 one core, 4 parked cores";
+static const char d_psci_idle[] BDE_DC = "Idle state of the cores: 0 WFI, 1 power-down with the panel off, 2 also with it on, 3 one core, 4 parked cores, 5 the stock selection";
 static const char d_panel_park[] BDE_DC = "Cores parked while the panel is off: 0 none, 1 all but the small ones, 2 all but the boot core";
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_psci_idle, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_idle_control, "I", d_psci_idle);
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_panel_park, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 1, fuxi_sysctl_idle_control, "I", d_panel_park);
 
 // INTF_1 TEAR_AUTOREFRESH, read only: with bit 31 the display hardware sends a frame every low-16-bits-th panel period, asked or not.
 // The display clocks are never gated on this board (sheng_display_standby_* only sends the panel its commands), so the read is safe.
+// The counters are those of patches/drivers/qcom-display-send-once.patch: frames started, sent, left to the interrupt, started after a timeout.
+extern volatile uint32_t native_dpu9_tx[5] __attribute__((weak_import));
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 static int fuxi_sysctl_autorefresh SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
@@ -383,12 +385,67 @@ static int fuxi_sysctl_autorefresh SYSCTL_HANDLER_ARGS {
     if (!intf1) intf1 = ml_io_map(0x0ae36000, 0x1000);
     if (!intf1) return ENOMEM;
     const uint32_t v = *(volatile uint32_t *)(intf1 + 0x2b4);
-    char row[48];
-    const int n = snprintf(row, sizeof(row), "0x%08x on=%u every=%u", v, v >> 31, v & 0xffffu);
+    char row[160];
+    int n = snprintf(row, sizeof(row), "0x%08x on=%u every=%u", v, v >> 31, v & 0xffffu);
+    if (&native_dpu9_tx)
+        n += snprintf(row + n, sizeof(row) - (size_t)n, " started=%u sent=%u queued=%u timeout=%u once=%u", native_dpu9_tx[0], native_dpu9_tx[1],
+                      native_dpu9_tx[2], native_dpu9_tx[3], native_dpu9_tx[4]);
     return SYSCTL_OUT(req, row, (size_t)n + 1u);
 }
 static const char d_autorefresh[] BDE_DC = "INTF_1 automatic refresh register";
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_autorefresh, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_autorefresh, "A", d_autorefresh);
+
+// kern.fuxi_gpu_governor (GpuPowerProbe.cpp): 0 = the rules of GpuDcvsPolicy.h with the top level under a touch, 1 = the governor of Linux's
+// msm driver with a boost only for a frame that is late. The string counts those boosts.
+extern volatile uint32_t fuxi_gpu_governor __attribute__((weak_import));
+extern volatile uint32_t fuxi_gpu_deadline_boosts __attribute__((weak_import));
+static int fuxi_sysctl_gpu_governor SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    if (!&fuxi_gpu_governor) return ENOENT;
+    int value = (int)fuxi_gpu_governor;
+    if (req->newptr) {
+        const int auth = unixnu_require_root(req);
+        if (auth) return auth;
+    }
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    if (value < 0 || value > 1) return EINVAL;
+    fuxi_gpu_governor = (uint32_t)value;
+    return 0;
+}
+static const char d_gpu_governor[] BDE_DC = "GPU speed: 0 load rules and the top level under a touch, 1 the governor of the Linux msm driver";
+static const char d_gpu_late[] BDE_DC = "GPU boosts because a frame was late";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_gpu_governor, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_gpu_governor, "I", d_gpu_governor);
+static int fuxi_sysctl_gpu_late SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    const uint32_t n = &fuxi_gpu_deadline_boosts ? fuxi_gpu_deadline_boosts : 0u;
+    return SYSCTL_OUT(req, &n, sizeof(n));
+}
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_gpu_late, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_gpu_late, "IU", d_gpu_late);
+
+// kern.fuxi_dpu_auto: 1 = the display hardware repeats the last frame at every panel period, as the boot loader left it; 0 = it sends
+// each frame once. kern.fuxi_panel_sleep: 1 = the panel also gets Sleep In when the display goes off.
+extern void qcom_dpu9_fuxi_set_autorefresh(bool on) __attribute__((weak_import));
+extern volatile unsigned fuxi_panel_sleep __attribute__((weak_import));
+static int fuxi_sysctl_panel SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1)
+    if (!qcom_dpu9_fuxi_set_autorefresh || !&native_dpu9_tx || !&fuxi_panel_sleep) return ENOENT;
+    int value = arg2 ? (int)fuxi_panel_sleep : native_dpu9_tx[4] == 0u;
+    if (req->newptr) {
+        const int auth = unixnu_require_root(req);
+        if (auth) return auth;
+    }
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    if (value < 0 || value > 1) return EINVAL;
+    if (arg2) fuxi_panel_sleep = (unsigned)value;
+    else qcom_dpu9_fuxi_set_autorefresh(value != 0);
+    return 0;
+}
+static const char d_dpu_auto[] BDE_DC = "1 = the display hardware repeats the last frame at every panel period";
+static const char d_panel_sleep[] BDE_DC = "1 = Sleep In for the panel when the display goes off";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_dpu_auto, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_panel, "I", d_dpu_auto);
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_panel_sleep, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 1, fuxi_sysctl_panel, "I", d_panel_sleep);
 
 // Threads that get the prime core (sched_prim.c, boot argument edge-gpu-render-boost), for comparisons without a reboot:
 // 0 = any foreground thread, 1 = those that submit GPU work, 2 = those whose demand is above a gold core's capacity.
