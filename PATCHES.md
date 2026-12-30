@@ -929,6 +929,10 @@ above in the same change.
   nor critical. The default is 0. `kern.fuxi_small_stat` counts the moves,
   `kern.fuxi_layers` the flips by number of display planes, and `[fuxi-top]` shows
   where a kernel thread goes on. Host test: `scripts/test-small-cores.py`.
+  latch94: `kern.fuxi_psci_idle` (0..4) and `kern.fuxi_panel_park` (0..2) switch the
+  idle state of the cores and the cores parked with the panel off while the phone
+  runs; `kern.fuxi_autorefresh` reads whether INTF_1 sends frames by itself. The
+  defaults do not change.
   latch83: `patches/xnu/fuxi-walt-demand.patch` (UniXNU-fuxi
   night/integration d2d9fc2) keeps the demand of every thread as the stock
   scheduler does. With `kern.fuxi_prime_rule` = 2 the X3 runs only threads that

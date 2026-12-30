@@ -350,6 +350,46 @@ static int fuxi_sysctl_layers SYSCTL_HANDLER_ARGS {
 static const char d_layers[] BDE_DC = "Flips by number of display planes; layers QuartzCore asked for and refusals (layers, reason)";
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_layers, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_layers, "A", d_layers);
 
+// Idle cores, live: which idle state ArmCpu uses (ArmCpuPsciIdle.h: 0 = WFI, 1..4) and which cores stay parked while the panel is off
+// (CpuFreqSnapshot.h: 0 = none, 1 = only the small cores work, 2 = only the boot core works).
+extern int armcpu_psci_idle_control(int set, int value) __attribute__((weak_import));
+extern int sheng_cpufreq_panel_off_park_control(int set, int value) __attribute__((weak_import));
+static int fuxi_sysctl_idle_control SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1)
+    int (*const control)(int, int) = arg2 ? sheng_cpufreq_panel_off_park_control : armcpu_psci_idle_control;
+    if (!control) return ENOENT;
+    int value = control(0, 0);
+    if (req->newptr) {
+        const int auth = unixnu_require_root(req);
+        if (auth) return auth;
+    }
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    return control(1, value) ? EINVAL : 0;
+}
+static const char d_psci_idle[] BDE_DC = "Idle state of the cores: 0 WFI, 1 power-down with the panel off, 2 also with it on, 3 one core, 4 parked cores";
+static const char d_panel_park[] BDE_DC = "Cores parked while the panel is off: 0 none, 1 all but the small ones, 2 all but the boot core";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_psci_idle, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_idle_control, "I", d_psci_idle);
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_panel_park, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 1, fuxi_sysctl_idle_control, "I", d_panel_park);
+
+// INTF_1 TEAR_AUTOREFRESH, read only: with bit 31 the display hardware sends a frame every low-16-bits-th panel period, asked or not.
+// The display clocks are never gated on this board (sheng_display_standby_* only sends the panel its commands), so the read is safe.
+extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+static int fuxi_sysctl_autorefresh SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    static vm_offset_t intf1;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    if (!intf1) intf1 = ml_io_map(0x0ae36000, 0x1000);
+    if (!intf1) return ENOMEM;
+    const uint32_t v = *(volatile uint32_t *)(intf1 + 0x2b4);
+    char row[48];
+    const int n = snprintf(row, sizeof(row), "0x%08x on=%u every=%u", v, v >> 31, v & 0xffffu);
+    return SYSCTL_OUT(req, row, (size_t)n + 1u);
+}
+static const char d_autorefresh[] BDE_DC = "INTF_1 automatic refresh register";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_autorefresh, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_autorefresh, "A", d_autorefresh);
+
 // Threads that get the prime core (sched_prim.c, boot argument edge-gpu-render-boost), for comparisons without a reboot:
 // 0 = any foreground thread, 1 = those that submit GPU work, 2 = those whose demand is above a gold core's capacity.
 extern int sheng_edge_gpu_render_boost __attribute__((weak_import));
