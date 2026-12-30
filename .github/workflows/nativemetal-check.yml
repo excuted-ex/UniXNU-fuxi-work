@@ -12,6 +12,10 @@ on:
         description: "Commit to check"
         required: true
         type: string
+      base:
+        description: "Older commit of the same repository: a test that already failed there is no error"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -23,11 +27,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          path: device
+      - uses: actions/checkout@v4
+        with:
           repository: ${{ inputs.repository }}
           ref: ${{ inputs.ref }}
+          path: new
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.base }}
+          path: base
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: python3 tools/run_objc_tests.py
+        with:
+          workspaces: new
+      - run: python3 device/scripts/nativemetal-objc-check.py --new new --base base
   host:
     runs-on: ubuntu-latest
     timeout-minutes: 40
