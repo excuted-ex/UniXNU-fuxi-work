@@ -807,7 +807,8 @@ above in the same change.
   mapped", at 251 mappings of a table of 256. iOS sends surfaces that it never
   announced with selector 81, so it does not release them with 82, and the
   driver kept each with its memory wired.
-  latch85, not run yet: `patches/drivers/fuxi-camera-front-upright.patch`. The front
+  latch85, run on 30 Dec: the front picture is upright.
+  `patches/drivers/fuxi-camera-front-upright.patch`. The front
   camera was upside down: its sensor is mounted at 270 degrees, the rear ones at 90,
   and iOS expects the same for all. The OV32C is now read turned by 180 degrees (bit
   2 of 0x3820 set, bit 2 of 0x3821 clear); the lens shading mesh and the gyro axes
@@ -870,6 +871,16 @@ above in the same change.
   is gone. The camera and the scaler call IOSurface's end of a device write
   (0xfffffe000a336048, upstream f8c830e): NativeMetal keeps its RGB copy of a
   420v surface until the surface's seed moves.
+  latch90, not run yet: `patches/drivers/adreno740-device-writes.patch` and
+  `patches/drivers/fuxi-camera-device-writes.patch`. The camera ends each frame with
+  IOSurface's call for a device's write, which advances the surface's seed. The GPU
+  driver takes a new seed for a write of the CPU and cleans the whole surface from
+  the caches before the GPU reads it, although the CPU never wrote it. In the
+  camera three kernel threads (most likely this driver's cleaning workers) took 0.6
+  to 1 core together, in Weather none did. The camera now reports its writes, and
+  with `kern.fuxi_cache_skip` = 1 the driver leaves the cleaning out when the seed
+  advanced exactly as often as the camera wrote and the GPU only reads. The default
+  is 0: `kern.fuxi_cache_stat` first has to show how much there is to save.
   latch89, not run yet: `kern.fuxi_power_stat` shows the CPUs' estimated power and
   the voltage table, and `kern.fuxi_power_budget` = mW limits that power averaged
   over 0.9 s (`package/PowerBudget.h`). The estimate is the stock energy model

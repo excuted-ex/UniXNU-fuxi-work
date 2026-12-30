@@ -1,0 +1,133 @@
+diff --git a/NativeAdrenoVm.cpp b/NativeAdrenoVm.cpp
+index 316614b..c96f0e2 100644
+--- a/NativeAdrenoVm.cpp
++++ b/NativeAdrenoVm.cpp
+@@ -21,6 +21,26 @@ extern "C" boolean_t PE_parse_boot_argn(const char *,void *,int);
+ extern "C" boolean_t pmap_valid_address(uint64_t physical);
+ /* Memory the kernel manages: its own range and DRAM it adopted outside it. */
+ static bool kernelDram(uint64_t physical) {return pmap_valid_address(physical)!=0;}
++extern "C" {volatile uint32_t native_adreno_device_skip;volatile uint64_t native_adreno_clean_reasons[5][2];}
++/* A page's writes, counted from a base of its own each time it enters the table, so that a page that left and came back never matches. */
++struct DeviceWrites {uint64_t first_pa;uint32_t count;};
++static volatile DeviceWrites gDeviceWrites[64];
++static uint32_t gDeviceWritesNext,gDeviceWritesBase;
++extern "C" void native_adreno_note_device_write(uint64_t first_pa)
++{
++    if(!first_pa)return;
++    for(volatile DeviceWrites &w:gDeviceWrites)
++        if(__atomic_load_n(&w.first_pa,__ATOMIC_ACQUIRE)==first_pa) {__atomic_fetch_add(&w.count,1u,__ATOMIC_RELEASE);return;}
++    volatile DeviceWrites &w=gDeviceWrites[__atomic_fetch_add(&gDeviceWritesNext,1u,__ATOMIC_RELAXED)&63u];
++    __atomic_store_n(&w.first_pa,0ull,__ATOMIC_RELEASE);
++    __atomic_store_n(&w.count,__atomic_add_fetch(&gDeviceWritesBase,0x01000000u,__ATOMIC_RELAXED),__ATOMIC_RELEASE);
++    __atomic_store_n(&w.first_pa,first_pa,__ATOMIC_RELEASE);
++}
++static uint32_t deviceWrites(uint64_t first_pa)
++{
++    for(volatile DeviceWrites &w:gDeviceWrites)if(__atomic_load_n(&w.first_pa,__ATOMIC_ACQUIRE)==first_pa)return __atomic_load_n(&w.count,__ATOMIC_ACQUIRE);
++    return 0u;
++}
+ static bool maintainAll()
+ {
+     if(native_adreno_maint_all==~0u) {
+@@ -917,9 +937,24 @@ IOReturn NativeAdrenoVm::publishMappedScoped(const NativeAdrenoSubmitManifest *r
+             native_adreno_maint_kind[m.kind][2]=native_adreno_maint_kind[m.kind][2]+1;
+             continue;
+         }
++        /* cpu_tag's low half is the surface's seed, the rest the driver's own count of CPU writes. */
++        const uint32_t device_writes=cpu_tag && m.memory->spanCount()?deviceWrites(m.memory->spans()[0].physical):0u;
++        const bool device_only=cpu_tag && m.last_cleaned_cpu_tag && cpu_tag!=m.last_cleaned_cpu_tag && device_writes && m.device_writes &&
++            (cpu_tag>>32)==(m.last_cleaned_cpu_tag>>32) &&
++            (uint32_t)cpu_tag-(uint32_t)m.last_cleaned_cpu_tag==device_writes-m.device_writes &&
++            lo_p>=m.cleaned_lo_page && hi_p<=m.cleaned_hi_page;
++        const unsigned reason=!cpu_tag?0u:!m.last_cleaned_cpu_tag?1u:cpu_tag==m.last_cleaned_cpu_tag?3u:device_only?4u:2u;
++        native_adreno_clean_reasons[reason][0]=native_adreno_clean_reasons[reason][0]+1;
++        native_adreno_clean_reasons[reason][1]=native_adreno_clean_reasons[reason][1]+(sub_bytes>>10);
++        if(device_only && !gpu_writes && seed_mode && native_adreno_device_skip) {
++            m.last_cleaned_cpu_tag=cpu_tag;m.device_writes=device_writes;   /* what was clean stays clean */
++            native_adreno_maint_kind[m.kind][2]=native_adreno_maint_kind[m.kind][2]+1;
++            continue;
++        }
+         if(m.memory->publishForDevice((size_t)min_lo,sub_bytes,gpu_writes,distrust_write_combined_,NativeAdrenoPhaseSubmit))
+             return fail(ArmSmmu4KIoError);
+         noteKind(m.kind,sub_bytes);
++        m.device_writes=device_writes;
+         if(cpu_tag==0) {
+             m.last_cleaned_cpu_tag=0;m.cleaned_lo_page=0;m.cleaned_hi_page=0;
+         } else if(cpu_tag!=m.last_cleaned_cpu_tag) {
+diff --git a/NativeAdrenoVm.h b/NativeAdrenoVm.h
+index c8a2892..78d8a74 100644
+--- a/NativeAdrenoVm.h
++++ b/NativeAdrenoVm.h
+@@ -81,6 +81,15 @@ extern "C" volatile uint32_t native_adreno_impw_seed_skip;
+  *        22 opt_a1_submit_skipped, 23 opt_a1_complete_skipped,
+  *        24 p0b1_seed_skip_calls, 25 p0b1_seed_skip_kib. */
+ extern "C" volatile uint64_t native_adreno_obs3_stats[2][26];
++/* Writes of a device other than the GPU (the camera) to surfaces the GPU imports. IOSurface's seed advances at such a write as at one of
++ * the CPU, but no CPU cache holds a line of it, so the pages need no cleaning before the GPU reads them.
++ * native_adreno_note_device_write takes the physical address of the surface's first page after each write. native_adreno_device_skip:
++ * 1 leaves the cleaning out when the seed advanced exactly as often as the device wrote, 0 (default) only counts.
++ * native_adreno_clean_reasons: [r][0] cleanings and [r][1] KiB of imports at a submission by reason: 0 no tag, 1 the first after the
++ * mapping, 2 the seed advanced otherwise, 3 the same tag but another range or a GPU write, 4 the seed advanced by device writes only. */
++extern "C" void native_adreno_note_device_write(uint64_t first_pa);
++extern "C" volatile uint32_t native_adreno_device_skip;
++extern "C" volatile uint64_t native_adreno_clean_reasons[5][2];
+ struct NativeAdrenoManifestEntry {
+     uint64_t vm_handle;
+     uint32_t offset_pages;
+@@ -119,6 +128,7 @@ class NativeAdrenoVm final {
+         uint32_t alias_peers=0;     /* incident count in alias_edges_ */
+         uint64_t phys_min=0,phys_max=0; /* [min physical, max physical+bytes) of mapped spans */
+         uint64_t last_cleaned_cpu_tag=0; /* M4.8 P0-B1: last cpu_tag cleaned by publishForDevice */
++        uint32_t device_writes=0;        /* deviceWrites() of its first page when that tag was taken */
+         uint32_t cleaned_lo_page=0,cleaned_hi_page=0; /* half-open 4 KiB page range [lo, hi) cleaned for tag */
+         uint32_t gpu_write_jobs=0; /* M4.8 R1-2: submitted GPU-write jobs not yet retired via acquireImported* */
+         uint32_t maint_pins=0;     /* Active unlocked acquireDeviceWrites() passes pinning this mapping against unmap */
+diff --git a/tests/test_obs3_manifest.cpp b/tests/test_obs3_manifest.cpp
+index e7fc548..6ce5fbd 100644
+--- a/tests/test_obs3_manifest.cpp
++++ b/tests/test_obs3_manifest.cpp
+@@ -1031,6 +1031,44 @@ int main()
+         CHECK(native_adreno_maint_kind[NativeAdrenoKindImportWritten][0] == prevCleanCalls + 1);
+         fencemem[1] = rep.fence; CHECK(p12.execbuf.retireCompleted() == kIOReturnSuccess);
+ 
++        /* 12.5b: The seed advanced by a device's writes only: cleans while the switch is off, is left out with it on; not when the CPU
++         * wrote too, the tag's upper half changed, the GPU writes, the range is not covered or the page left the table. */
++        {
++            uint32_t seq=100;uint32_t seed=101;
++            auto clean=[&](uint32_t off_p,uint32_t cnt_p,uint32_t access,uint64_t tag) {
++                const uint64_t before=native_adreno_maint_kind[NativeAdrenoKindImportWritten][0];
++                auto m=makeSeedMan(seq++,boS1,off_p,cnt_p,access,tag);
++                CHECK(p12.client.dispatch(NativeAdrenoMethodSubmitManifest,&m,sizeof(m),&rep,sizeof(rep),&ringclock)==kIOReturnSuccess);
++                fencemem[1]=rep.fence;CHECK(p12.execbuf.retireCompleted()==kIOReturnSuccess);
++                return native_adreno_maint_kind[NativeAdrenoKindImportWritten][0]-before;
++            };
++            const auto R=NativeAdrenoAccessFlagRead;const auto W=NativeAdrenoAccessFlagWrite;
++            auto tag=[&]{return (1ULL<<63)|seed;};
++            auto device=[&]{++seed;native_adreno_note_device_write(physS1);};
++            CHECK(native_adreno_device_skip==0);
++            device();CHECK(clean(0,16,R,tag())==1);                       /* not known when the last tag was taken */
++            const uint64_t only=native_adreno_clean_reasons[4][0];
++            device();CHECK(clean(0,16,R,tag())==1);                       /* off: only counted */
++            CHECK(native_adreno_clean_reasons[4][0]==only+1);
++            native_adreno_device_skip=1;
++            device();CHECK(clean(0,16,R,tag())==0);
++            CHECK(clean(0,16,R,tag())==0);                                /* and the tag was taken over */
++            device();device();CHECK(clean(4,8,R,tag())==0);
++            ++seed;CHECK(clean(0,16,R,tag())==1);                         /* the CPU wrote */
++            device();++seed;CHECK(clean(0,16,R,tag())==1);                /* both wrote */
++            device();CHECK(clean(0,16,R,tag())==0);
++            device();CHECK(clean(0,16,R,tag()|(1ULL<<32))==1);            /* the driver's own count of CPU writes */
++            CHECK(clean(0,16,R,tag())==1);
++            device();CHECK(clean(0,16,W,tag())==1);                       /* the GPU writes */
++            device();CHECK(clean(0,4,R,tag())==0);
++            ++seed;CHECK(clean(0,4,R,tag())==1);
++            device();CHECK(clean(0,16,R,tag())==1);                       /* pages never cleaned for this mapping */
++            for(uint64_t i=1;i<=64;++i)native_adreno_note_device_write(0x700000000ull+i*16384);
++            device();CHECK(clean(0,16,R,tag())==1);                       /* left the table and came back */
++            native_adreno_impw_seed_skip=0;device();CHECK(clean(0,16,R,tag())==1);
++            native_adreno_impw_seed_skip=1;native_adreno_device_skip=0;
++        }
++
+         /* 12.6: cpu_tag == 0 (non-IOSurface no-copy) NEVER skips. */
+         prevCleanCalls = native_adreno_maint_kind[NativeAdrenoKindImportWritten][0];
+         auto m6 = makeSeedMan(10, boS1, 0, 16, NativeAdrenoAccessFlagRead, 0);

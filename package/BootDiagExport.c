@@ -246,6 +246,42 @@ static int fuxi_sysctl_cpu_camera SYSCTL_HANDLER_ARGS {
 static const char d_cpu_camera[] BDE_DC = "Stock CPU speeds while the camera is on";
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_cpu_camera, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_cpu_camera, "I", d_cpu_camera);
 
+// The GPU driver's cache cleaning of the surfaces it imports (Adreno740 NativeAdrenoVm.h). fuxi_cache_skip = 1 leaves it out for surfaces
+// that only a device wrote since the last one (the camera's); 0 cleans them and counts. fuxi_cache_stat: all cleaning (time base ticks, MiB,
+// longest, passes), then cleanings:MiB of imports by reason: no tag, first, changed by the CPU, same content, changed by a device.
+extern volatile uint32_t native_adreno_device_skip __attribute__((weak_import));
+extern volatile uint64_t native_adreno_clean_reasons[5][2] __attribute__((weak_import));
+extern volatile uint64_t native_adreno_cache_stats[5] __attribute__((weak_import));
+static int fuxi_sysctl_cache_skip SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    if (!&native_adreno_device_skip) return ENOENT;
+    int value = (int)native_adreno_device_skip;
+    if (req->newptr) {
+        const int auth = unixnu_require_root(req);
+        if (auth) return auth;
+    }
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    if (value < 0 || value > 1) return EINVAL;
+    native_adreno_device_skip = (uint32_t)value;
+    return 0;
+}
+static int fuxi_sysctl_cache_stat SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&native_adreno_clean_reasons || !&native_adreno_cache_stats) return ENOENT;
+    char row[256];
+    const volatile uint64_t *const c = native_adreno_cache_stats;
+    int n = snprintf(row, sizeof(row), "all %llu:%llu:%llu:%llu", c[0], c[1] >> 20, c[2], c[3]);
+    static const char names[5][8] BDE_DC = {"notag", "first", "cpu", "same", "device"};
+    for (unsigned i = 0; i < 5 && n > 0 && n < (int)sizeof(row); ++i)
+        n += snprintf(row + n, sizeof(row) - (size_t)n, " %s %llu:%llu", names[i], native_adreno_clean_reasons[i][0], native_adreno_clean_reasons[i][1] >> 10);
+    return SYSCTL_OUT(req, row, (size_t)(n < (int)sizeof(row) ? n : (int)sizeof(row) - 1) + 1u);
+}
+static const char d_cache_skip[] BDE_DC = "No cache cleaning for surfaces only a device wrote";
+static const char d_cache_stat[] BDE_DC = "Cache cleaning by the GPU driver";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_cache_skip, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_cache_skip, "I", d_cache_skip);
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_cache_stat, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_cache_stat, "A", d_cache_stat);
+
 // Light work on the small cores (thread_group.c, boot argument edge-small-rule): 0 = off, 1 = default and user-initiated threads,
 // 2 = also the higher ones of groups that are neither an application nor critical. The second value counts groups there, their load and moves.
 extern int sheng_small_rule __attribute__((weak_import));

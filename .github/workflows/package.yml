@@ -152,6 +152,9 @@ jobs:
       - name: give Adreno740 a connection for kernel services
         run: git -C device/drivers/Adreno740 apply --verbose "$PWD/device/patches/drivers/adreno740-service-client.patch"
 
+      - name: let Adreno740 tell the writes of a device from the CPU's
+        run: git -C device/drivers/Adreno740 apply --verbose "$PWD/device/patches/drivers/adreno740-device-writes.patch"
+
       - name: patch FuxiCamera ICP window from scattered pages
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-icp-window-scatter.patch"
 
@@ -196,6 +199,9 @@ jobs:
 
       - name: patch FuxiCamera front camera the right way up
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-front-upright.patch"
+
+      - name: let FuxiCamera tell Adreno740 which surfaces it wrote
+        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-device-writes.patch"
 
       - name: patch FuxiFtsTouch report rate switch
         run: git -C device/drivers/FuxiFtsTouch apply --verbose "$PWD/device/patches/drivers/fuxi-fts-touch-report-rate.patch"

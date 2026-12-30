@@ -1,0 +1,65 @@
+diff --git a/kernel/FuxiAppleH16CamIn.cpp b/kernel/FuxiAppleH16CamIn.cpp
+index 4f0f300..9935a78 100644
+--- a/kernel/FuxiAppleH16CamIn.cpp
++++ b/kernel/FuxiAppleH16CamIn.cpp
+@@ -80,6 +80,13 @@ __attribute__((weak, noinline)) IOReturn native_legacy_surface_device_unlock(OSO
+     return kIOReturnUnsupported;
+ }
+ 
++/* The GPU driver's note that a device wrote the surface whose first page is at first_pa: no CPU cache holds a line of the
++ * new content, although the seed says that it changed. The driver's definition overrides this. */
++extern "C" __attribute__((weak, noinline)) void native_adreno_note_device_write(uint64_t first_pa)
++{
++    (void)first_pa;
++}
++
+ /* Optional V57AP planar IOSurface getters (overridden by strong board fixture symbols). */
+ #ifndef QCOM_CAM_HOST_PLANE_GETTERS_DEFINED
+ __attribute__((weak, noinline)) uint64_t fuxi_surface_plane_offset(OSObject *surface, uint32_t plane)
+@@ -1132,11 +1139,13 @@ class AppleH16CamIn : public IOService {
+         return false;
+     }
+ 
+-    OSObject *retainWrittenLocked(uint32_t pm_idx, uint32_t surface_id, task_t task) {
++    OSObject *retainWrittenLocked(uint32_t pm_idx, uint32_t surface_id, task_t task, uint64_t *first_pa) {
+         if (pm_idx >= kPreMapCap) return nullptr;
+         PreMappedSurface &pm = fPreMapped[pm_idx];
+         if (!pm.in_use || pm.surface_id != surface_id || pm.owner_task != task || !pm.surface) return nullptr;
+         pm.surface->retain();
++        IOByteCount seg_len = 0;
++        *first_pa = pm.desc ? pm.desc->getPhysicalSegment(0, &seg_len, kIOMemoryMapperNone) & ~4095ULL : 0ULL;
+         return pm.surface;
+     }
+ 
+@@ -1400,6 +1409,7 @@ class AppleH16CamIn : public IOService {
+         DetachedSurface deferred_det[2]{};
+         uint32_t deferred_cnt = 0U;
+         OSObject *written[2]{};
++        uint64_t  written_pa[2]{};
+ 
+         IOLockLock(fLock);
+         for (uint32_t i = 0U; i < kPendingBufCap; ++i) {
+@@ -1455,8 +1465,8 @@ class AppleH16CamIn : public IOService {
+                 }
+             }
+             if (status == 0) {
+-                written[0] = retainWrittenLocked(job.px_premap_idx, job.px_surface_id, job.owner_task);
+-                if (job.has_sec) written[1] = retainWrittenLocked(job.sec_premap_idx, job.sec_surface_id, job.owner_task);
++                written[0] = retainWrittenLocked(job.px_premap_idx, job.px_surface_id, job.owner_task, &written_pa[0]);
++                if (job.has_sec) written[1] = retainWrittenLocked(job.sec_premap_idx, job.sec_surface_id, job.owner_task, &written_pa[1]);
+             }
+             if (releasePreMapDmaLocked(job.px_premap_idx, job.px_surface_id,
+                                        job.owner_task, &deferred_det[deferred_cnt])) {
+@@ -1473,8 +1483,11 @@ class AppleH16CamIn : public IOService {
+         if (!found) return;
+ 
+         /* The client hears of the frame below: by then the surfaces say that their content is new. */
+-        for (OSObject *surface : written) {
++        for (unsigned i = 0U; i < 2U; ++i) {
++            OSObject *surface = written[i];
+             if (!surface) continue;
++            /* Before the seed advances: the driver must not take a write of the CPU for this one. */
++            if (written_pa[i]) native_adreno_note_device_write(written_pa[i]);
+             (void)native_legacy_surface_device_unlock(surface, 0U);
+             surface->release();
+         }
