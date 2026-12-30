@@ -844,15 +844,17 @@ extern "C" uint64_t native_legacy_refresh_period_ns(unsigned hz)
 // Rules and reasons in PresentHold.h. kern.fuxi_camera_vsync sets the divider of the camera pace, kern.fuxi_present_hold turns the
 // experiment with one frame in reserve on.
 extern "C" volatile uint64_t fuxi_last_input_abs; // HidInputProbe.cpp
-extern "C" { volatile unsigned fuxi_camera_vsync_div = 2, fuxi_present_hold_on = 0, fuxi_present_holds = 0; }
+extern "C" { volatile unsigned fuxi_camera_vsync_div = 2, fuxi_rest_vsync_div = 1, fuxi_present_hold_on = 0, fuxi_present_holds = 0; }
 extern "C" bool fuxi_present_hold(uint64_t accepted, uint64_t vblank, uint64_t latch, uint64_t period, bool latching)
 {
     static uint64_t since;
     uint64_t idle = 0;
     nanoseconds_to_absolutetime(2000000000ull, &idle);
+    const uint64_t now = mach_absolute_time(), input = fuxi_last_input_abs;
     const bool camera = &native_h16_stats && native_h16_stats[14] != 0;
-    const bool rest = fuxi_camera_rest(&since, mach_absolute_time(), fuxi_last_input_abs, camera, idle);
-    const bool hold = (rest && fuxi_present_pace(vblank, latch, period, latching, fuxi_camera_vsync_div)) ||
+    const bool rest = fuxi_camera_rest(&since, now, input, camera, idle);
+    const unsigned div = fuxi_rest_div(rest, fuxi_camera_vsync_div, fuxi_rest_vsync_div, now, input, 2 * idle);
+    const bool hold = fuxi_present_pace(vblank, latch, period, latching, div) ||
                       (fuxi_present_hold_on && !latching && fuxi_present_reserve(accepted, vblank, latch, period));
     if (hold) fuxi_present_holds = fuxi_present_holds + 1;
     return hold;

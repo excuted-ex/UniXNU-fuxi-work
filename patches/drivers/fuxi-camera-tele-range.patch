@@ -1,0 +1,115 @@
+diff --git a/include/FuxiAppleH16Abi.h b/include/FuxiAppleH16Abi.h
+index 32b21f2..1d6947a 100644
+--- a/include/FuxiAppleH16Abi.h
++++ b/include/FuxiAppleH16Abi.h
+@@ -1004,6 +1004,7 @@ typedef struct FuxiH16Controller {
+     uint8_t          tele_enabled;       /* Default 0 on plat=0x63, 1 on 0x61/0x62/0x45/0x42 */
+     uint8_t          tele_too_close;     /* The subject is nearer than the telephoto can focus */
+     uint8_t          tele_too_dark;      /* The scene is too dark for the telephoto */
++    uint8_t          tele_doubt;         /* Frames since the telephoto was asked to check a near focus the wide camera denies */
+     uint8_t          has_calibration;    /* calibration[] is valid */
+     FuxiH16LensCalibration calibration[FUXI_H16_CALIBRATION_LENSES];
+     uint8_t          front_af_dt;        /* SEL 83 DT /product/camera/front-auto-focus */
+diff --git a/src/FuxiAppleH16Abi.c b/src/FuxiAppleH16Abi.c
+index 62e8af6..c4e1b09 100644
+--- a/src/FuxiAppleH16Abi.c
++++ b/src/FuxiAppleH16Abi.c
+@@ -4472,6 +4472,11 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
+  * 445 until below 405. The distance is that of the telephoto, whose lens stops at its near end on a nearer subject. */
+ #define H16_TELE_NEAR_CM 60U
+ #define H16_TELE_FAR_CM  70U
++/* The telephoto may keep its lens at a near position from an earlier subject, and nothing but a changed scene starts a new
++ * search. The wide camera sees the same subject: once it is locked beyond this distance, the near position does not count and
++ * the telephoto checks its focus again every H16_TELE_RECHECK frames. */
++#define H16_WIDE_FAR_CM  150U
++#define H16_TELE_RECHECK 30U
+ static void h16_update_tele_range(FuxiH16Controller *ctrl)
+ {
+     const uint32_t choice = __atomic_load_n(&qcom_cam_tele_choice, __ATOMIC_RELAXED);
+@@ -4488,6 +4493,14 @@ static void h16_update_tele_range(FuxiH16Controller *ctrl)
+         if (cm_q8 != 0U && cm_q8 < H16_TELE_NEAR_CM * 256U)  ctrl->tele_too_close = 1U;
+         else if (cm_q8 == 0U || cm_q8 > H16_TELE_FAR_CM * 256U) ctrl->tele_too_close = 0U;
+     }
++    if (ctrl->tele_too_close == 0U) {
++        ctrl->tele_doubt = 0U;
++    } else if (ctrl->ops.get_focus_state(ctrl->ops.ctx, ctrl->ch[FUXI_H16_CH_REAR_WIDE].backing_stream, &af) == 0 &&
++               af.phase == QCOM_CAM_AF_LOCKED && qcom_cam_af_distance_cm_q8(&af, af.cur_dac) > H16_WIDE_FAR_CM * 256U) {
++        ctrl->tele_too_close = 0U;
++        if (ctrl->tele_doubt == 0U && ctrl->ops.hint_af != NULL) (void)ctrl->ops.hint_af(ctrl->ops.ctx, st);
++        ctrl->tele_doubt = (uint8_t)((ctrl->tele_doubt + 1U) % H16_TELE_RECHECK);
++    }
+     QcomCamera3ATelemetry t3a;
+     if (ctrl->ops.get_3a_telemetry != NULL && ctrl->ops.get_3a_telemetry(ctrl->ops.ctx, st, &t3a) == 0) {
+         const int video = ctrl->ch[FUXI_H16_CH_REAR_WIDE].capture_path == FUXI_H16_PATH_VIDEO;
+diff --git a/tests/h16_camin_abi_host.c b/tests/h16_camin_abi_host.c
+index 163ff7f..a0528b9 100644
+--- a/tests/h16_camin_abi_host.c
++++ b/tests/h16_camin_abi_host.c
+@@ -1298,6 +1298,59 @@ static void test_multicam_sync_meta_and_0x3406(void)
+     free(ctrl);
+ }
+ 
++static QcomCamAfState s_wide_af, s_tele_af;
++static unsigned s_tele_hints;
++static int range_focus(void *ctx, uint32_t st, QcomCamAfState *out)
++{
++    (void)ctx;
++    *out = (st == 5U) ? s_tele_af : s_wide_af;
++    return 0;
++}
++static int range_hint(void *ctx, uint32_t st) { (void)ctx; assert(st == 5U); s_tele_hints++; return 0; }
++
++/* A lens left at a near position must not keep the telephoto out while the wide camera sees a far subject. */
++static void test_tele_range(void)
++{
++    FuxiH16Controller *ctrl = (FuxiH16Controller *)calloc(1U, sizeof(*ctrl));
++    uint8_t *m = (uint8_t *)calloc(1U, FUXI_H16_META_BUF_SIZE);
++    uint32_t epoch = 0U;
++    assert(ctrl != NULL && m != NULL);
++    fuxi_h16_ctrl_init(ctrl, FUXI_H16_PLATFORM_V57, -1, NULL);
++    assert(fuxi_h16_ctrl_power_on(ctrl, &epoch) == FUXI_H16_RC_SUCCESS);
++    FuxiH16MultiCamSessionIn mc;
++    memset(&mc, 0, sizeof(mc));
++    mc.num_groups = 1U;
++    mc.groups[0].ch_mask = (1U << FUXI_H16_CH_REAR_WIDE) | (1U << FUXI_H16_CH_REAR_TELE);
++    assert(fuxi_h16_ctrl_create_multicam(ctrl, &mc) == FUXI_H16_RC_SUCCESS);
++    ctrl->streaming_mask = mc.groups[0].ch_mask;
++    ctrl->ch[FUXI_H16_CH_REAR_WIDE].backing_stream = 0U;
++    ctrl->ch[FUXI_H16_CH_REAR_TELE].backing_stream = 5U;
++    ctrl->ops.get_focus_state = range_focus;
++    ctrl->ops.hint_af = range_hint;
++    memset(&s_wide_af, 0, sizeof(s_wide_af));
++    s_wide_af.inf_dac = 100U; s_wide_af.macro_dac = 900U; s_wide_af.inf_cm = 1000U; s_wide_af.macro_cm = 10U;
++    s_wide_af.phase = QCOM_CAM_AF_LOCKED;
++    s_tele_af = s_wide_af;
++#define RANGE_FRAME(n) assert(fuxi_h16_ctrl_fill_meta(ctrl, FUXI_H16_CH_REAR_WIDE, (n), 0U, 2304U, 1650U, 0U, 0U, 0ULL, NULL, m, FUXI_H16_META_BUF_SIZE) > 0U)
++    uint32_t n = 1U;
++    s_tele_af.cur_dac = s_wide_af.cur_dac = 900U;                 /* both near: the wide camera takes over */
++    RANGE_FRAME(n++);
++    assert(ctrl->tele_too_close == 1U && s_tele_hints == 0U);
++    s_wide_af.phase = QCOM_CAM_AF_COARSE_SWEEP;                  /* the wide camera still searches: no change */
++    s_wide_af.cur_dac = 100U;
++    RANGE_FRAME(n++);
++    assert(ctrl->tele_too_close == 1U && s_tele_hints == 0U);
++    s_wide_af.phase = QCOM_CAM_AF_LOCKED;                        /* far for the wide camera: telephoto, asked to look again */
++    for (unsigned i = 0U; i < 31U; ++i) { RANGE_FRAME(n++); assert(ctrl->tele_too_close == 0U); }
++    assert(s_tele_hints == 2U);
++    s_tele_af.cur_dac = 100U;                                    /* the telephoto found the far subject */
++    RANGE_FRAME(n++);
++    assert(ctrl->tele_too_close == 0U && ctrl->tele_doubt == 0U && s_tele_hints == 2U);
++#undef RANGE_FRAME
++    free(m);
++    free(ctrl);
++}
++
+ int main(void)
+ {
+     test_selector_table();
+@@ -1311,6 +1364,7 @@ int main(void)
+     test_color_cal_eeprom_awb_override();
+     test_ipe_upscaling_and_meta_budget();
+     test_gdc_rect_max_strength_and_af_mod();
++    test_tele_range();
+     test_multicam_sync_meta_and_0x3406();
+     printf("h16_camin_abi_host: ALL PASSED\n");
+     return 0;

@@ -203,6 +203,9 @@ jobs:
       - name: let FuxiCamera tell Adreno740 which surfaces it wrote
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-device-writes.patch"
 
+      - name: "Camera: telephoto not kept out by an old near focus"
+        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-tele-range.patch"
+
       - name: patch FuxiFtsTouch report rate switch
         run: git -C device/drivers/FuxiFtsTouch apply --verbose "$PWD/device/patches/drivers/fuxi-fts-touch-report-rate.patch"
 

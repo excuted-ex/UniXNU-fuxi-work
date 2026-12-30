@@ -7,6 +7,7 @@
 // 1. Camera pace. With a preview running the render server composes 120 frames a second for a 30 fps picture (latch60: 1200 frames in
 //    10 s, also with vsync notifications left out). Without input every div-th vblank shows a frame then; the full queue makes the
 //    render server wait. The panel keeps its 120 Hz and a touch or button ends it at the next vblank.
+//    The same pace can serve every other picture that moves by itself (Weather: 120 full frames a second, 66 % of the GPU).
 // 2. Reserve (experiment). CA_FORCE_TRIPLE_BUFFERED_LATENCY allows a frame two refresh periods, but a frame flipped at once leaves
 //    nothing in reserve, so one that is 1 ms late costs a whole period. The first frame after a pause waits for one more vblank and
 //    later ones have a period to spare. The cost is one period of latency.
@@ -25,6 +26,14 @@ static inline bool fuxi_camera_rest(uint64_t *since, uint64_t now, uint64_t last
     }
     if (!*since) *since = now ? now : 1;
     return now >= *since && now - *since >= hold && now >= last_input && now - last_input >= hold;
+}
+
+// Divider for the next flip: the camera's while one is at rest, otherwise that of any other picture once the last input is older than
+// `idle`. That time has to outlast the slowdown of a list after a fling, which shall keep every vblank. A new input ends it at once.
+static inline unsigned fuxi_rest_div(bool camera_rest, unsigned camera_div, unsigned rest_div, uint64_t now, uint64_t last_input, uint64_t idle)
+{
+    if (camera_rest) return camera_div;
+    return now >= last_input && now - last_input >= idle ? rest_div : 1;
 }
 
 // Both are asked for the frame that goes to the panel next; true = ask again at the next vblank. `latch` is when the last flip was

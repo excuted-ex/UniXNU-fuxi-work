@@ -122,6 +122,23 @@ SYSCTL_PROC(_kern, OID_AUTO, fuxi_camera_vsync,
             CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
             fuxi_sysctl_camera_vsync, "I", d_camera_vsync);
 
+// The same for any picture 4 s after the last input. 1 = every vblank.
+extern volatile unsigned fuxi_rest_vsync_div __attribute__((weak_import));
+static int fuxi_sysctl_rest_vsync SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    if (!&fuxi_rest_vsync_div) return ENOENT;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    int value = (int)fuxi_rest_vsync_div;
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    if (value < 1 || value > 4) return EINVAL;
+    fuxi_rest_vsync_div = (unsigned)value;
+    return 0;
+}
+static const char d_rest_vsync[] BDE_DC = "Show a frame at every n-th vblank 4 s after the last input";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_rest_vsync, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_rest_vsync, "I", d_rest_vsync);
+
 // 1 = keep the first frame of a movement for one more vblank, so that later frames have one period in reserve (PresentHold.h).
 extern volatile unsigned fuxi_present_hold_on __attribute__((weak_import));
 extern volatile unsigned fuxi_present_holds __attribute__((weak_import));

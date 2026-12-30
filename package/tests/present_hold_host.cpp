@@ -86,5 +86,11 @@ int main()
     assert(fuxi_camera_rest(&since, 1490, 1290, true, 200));
     assert(!fuxi_camera_rest(&since, 1500, 0, false, 200) && since == 0);
     assert(!fuxi_camera_rest(&since, 1510, 0, true, 200));       // a new run starts anew
+    // any other picture
+    assert(fuxi_rest_div(true, 2, 1, 1000, 990, 400) == 2);
+    assert(fuxi_rest_div(true, 1, 3, 1000, 0, 400) == 1);        // the camera's own divider counts while it is at rest
+    assert(fuxi_rest_div(false, 2, 3, 1399, 1000, 400) == 1);
+    assert(fuxi_rest_div(false, 2, 3, 1400, 1000, 400) == 3);
+    assert(fuxi_rest_div(false, 2, 3, 1400, 1401, 400) == 1);    // input newer than `now`
     puts("present_hold_host: OK");
 }

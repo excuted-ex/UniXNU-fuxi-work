@@ -871,6 +871,16 @@ above in the same change.
   is gone. The camera and the scaler call IOSurface's end of a device write
   (0xfffffe000a336048, upstream f8c830e): NativeMetal keeps its RGB copy of a
   420v surface until the surface's seed moves.
+  latch93, not run yet: `patches/drivers/fuxi-camera-tele-range.patch`. From 3x on
+  the driver keeps the wide camera while the telephoto's subject is nearer than
+  60 cm. That distance is the telephoto's own locked lens position, and only a
+  changed scene starts a new search, so a near position from an earlier subject
+  kept the telephoto out until the phone moved (seen by the user, 30 Dec). A wide
+  camera locked beyond 150 cm now overrules it and asks the telephoto to check its
+  focus. `kern.fuxi_rest_vsync` = 2 shows a frame at every second vblank 4 s after
+  the last input, as the camera already does; a touch ends it at once. The render
+  server otherwise draws Weather 120 times a second (30 Dec: 6 to 7.4 W, GPU 66 %
+  at 680 MHz, CPU 0.6 of a core). The default is 1, off, until it is measured.
   latch92: `kern.fuxi_layers` also counts the layers QuartzCore asks for and the
   refused requests. The driver offers four layers, yet every frame measured so far
   showed one. `fuxi-sh screenshot` waits 50 ms for the GPU; before, the top rows
