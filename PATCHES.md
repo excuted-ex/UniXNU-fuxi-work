@@ -800,6 +800,17 @@ above in the same change.
   cameracaptured opens one about 90 times a second, and each last close tore the
   connection down. ioreg shows M2mClientOpens, M2mGpuConnects and
   M2mSumMicroseconds.
+  latch76 on the phone (30 Dec): 19 switches between front and rear in one boot
+  worked, against a stall after 3 to 6 before; the scaler opened its GPU
+  connection once for 7073 clients. The 20th left the ultra wide and tele
+  cameras without frames, for another reason: "sendBuffers: surface cannot be
+  mapped", at 251 mappings of a table of 256. iOS sends surfaces that it never
+  announced with selector 81, so it does not release them with 82, and the
+  driver kept each with its memory wired.
+  latch78, not run yet: `patches/drivers/fuxi-camera-release-sent-surfaces.patch`
+  releases what a send mapped when the channel stops, and `map=` in the
+  `[fuxi-h16]` line is now the number held. Drop when upstream has it
+  (origin/main a10d10a does not).
   latch77, not run yet: FuxiCamera 0970c75 -> a10d10a (UniXNU main, 30 Dec), the
   local patches rebased. New in it: autofocus on near objects, exposure and tone,
   the front sensor's second exposure and gain registers and its quad pixel

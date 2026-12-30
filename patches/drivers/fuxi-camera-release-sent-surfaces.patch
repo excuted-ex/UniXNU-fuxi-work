@@ -1,0 +1,117 @@
+diff --git a/kernel/FuxiAppleH16CamIn.cpp b/kernel/FuxiAppleH16CamIn.cpp
+index d65afcd..c6f17e1 100644
+--- a/kernel/FuxiAppleH16CamIn.cpp
++++ b/kernel/FuxiAppleH16CamIn.cpp
+@@ -213,6 +213,7 @@ struct PreMappedSurface {
+     bool                is_meta_surface;
+     bool                pending_unmap;
+     bool                hw_direct_ok;
++    uint8_t             send_ch;         /* channel + 1 of the last send when the send made the mapping, 0 after SEL 81 */
+     uint32_t            surface_id;
+     task_t              owner_task;
+     OSObject           *surface;         /* +1 retained */
+@@ -718,8 +719,11 @@ class AppleH16CamIn : public IOService {
+         return nullptr;
+     }
+ 
+-    static DetachedSurface detachPreMappedLocked(PreMappedSurface &pm) {
++    DetachedSurface detachPreMappedLocked(PreMappedSurface &pm) {
+         DetachedSurface det{};
++        if (&pm >= fPreMapped && &pm < fPreMapped + kPreMapCap) {
++            __atomic_sub_fetch(&native_h16_stats[10], 1, __ATOMIC_RELAXED);   /* map= is the number of mappings held */
++        }
+         det.surface        = pm.surface;
+         det.desc           = pm.desc;
+         det.meta_map       = pm.meta_map;
+@@ -1293,6 +1297,24 @@ class AppleH16CamIn : public IOService {
+         }
+     }
+ 
++    /* A client that never called SEL 81 for a surface does not call SEL 82 either. Its mapping, the wired memory and the reference
++     * go when the channel stops; a later send maps the surface again. One with DMA in flight stays until the next stop. */
++    void releaseSentMappings(uint32_t ch) {
++        for (;;) {
++            DetachedSurface batch[16]{};
++            uint32_t n = 0U;
++            IOLockLock(fLock);
++            for (uint32_t i = 0U; i < kPreMapCap && n < 16U; ++i) {
++                PreMappedSurface &pm = fPreMapped[i];
++                if (!pm.in_use || pm.send_ch == 0U || (ch < FUXI_H16_MAX_CHANNELS && pm.send_ch != ch + 1U)) continue;
++                if (__atomic_load_n(&pm.in_flight_dma, __ATOMIC_ACQUIRE) == 0U) batch[n++] = detachPreMappedLocked(pm);
++            }
++            IOLockUnlock(fLock);
++            if (n == 0U) return;
++            for (uint32_t i = 0U; i < n; ++i) teardownDetachedSurface(batch[i]);
++        }
++    }
++
+     void flushChannelBuffers(uint32_t ch, IOReturn status) {
+         if (ch == 0xFFFFFFFFU) {
+             for (uint32_t st = 0U; st < QCOM_CAM_ACTIVE_STREAMS; ++st) {
+@@ -2495,6 +2517,7 @@ public:
+         }
+         if (went_off) {
+             flushChannelBuffers(0xFFFFFFFFU, kIOReturnAborted);
++            releaseSentMappings(0xFFFFFFFFU);
+             for (uint32_t c = 0U; c < FUXI_H16_MAX_CHANNELS; ++c) {
+                 __atomic_store_n(&fChannelSeq[c], 0U, __ATOMIC_RELAXED);
+             }
+@@ -2618,6 +2641,7 @@ public:
+                 if ((ch_mask & (1U << ch)) != 0U) {
+                     __atomic_store_n(&fChannelSeq[ch], 0U, __ATOMIC_RELAXED);
+                     flushChannelBuffers(ch, kIOReturnAborted);
++                    releaseSentMappings(ch);
+                 }
+             }
+         }
+@@ -2768,6 +2792,7 @@ public:
+                 if ((mask & (1U << ch)) != 0U) {
+                     __atomic_store_n(&fChannelSeq[ch], 0U, __ATOMIC_RELAXED);
+                     flushChannelBuffers(ch, kIOReturnAborted);
++                    releaseSentMappings(ch);
+                 }
+             }
+         }
+@@ -2936,6 +2961,10 @@ public:
+                         break;
+                     }
+                 }
++                IOLockLock(fLock);
++                PreMappedSurface *sent = findPreMappedLocked(it.surface_id, task);
++                if (sent && (!pm || sent->send_ch != 0U)) sent->send_ch = static_cast<uint8_t>(ch + 1U);
++                IOLockUnlock(fLock);
+             }
+         }
+ 
+diff --git a/tests/h16_camin_zc_host.cpp b/tests/h16_camin_zc_host.cpp
+index 9061fe3..1aa6ee6 100644
+--- a/tests/h16_camin_zc_host.cpp
++++ b/tests/h16_camin_zc_host.cpp
+@@ -1082,6 +1082,27 @@ int main()
+         gMockSurfs[40] = gMockSurfs[41] = gMockSurfs[42] = gMockSurfs[43] = nullptr;
+     }
+ 
++    /* 4z. A surface that SEL 6 mapped by itself is released by the stop of its channel, one from SEL 81 is not. */
++    MockIoSurface sentPx = pxSurf, keptPx = pxSurf;
++    sentPx.id = 501U; sentPx.desc = new MockSurfaceDesc(pxBytes, 0x0000000350000000ULL, 12U, 0xA5);
++    keptPx.id = 502U; keptPx.desc = new MockSurfaceDesc(pxBytes, 0x0000000360000000ULL, 12U, 0xA5);
++    gMockSurfs[44] = &sentPx;
++    gMockSurfs[45] = &keptPx;
++    uint64_t sidKept = 502ULL;
++    assert(callScalarMethod(uc, 81U, &sidKept, 1U, nullptr, 0U) == kIOReturnSuccess);
++    const int32_t heldBefore = native_h16_stats[10];
++    sendPair[0].surface_id = 501U;
++    assert(uc->externalMethod(6U, &sendArgs, nullptr, nullptr, nullptr) == kIOReturnSuccess);
++    assert(native_h16_stats[10] == heldBefore + 1 && sentPx.desc->prepare_calls.load() == 1U);
++    assert(callScalarMethod(uc, 55U, &startMask, 1U, nullptr, 0U) == kIOReturnSuccess);
++    assert(sentPx.desc->complete_calls.load() == 1U && keptPx.desc->complete_calls.load() == 0U);
++    assert(native_h16_stats[10] == heldBefore);
++    assert(callScalarMethod(uc, 82U, &sidKept, 1U, nullptr, 0U) == kIOReturnSuccess);
++    assert(keptPx.desc->complete_calls.load() == 1U && native_h16_stats[10] == heldBefore - 1);
++    gMockSurfs[44] = gMockSurfs[45] = nullptr;
++    sentPx.desc->release();
++    keptPx.desc->release();
++
+     /* 5. Clean teardown: SEL 82 (meta), SEL 55 (StopCamera), SEL 12 (PowerOffCamera), clientClose -> idle collapse! */
+     assert(callScalarMethod(uc, 82U, &sidMeta, 1U, nullptr, 0U) == kIOReturnSuccess);
+     assert(callScalarMethod(uc, 55U, &startMask, 1U, nullptr, 0U) == kIOReturnSuccess);

@@ -179,6 +179,9 @@ jobs:
       - name: patch FuxiCamera address translation flush
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-flush-translations.patch"
 
+      - name: patch FuxiCamera release of surfaces mapped by a send
+        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-release-sent-surfaces.patch"
+
       - name: patch FuxiFtsTouch report rate switch
         run: git -C device/drivers/FuxiFtsTouch apply --verbose "$PWD/device/patches/drivers/fuxi-fts-touch-report-rate.patch"
 
