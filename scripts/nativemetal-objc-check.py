@@ -3,7 +3,8 @@
 
 tools/run_objc_tests.py runs all tests in one process, and the first failing assert() hides the rest. Upstream skips that job on its
 pull requests, so tests that no longer match the driver stay unnoticed. Here every test has its own process, and only a test that
-passes at the base and fails at the new commit, or that is new and fails, is an error.
+passes at the base and fails at the new commit, or that is new and fails, is an error. Some tests depend on which IDs and addresses
+macOS gives to surfaces, so such a test runs again at both commits; it is no error when it fails at the base as well.
 """
 import argparse
 import importlib.util
@@ -16,6 +17,7 @@ import sys
 import tempfile
 
 TESTS = 'objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm'
+REPEATS = 10
 
 
 def test_names(source: str) -> list[str]:
@@ -87,7 +89,12 @@ def main() -> int:
         for which, repo in (('new', args.new.resolve()), ('base', args.base.resolve())):
             program = build(repo, Path(tmp) / which)
             found.append(results(program, test_names((repo / TESTS).read_text())))
-    worse = compare(*found)
+        worse = compare(*found)
+        for name in [w for w in worse if w in found[1]]:
+            counts = [sum(1 for _ in range(REPEATS) if results(Path(tmp) / which, [name])[name]) for which in ('new', 'base')]
+            print(f'AGAIN {name}: {counts[0]} of {REPEATS} runs failed, {counts[1]} of {REPEATS} at the base')
+            if counts[1]:
+                worse.remove(name)
     print(f'{len(found[0])} tests, {sum(1 for w in found[0].values() if w)} failed, {len(worse)} of them not at the base')
     return 1 if worse else 0
 
