@@ -807,7 +807,18 @@ above in the same change.
   mapped", at 251 mappings of a table of 256. iOS sends surfaces that it never
   announced with selector 81, so it does not release them with 82, and the
   driver kept each with its memory wired.
-  latch82, not run yet: `patches/drivers/fuxi-camera-icp-destroy-packet.patch`
+  latch84, not run yet: `patches/drivers/fuxi-camera-icp-restart.patch`. On latch82
+  every stop frees its slot, but the ICP firmware can still stop answering: no
+  reply to CREATE_HANDLE or CONFIG_IO, and none to anything after it, until the
+  camera is closed. Seen at the 26th stream start of one ICP boot and at about the
+  30th of another, while 34 and 36 starts passed in two more, with and without a
+  stop running at the same time. The cause in the firmware is not known. The patch
+  restarts the ICP inside the start that notices the silence, as cam_icp_hw_mgr.c
+  cam_icp_mgr_trigger_recovery does, only while no other stream runs; empties the
+  firmware's debug queue after every interrupt, as cam_icp_mgr_process_msg does and
+  this driver never did; and logs the queue indices and the firmware's last text
+  ("icp silent:"). Drop when upstream has it.
+  latch82 (on the phone 30 Dec: 21 starts, all slots freed, stop of st2 0.6 ms instead of 35): `patches/drivers/fuxi-camera-icp-destroy-packet.patch`
   sends the packet that ends an IPE session with 44 bytes, as cam_icp_hw_mgr.c
   cam_icp_mgr_destroy_handle does (LineageOS android_kernel_xiaomi_sm8550-modules,
   lineage-23.0), instead of 36. The session table shows that the firmware never
@@ -851,7 +862,11 @@ above in the same change.
   task as soon as the task runs there. The default stays 1 (upstream's is 2): the
   X3 for threads that submit GPU work, and for any foreground thread while the GPU
   is below 25 % busy. The default follows from power and late frames on the phone.
-  latch81, not run yet: `kern.fuxi_skin` limits the CPU speeds by the case
+  Measured on latch82 (30 Dec, 64 s per arm, arms alternated): scrolling takes
+  5.22 W with 1.3 % late frames at `kern.fuxi_skin` = 0 and 4.18 W with 4.4 % at 2.
+  The camera takes 8.8 W at both 0 and 1, with the case at 45 to 53 C. The default
+  stays 0.
+  latch81: `kern.fuxi_skin` limits the CPU speeds by the case
   temperature with the tables of the stock software (`package/ThermalSkin.h`, from
   UniXNU-fuxi night/camera-power-cpu 5cc7025): 0 = no limits as before, 1 = the
   stock camera scene while the camera is on, 2 = the normal scene as well.
