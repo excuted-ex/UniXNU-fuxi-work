@@ -1062,6 +1062,12 @@ out of the shim count; upstreaming individual fixes is optional.
 | P-000 | Baseband Voice bind guard | `da6afd7` rejected excess host `Bind Subscription` requests locally with `QMI_ERR_CLIENT_IDS_EXHAUSTED`. It kept the modem from crashing but left CommCenter's MO Dial client unbound, so outgoing calls failed with `QMI_ERR_NO_SUBSCRIPTION (0x5f)`. | Replaced by P-001 (`418218e`, `c234575`): alias the extra host clients to the bound primary and drive the native call lease for MO/MT. |
 | P-006 | Display / DPU9 latch | `drivers/GopFramebuffer` fork `ec3e090` latch frame-counter fallback. | latch21 retried upstream `526b52c` (#30+#32); #32 introduced 5 s `IOMFB swap_wait_gated` stalls on fuxi, so latch22 pins upstream `94af491` (#30 HW VBlank CoarseOvershoot) with upstream fuxi glue instead; strict counter guard retained. |
 
+  latch98: `scripts/data/fuxi-air-fc-manifest.jsonl` holds 634 shader specializations that
+  the phone compiled on its first start of latch97 (`nm-fc.jsonl` in the caches of
+  cameracaptured, backboardd, Camera and videocodecd) and that UniXNU 8cf5077c does not
+  list; `build-fuxi-runtime.py` adds them to its list, so the build compiles them. On
+  latch97 the camera service compiled 125 shaders itself, 24 s of CPU time over all cores;
+  the first opening showed its picture after about 4 s, later ones after 1.0 to 1.4 s.
   latch96 (not run yet): NativeMetal `fuxi/latch96` compresses the full-screen surfaces of
   the window server. On latch93 linear full-screen passes took 78 to 89 % of the GPU time of
   a frame (app switching 6.2 ms, Control Center 4.7 ms, Weather sideways 13.1 ms) although

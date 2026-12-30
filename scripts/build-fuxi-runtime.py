@@ -238,7 +238,25 @@ def _find_native_metal_dir(device: Path) -> Path | None:
     return None
 
 
+def add_recorded_specializations(device: Path, tree: Path = ROOT) -> int:
+    """Add the shader specializations recorded on this phone (nm-fc.jsonl of each process's cache) to UniXNU's list, so that the
+    build compiles them. A phone without them compiles them during the first camera opening and the first animations."""
+    ours = device / 'scripts/data/fuxi-air-fc-manifest.jsonl'
+    theirs = tree / 'scripts/data/ios-air-fc-manifest.jsonl'
+    if not ours.is_file() or not theirs.is_file():
+        return 0
+    text = theirs.read_text()
+    have = {json.dumps(json.loads(line), sort_keys=True) for line in text.splitlines() if line.strip()}
+    new = [line for line in ours.read_text().splitlines()
+           if line.strip() and json.dumps(json.loads(line), sort_keys=True) not in have]
+    if new:
+        theirs.write_text(text.rstrip('\n') + '\n' + '\n'.join(new) + '\n')
+    print(f'Shader specializations recorded on the phone: {len(new)} added to {len(have)}', flush=True)
+    return len(new)
+
+
 def build_native_metal(target, pagesize, device, os_root=None):
+    add_recorded_specializations(device)
     out_dir = ROOT / f'build/native-metal-plugin-{target}'
     bundle = out_dir / 'NativeAdrenoMetal.bundle'
     args = [
@@ -587,6 +605,7 @@ def _runtime_fingerprint(request: dict, device: Path, tree: Path, pagesize: int,
         device / 'package/fuxi-logdump.m',
         device / 'package/fuxi-sh.m',
         device / 'package/ShaderCacheKeep.h',
+        device / 'scripts/data/fuxi-air-fc-manifest.jsonl',
         device / 'package/fuxi-camera-caps.m',
         device / 'drivers/AppleAuthStore',
         device / 'drivers/QcomSdx70Baseband/userspace',
