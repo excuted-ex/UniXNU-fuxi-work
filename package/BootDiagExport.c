@@ -197,6 +197,36 @@ static const char d_skin_mc[] BDE_DC = "Case temperature in millidegrees C";
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_skin, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_skin, "I", d_skin);
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_skin_mc, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 1, fuxi_sysctl_skin, "I", d_skin_mc);
 
+// The CPUs' power (PowerBudget.h): a budget in mW, 0 = off, and the estimate with the voltage table.
+extern volatile unsigned fuxi_power_budget_mw __attribute__((weak_import));
+extern int fuxi_power_text(char *text, unsigned size) __attribute__((weak_import));
+static int fuxi_sysctl_power_budget SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    if (!&fuxi_power_budget_mw) return ENOENT;
+    int value = (int)fuxi_power_budget_mw;
+    if (req->newptr) {
+        const int auth = unixnu_require_root(req);
+        if (auth) return auth;
+    }
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    if (value < 0 || value > 20000) return EINVAL;
+    fuxi_power_budget_mw = (unsigned)value;
+    return 0;
+}
+static const char d_power_budget[] BDE_DC = "Budget for the CPUs' estimated power in mW";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_power_budget, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_power_budget, "I", d_power_budget);
+static int fuxi_sysctl_power_stat SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!fuxi_power_text) return ENOENT;
+    char text[1024];
+    const int n = fuxi_power_text(text, sizeof(text));
+    if (n <= 0) return EIO;
+    return SYSCTL_OUT(req, text, (size_t)(n < (int)sizeof(text) ? n : (int)sizeof(text) - 1) + 1);
+}
+static const char d_power_stat[] BDE_DC = "The CPUs' estimated power and voltage table";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_power_stat, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_power_stat, "A", d_power_stat);
+
 // The stock CPU speeds while the camera is on (CameraClock.h): 0 = off, 1 = on.
 extern volatile unsigned fuxi_cpu_camera __attribute__((weak_import));
 static int fuxi_sysctl_cpu_camera SYSCTL_HANDLER_ARGS {

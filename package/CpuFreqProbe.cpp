@@ -54,6 +54,7 @@
 #include "ThermalPolicy.h"
 #include "ThermalSkin.h"
 #include "CameraClock.h"
+#include "PowerBudget.h"
 
 extern "C" {
 char native_cpufreq_row[120];
@@ -83,6 +84,9 @@ volatile unsigned fuxi_cpu_ui_floors = SHENG_UI_FLOORS_DEFAULT;   // kern.fuxi_c
 volatile unsigned fuxi_skin_mode;            // kern.fuxi_skin: CPU limits by case temperature (ThermalSkin.h fuxi_skin_scene)
 volatile int32_t native_fuxi_skin_mc = THERMAL_NONE;               // case temperature in millidegrees C, from ShengBattery
 uint32_t fuxi_mm_rail_clients_mask(void) __attribute__((weak_import));
+volatile unsigned fuxi_power_budget_mw;       // kern.fuxi_power_budget: PowerBudget.h
+volatile unsigned fuxi_power_mw[3];           // kern.fuxi_power_stat: the estimate by domain, averaged
+volatile unsigned fuxi_power_effort = FUXI_PB_ONE;
 volatile unsigned fuxi_cpu_camera;            // kern.fuxi_cpu_camera: the stock CPU speeds while the camera is on (CameraClock.h)
 // osfmk/kern/sched_prim.c, fuxi-walt-demand.patch: demand and capacity count from 0 to 1024, the prime core at its highest speed.
 extern int sheng_edge_gpu_render_boost __attribute__((weak_import));
@@ -128,7 +132,7 @@ constexpr uint64_t kRscBase = 0x17a20000ULL, kRscSize = 0x10000ULL;
 constexpr uint32_t kRscTcsOffset = 0xd00u;
 constexpr unsigned kRscSharedTcs = 2u; // Shared with AudioProbe/VideoProbe via AppsSmmuLock
 constexpr uint64_t kCmdDbBase = 0x81c60000ULL, kCmdDbSize = 0x20000ULL;
-constexpr uint32_t kRegEnable = 0x0, kRegDomainState = 0x20, kRegDcvsCtrl = 0xb0, kRegFreqLut = 0x100, kRegIntrClr = 0x308, kRegPerfState = 0x320;
+constexpr uint32_t kRegEnable = 0x0, kRegDomainState = 0x20, kRegDcvsCtrl = 0xb0, kRegFreqLut = 0x100, kRegVoltLut = 0x200, kRegIntrClr = 0x308, kRegPerfState = 0x320;
 constexpr uint32_t kIntrClrLmh = 1u << 2; // qcom-cpufreq-hw GT_IRQ_STATUS = BIT(2)
 constexpr uint32_t kRegL3Vote = 0x90;
 constexpr unsigned kLutEntries = 40;
@@ -304,6 +308,7 @@ struct Levels {
     unsigned count;
     uint8_t index[kLutEntries];   // LUT rows in ascending frequency, non-turbo, within the floor and the cap
     uint32_t khz[kLutEntries];
+    uint16_t mv[kLutEntries + 1];  // by LUT row, from the voltage table (stock reg_volt_lut)
     bool hasBoost;
     uint8_t boostIndex;
     uint32_t boostKHz;
@@ -821,6 +826,7 @@ void buildLevels(unsigned d) {
         rows = i + 1;
         lastRow = row;
         lastKHz = khz;
+        l.mv[i] = (uint16_t)(rd32(gDomain[d].va, kRegVoltLut + i * 4) & 0xfffu);
         if (((row >> 16) & 7) == 1 || (gCapKHz && khz > gCapKHz)) continue;
         unsigned at = l.count;
         while (at > 0 && l.khz[at - 1] > khz) {l.khz[at] = l.khz[at - 1]; l.index[at] = l.index[at - 1]; --at;}
@@ -1240,6 +1246,20 @@ void governorThread(void *, wait_result_t) {
         uint32_t camBusy[FUXI_CAMCLK_CPUS];
         for (unsigned c = 0; c < FUXI_CAMCLK_CPUS; ++c) camBusy[c] = c < kCpus ? (uint32_t)cpuBusy[c] : 0u;
         const bool camStock = fuxi_camclk_step(&camClk, fuxi_cpu_camera != 0, cameraOn && !panelOff ? 1 : 0, ns, camRan, camBusy) != 0;
+        static struct fuxi_power_budget budget = {0, FUXI_PB_ONE};
+        static uint64_t domainUw[3];
+        uint32_t cpuUw = 0;
+        for (unsigned d = 0; d < 3; ++d) {
+            uint32_t uw = 0;
+            for (unsigned c = kDomainFirstCpu[d]; ready[d] && c < kDomainFirstCpu[d] + kDomainCpus[d]; ++c)
+                uw += fuxi_pb_cpu_uw(d, camRan[d], gLevels[d].mv[levelIndex(gLevels[d], cur[d])], camBusy[c]);
+            cpuUw += uw;
+            const int64_t span = ns < 200000000ull ? (int64_t)ns : 200000000ll;
+            domainUw[d] = (uint64_t)((int64_t)domainUw[d] + ((int64_t)uw - (int64_t)domainUw[d]) * span / (int64_t)FUXI_PB_TAU_NS);
+            fuxi_power_mw[d] = (unsigned)(domainUw[d] / 1000u);
+        }
+        const uint32_t powerEffort = fuxi_pb_step(&budget, fuxi_power_budget_mw, ns, cpuUw);
+        fuxi_power_effort = powerEffort;
         uint32_t skinKHz[FUXI_SKIN_DOMAINS];
         fuxi_skin_update(&skinSt, __atomic_load_n(&native_fuxi_skin_mc, __ATOMIC_ACQUIRE),
                          fuxi_skin_scene(fuxi_skin_mode, cameraOn ? 1 : 0), skinKHz);
@@ -1455,6 +1475,9 @@ void governorThread(void *, wait_result_t) {
             }
             if (skinKHz[d] && want > nonTurboMax) want = nonTurboMax;
             while (skinKHz[d] && want > 0 && l.khz[want] > skinKHz[d]) --want;
+            const uint32_t budgetKHz = fuxi_pb_cap_khz(d, l.khz[nonTurboMax], powerEffort);
+            if (budgetKHz && want > nonTurboMax) want = nonTurboMax;
+            while (budgetKHz && want > 0 && l.khz[want] > budgetKHz) --want;
             if (want > cur[d]) {
                 cur[d] = want; downNs[d] = 0; setLevel(d, want); ++changes[d];
             } else if (want < cur[d]) {
@@ -1722,6 +1745,19 @@ extern "C" size_t sheng_cpufreq_lut_snapshot_copy(void *out, size_t capacity) {
     }
     memcpy(out, &snapshot, sizeof(snapshot));
     return sizeof(snapshot);
+}
+
+// kern.fuxi_power_stat: averages, the limit, then each domain's levels as MHz:mV.
+extern "C" int fuxi_power_text(char *text, unsigned size) {
+    int n = snprintf(text, size, "silver=%u gold=%u prime=%u mW limit=%u%%", fuxi_power_mw[0], fuxi_power_mw[1], fuxi_power_mw[2],
+                     (unsigned)((uint64_t)fuxi_power_effort * 100u / FUXI_PB_ONE));
+    for (unsigned d = 0; d < 3 && n > 0 && (unsigned)n < size; ++d) {
+        const Levels &l = gLevels[d];
+        n += snprintf(text + n, size - (unsigned)n, " |");
+        for (unsigned i = 0; i < l.count && (unsigned)n < size; ++i)
+            n += snprintf(text + n, size - (unsigned)n, " %u:%u", l.khz[i] / 1000u, l.mv[l.index[i]]);
+    }
+    return n;
 }
 
 extern "C" void sheng_cpufreq_poll(void) {

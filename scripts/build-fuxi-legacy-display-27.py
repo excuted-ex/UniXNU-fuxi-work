@@ -583,6 +583,7 @@ sources = [
     pkg / 'ThermalPolicy.h',
     pkg / 'ThermalSkin.h',
     pkg / 'CameraClock.h',
+    pkg / 'PowerBudget.h',
     pkg / 'TouchLatency.h',
     pkg / 'PresentHold.h',
     pkg / 'CpuFreqSnapshot.h',

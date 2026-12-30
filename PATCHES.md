@@ -819,7 +819,10 @@ above in the same change.
   upstream a1092ac (night/camera-tele): lens positions and focal lengths from
   /private/var/ngpu/camera-calibration.bin. Without the file nothing changes. Drop
   when the submodule has it.
-  latch84, not run yet: `patches/drivers/fuxi-camera-icp-restart.patch`. On latch82
+  latch84, run on 30 Dec: 111 camera sessions and 30 switches between rear and front
+  without a freeze. The ICP went silent once (its watchdog had fired) and answered
+  again 0.1 s later; that camera start took 0.8 s.
+  `patches/drivers/fuxi-camera-icp-restart.patch`. On latch82
   every stop frees its slot, but the ICP firmware can still stop answering: no
   reply to CREATE_HANDLE or CONFIG_IO, and none to anything after it, until the
   camera is closed. Seen at the 26th stream start of one ICP boot and at about the
@@ -867,6 +870,13 @@ above in the same change.
   is gone. The camera and the scaler call IOSurface's end of a device write
   (0xfffffe000a336048, upstream f8c830e): NativeMetal keeps its RGB copy of a
   420v surface until the surface's seed moves.
+  latch89, not run yet: `kern.fuxi_power_stat` shows the CPUs' estimated power and
+  the voltage table, and `kern.fuxi_power_budget` = mW limits that power averaged
+  over 0.9 s (`package/PowerBudget.h`). The estimate is the stock energy model
+  without leakage, caches, memory and GPU. The iPhone 17's device tree gives a
+  sustained power target (3.6 W, the unit is inferred) for its whole package, so
+  short bursts stay fast; ours had frequency limits only. The default is 0, no
+  budget. The value to use has to be measured first.
   latch88, not run yet: `kern.fuxi_cpu_camera` = 1 sets the CPU speeds by the
   stock software's rule while the camera is on (`package/CameraClock.h`): 1.25
   times the demand, 1.27, 1.56 and 1.73 GHz for a CPU that is busy all the time,
