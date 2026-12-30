@@ -1,0 +1,42 @@
+# Host tests of a NativeMetal commit before it goes into an image: ObjC++ runtime tests on macOS, C++ and Rust tests on Linux.
+name: NativeMetal check
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: "NativeMetal repository"
+        default: "UniXNU/NativeMetal"
+        type: string
+      ref:
+        description: "Commit to check"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  objc:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: python3 tools/run_objc_tests.py
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: python3 tools/run_cpp_tests.py
+      - run: cargo test --workspace
