@@ -27,6 +27,8 @@ extern volatile int native_touch_rate_state[3] __attribute__((weak_import));
 extern unsigned fuxi_frames_row(unsigned window_ms, char *out, unsigned cap) __attribute__((weak_import));
 extern unsigned fuxi_late_row(unsigned window_ms, char *out, unsigned cap) __attribute__((weak_import));
 extern unsigned fuxi_touch_lag_row(char *out, unsigned cap) __attribute__((weak_import));
+extern unsigned fuxi_stall_row(char *out, unsigned cap) __attribute__((weak_import));
+extern int fuxi_stall_set(int on) __attribute__((weak_import));
 extern volatile int native_touch_play[5] __attribute__((weak_import));
 extern volatile uint32_t native_touch_play_seq __attribute__((weak_import));
 /* TMP_CAMDBG */
@@ -594,6 +596,28 @@ static int fuxi_sysctl_late SYSCTL_HANDLER_ARGS {
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_late,
             CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
             fuxi_sysctl_late, "A", "Late frames of the last 10 s");
+
+// What the CPUs and the interface's threads did while a frame was missing (BootProcessProbe.c). Write 1 to start, 0 to stop.
+static int fuxi_sysctl_stall SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    const unsigned size = 28672;
+    if (!&fuxi_stall_row || !&fuxi_stall_set) return ENOENT;
+    char *row = (char *)IOMallocData(size);
+    if (!row) return ENOMEM;
+    row[0] = 0;
+    (void)fuxi_stall_row(row, size);
+    int error = SYSCTL_OUT(req, row, strlen(row) + 1);
+    if (!error && req->newptr) {
+        char on = 0;
+        error = SYSCTL_IN(req, &on, 1);
+        if (!error) error = fuxi_stall_set(on == '1' || on == 1) ? EIO : 0;
+    }
+    IOFreeData(row, size);
+    return error;
+}
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_stall,
+            CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            fuxi_sysctl_stall, "A", "Thread states during missing frames");
 
 // Touch report to frame times of the last 1024 reports (LegacyDisplayProbe.cpp), computed on read.
 static int fuxi_sysctl_touch_lag SYSCTL_HANDLER_ARGS {

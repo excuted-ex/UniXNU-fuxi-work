@@ -1104,3 +1104,10 @@ out of the shim count; upstreaming individual fixes is optional.
   swap asks to be shown at is only known in the macOS request layout. On iOS the record
   now says 0, unknown, and the governor takes the next refresh. `com.apple.modelcatalogd`
   (models of Apple Intelligence, 13 s of CPU after a start) is among the disabled services.
+  latch99: `kern.fuxi_stall` (`package/BootProcessProbe.c`, off until root writes 1) samples
+  the threads while a frame is missing. A recording of the owner's own use of latch97 (30 Dec)
+  had late frames that were mostly requested late, up to 56 ms, with four to six cores busy;
+  the scripted drags had shown mostly late GPU work. The samples say whether backboardd's
+  render thread, SpringBoard and the application in front run, wait for a core or are blocked,
+  and what the cores run. Host test: `scripts/test-stall-recorder.py`. 13 more recorded
+  shader specializations are compiled by the build.

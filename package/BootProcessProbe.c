@@ -590,3 +590,208 @@ fuxi_stall_diag_tick(unsigned sec)
 
 	__atomic_store_n(&gSnapBusy, 0, __ATOMIC_RELEASE);
 }
+
+// ---- kern.fuxi_stall: what the CPUs and the interface's threads do WHILE a frame is missing (fuxi_late only says that one was) ----
+// Off by default; writing 1 to the sysctl starts it. A thread looks at the frame counter every 3 ms. When frames were coming, or a
+// finger is on the panel, and none came for 14, 24, 40, 70 and 120 ms, it takes one sample; a gap that ends without a frame within
+// 400 ms was the end of an animation and is dropped. Sample: "+ms", then for the render thread of backboardd (R), SpringBoard's main
+// thread (S) and the main thread of the application in front (A) its state: r on a core, q waiting for a core, w<system call or trap>
+// blocked; "cpu" lists the threads on the cores and "q" counts the threads waiting for one (all / priority 46 and up).
+#include <kern/processor.h>
+#include <kern/policy_internal.h>
+#include <kern/kalloc.h>
+#include <kern/sched_prim.h>
+extern volatile uint32_t native_legacy_direct[];
+extern volatile uint32_t native_touch_contacts __attribute__((weak_import));
+extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
+
+#define STALL_LINES 40
+#define STALL_LINE 640
+#define STALL_STEPS 5
+#define STALL_CPUS 8
+struct fuxi_stall_scan {
+	thread_t on[STALL_CPUS];
+	char cpu[STALL_CPUS][24];
+	char who[3][28];                /* R, S, A */
+	unsigned queued, queued_ui;
+};
+volatile int fuxi_stall_on;
+static char (*gStallLine)[STALL_LINE];
+static volatile unsigned gStallCount;
+static volatile int gStallThread;
+static struct fuxi_stall_scan gStallScan;
+
+static void
+stall_state(const struct fuxi_stall_scan *s, thread_t t, char *out, unsigned cap)
+{
+	const unsigned st = (unsigned)t->state;
+	if (st & TH_RUN) {
+		for (unsigned c = 0; c < STALL_CPUS; ++c) {
+			if (s->on[c] == t) {
+				snprintf(out, cap, "r%u/%d", c, (int)t->sched_pri);
+				return;
+			}
+		}
+		snprintf(out, cap, "q/%d", (int)t->sched_pri);
+		return;
+	}
+	long long trap = 0;
+	arm_saved_state_t *upcb = t->machine.upcb;
+	if (upcb && is_saved_state64(upcb)) {
+		trap = (long long)get_saved_state_reg(upcb, 16);
+	}
+	snprintf(out, cap, "w%lld/%u", trap, (unsigned)t->block_hint);
+}
+
+static int
+stall_proc(proc_t p, void *arg)
+{
+	struct fuxi_stall_scan *s = (struct fuxi_stall_scan *)arg;
+	task_t task = proc_task(p);
+	const char *name = proc_best_name(p);
+	const int pid = proc_pid(p);
+	if (!task || pid <= 0) {
+		return PROC_RETURNED;
+	}
+	const bool bb = strcmp(name, "backboardd") == 0, sb = strcmp(name, "SpringBoard") == 0;
+	const bool front = !bb && !sb && proc_get_effective_task_policy(task, TASK_POLICY_ROLE) == TASK_FOREGROUND_APPLICATION;
+	if (!task_lock_try(task)) {
+		return PROC_RETURNED;
+	}
+	unsigned visited = 0;
+	thread_t thread;
+	queue_iterate(&task->threads, thread, thread_t, task_threads) {
+		if (visited++ >= 128) {
+			break;
+		}
+		/* Read without the thread's lock, as scan_proc does: the task lock keeps the thread in memory. */
+		if (thread->state & TH_RUN) {
+			unsigned c = 0;
+			while (c < STALL_CPUS && s->on[c] != thread) {
+				++c;
+			}
+			if (c < STALL_CPUS) {
+				snprintf(s->cpu[c], sizeof(s->cpu[c]), "%.15s/%d", name, (int)thread->sched_pri);
+			} else {
+				++s->queued;
+				s->queued_ui += thread->sched_pri >= 46;
+			}
+		}
+		if (visited == 1 && (sb || (front && !s->who[2][0]))) {
+			char *w = s->who[sb ? 1 : 2];
+			const int n = sb ? 0 : snprintf(w, sizeof(s->who[2]), "%.10s:", name);
+			stall_state(s, thread, w + n, (unsigned)(sizeof(s->who[2]) - (size_t)n));
+		}
+		if (bb && !s->who[0][0]) {
+			void *uth = get_bsdthread_info(thread);
+			char tname[FUXI_THREAD_NAME_MAX] = "";
+			if (uth) {
+				bsd_getthreadname(uth, tname);
+			}
+			if (strcmp(tname, "com.apple.coreanimation.display.primary") == 0) {
+				stall_state(s, thread, s->who[0], sizeof(s->who[0]));
+			}
+		}
+	}
+	task_unlock(task);
+	return PROC_RETURNED;
+}
+
+static int
+stall_sample(unsigned ms, char *out, int cap)
+{
+	struct fuxi_stall_scan *s = &gStallScan;
+	memset(s, 0, sizeof(*s));
+	for (unsigned c = 0; c < STALL_CPUS; ++c) {
+		processor_t pr = processor_array[c];
+		s->on[c] = pr ? pr->active_thread : THREAD_NULL;
+	}
+	proc_iterate(PROC_ALLPROCLIST | PROC_NOWAITTRANS, stall_proc, s, NULL, NULL);
+	int at = snprintf(out, (size_t)cap, " +%u R=%s S=%s A=%s q=%u/%u cpu=", ms, s->who[0], s->who[1], s->who[2], s->queued, s->queued_ui);
+	/* Two samples name the cores' threads, the others would not fit in the line. */
+	for (unsigned c = 0; (ms < 30) && c < STALL_CPUS && at < cap - 26; ++c) {
+		at += snprintf(out + at, (size_t)(cap - at), "%s%s", c ? "," : "", s->cpu[c][0] ? s->cpu[c] : "-");
+	}
+	return at < cap ? at : cap - 1;
+}
+
+static void
+stall_thread(void *parameter, wait_result_t result)
+{
+#pragma unused(parameter, result)
+	static const unsigned kStep[STALL_STEPS] = {14, 24, 40, 70, 120};
+	static char line[STALL_LINE];
+	uint32_t frames = native_legacy_direct[0];
+	uint64_t last = mach_absolute_time();
+	unsigned step = 0, streak = 0;
+	bool down = false;
+	int at = 0;
+	while (fuxi_stall_on) {
+		const uint32_t now_frames = native_legacy_direct[0];
+		const uint64_t now = mach_absolute_time();
+		const bool finger = &native_touch_contacts != NULL && native_touch_contacts != 0;
+		uint64_t ns = 0;
+		absolutetime_to_nanoseconds(now - last, &ns);
+		/* A finger that lands on a still screen: the gap counts from the touch. */
+		if (finger && !down && now_frames == frames && ns > 100000000ull) {
+			last = now;
+			ns = 0;
+			step = 0;
+			at = 0;
+		}
+		down = finger;
+		const unsigned ms = (unsigned)(ns / 1000000ull);
+		if (now_frames != frames) {
+			if (at > 0 && ms < 400) {
+				const unsigned n = gStallCount;
+				snprintf(gStallLine[n % STALL_LINES], STALL_LINE, "%u ms%s%s", ms, finger ? " finger" : "", line);
+				__atomic_store_n(&gStallCount, n + 1, __ATOMIC_RELEASE);
+			}
+			streak = ms <= 20 ? streak + 1 : 1;
+			frames = now_frames;
+			last = now;
+			step = 0;
+			at = 0;
+		} else if (step < STALL_STEPS && ms >= kStep[step] && (step || streak >= 3 || finger)) {
+			at += stall_sample(ms, line + at, STALL_LINE - 20 - at);
+			++step;
+		}
+		assert_wait_timeout((event_t)&gStallThread, THREAD_UNINT, ms > 500 && !finger ? 20 : 3, NSEC_PER_MSEC);
+		thread_block(THREAD_CONTINUE_NULL);
+	}
+	__atomic_store_n(&gStallThread, 0, __ATOMIC_RELEASE);
+	thread_terminate(current_thread());
+}
+
+int fuxi_stall_set(int on);
+int
+fuxi_stall_set(int on)
+{
+	fuxi_stall_on = on != 0;
+	if (!on || __atomic_exchange_n(&gStallThread, 1, __ATOMIC_ACQ_REL)) {
+		return 0;
+	}
+	thread_t thread = THREAD_NULL;
+	if (!gStallLine) {
+		gStallLine = (char (*)[STALL_LINE])kalloc_data(STALL_LINES * STALL_LINE, Z_WAITOK | Z_ZERO);
+	}
+	if (!gStallLine || kernel_thread_start(stall_thread, NULL, &thread) != KERN_SUCCESS) {
+		__atomic_store_n(&gStallThread, 0, __ATOMIC_RELEASE);
+		return -1;
+	}
+	thread_deallocate(thread);
+	return 0;
+}
+
+/* The stalls recorded so far, newest first. */
+unsigned fuxi_stall_row(char *out, unsigned cap);
+unsigned
+fuxi_stall_row(char *out, unsigned cap)
+{
+	const unsigned n = __atomic_load_n(&gStallCount, __ATOMIC_ACQUIRE);
+	int at = snprintf(out, cap, "on=%d stalls=%u\n", fuxi_stall_on, n);
+	for (unsigned i = 0; gStallLine && i < n && i < STALL_LINES && at < (int)cap - STALL_LINE - 8; ++i) {
+		at += snprintf(out + at, cap - (unsigned)at, "#%u %s\n", n - i, gStallLine[(n - 1 - i) % STALL_LINES]);
+	}
+	return (unsigned)at;
+}
