@@ -1065,3 +1065,7 @@ out of the shim count; upstreaming individual fixes is optional.
   `kern.fuxi_rest_vsync` is 2 by default: 4 s after the last input a moving picture is
   shown at every second vblank. Weather on latch93: 6.78 W at 120, 5.26 to 5.52 W at 60
   frames a second, every frame on its vblank; input brings 120 back at once.
+  `gop-framebuffer-fence-wait.patch` did not build for iOS (run 52771278069): the time a
+  swap asks to be shown at is only known in the macOS request layout. On iOS the record
+  now says 0, unknown, and the governor takes the next refresh. `com.apple.modelcatalogd`
+  (models of Apple Intelligence, 13 s of CPU after a start) is among the disabled services.

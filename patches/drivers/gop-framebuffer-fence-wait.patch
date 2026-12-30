@@ -12,14 +12,18 @@ index 4f644ce..8718e5d 100644
  /* M4.8 Component D: 7-bin Requested_presentation lag histogram in rounded refresh periods
   * ([0..6] = {-2, -1, 0, +1, +2, +3, 4+}, [7] = unknown). */
  extern "C" { volatile uint32_t native_legacy_frame_lag[8]; }
-@@ -1247,6 +1250,15 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -1247,6 +1250,19 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
      static void fenceWakeFired(OSObject *owner,IOInterruptEventSource *,int) {
          static_cast<NativeLegacyDisplay *>(owner)->fenceTick(true);
      }
 +    void fenceWaitStarted(const OriginalLegacySwapRequest *request) {
 +        static uint64_t serial;
 +        uint64_t requested=0;
++#if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
 +        if(request)memcpy(&requested,reinterpret_cast<const unsigned char *>(request)+kRequestSwapInfoA,sizeof(requested));
++#else
++        (void)request;
++#endif
 +        const uint64_t nowCont=mach_continuous_time(),nowAbs=mach_absolute_time(),asleep=nowCont>nowAbs?nowCont-nowAbs:0;
 +        native_legacy_fence_wait[1]=requested>asleep?requested-asleep:0;
 +        __atomic_store_n(&native_legacy_fence_wait[0],++serial,__ATOMIC_RELEASE);
@@ -28,7 +32,7 @@ index 4f644ce..8718e5d 100644
      bool presentNotDue(const OriginalLegacySwapRequest *request) {
          if(holdFrame(request))return true;
          if(!gopTimedPresent || !request || !vsyncInterval || (!vsyncArmed && !latchRequest))return false;
-@@ -1873,9 +1885,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -1873,9 +1889,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
              } else {
                  *outE1={};outE1->fenceWaitUs=lastFenceWaitUs;
              }
@@ -40,7 +44,7 @@ index 4f644ce..8718e5d 100644
          uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-fenceSince,&ns);
          if(ns>=250000000ull && !fenceSlow) {
              gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),2,fenceTarget,submitted,retired,ns,detail[0],detail[1],detail[2]);
-@@ -2051,9 +2063,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -2051,9 +2067,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
                  *outE1={};
                  outE1->fenceWaitUs=lastFenceWaitUs;
              }

@@ -47,7 +47,7 @@ static const char always_disabled_jobs[] __attribute__((section("__DATA_CONST,__
     // and background analysis/indexing daemons that burn CPU+heat on every boot.
     "com.apple.cameracaptured,com.apple.PosterBoard,com.apple.mediaanalysisd,"
     "com.apple.photoanalysisd,com.apple.momentsd,com.apple.duetexpertd,com.apple.coreduetd,"
-    "com.apple.siriinferenced,com.apple.siriknowledged,com.apple.siriactionsd,"
+    "com.apple.siriinferenced,com.apple.siriknowledged,com.apple.siriactionsd,com.apple.modelcatalogd,"
     "com.apple.biomesyncd,com.apple.coresymbolicationd,com.apple.callintelligenced";
 
 static const char lite_jobs[] __attribute__((section("__DATA_CONST,__const"))) =
