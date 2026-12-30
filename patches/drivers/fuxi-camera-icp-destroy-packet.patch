@@ -1,0 +1,153 @@
+diff --git a/include/QcomCamIcpHfi.h b/include/QcomCamIcpHfi.h
+index 402fd4c..54d414b 100644
+--- a/include/QcomCamIcpHfi.h
++++ b/include/QcomCamIcpHfi.h
+@@ -195,11 +195,11 @@ typedef enum QcomCamHfiIpeBpsOpcode {
+     QCOM_CAM_HFI_OP_BPS_CONFIG_IO     = 1U,  /* INDIRECT -> BpsConfigIo (0x4E0 B) */
+     QCOM_CAM_HFI_OP_BPS_FRAME_PROCESS = 2U,  /* INDIRECT -> BpsFrameProcess (0x1350 B) */
+     QCOM_CAM_HFI_OP_BPS_ABORT         = 3U,  /* DIRECT   -> { numReqIds, reqIds[] } */
+-    QCOM_CAM_HFI_OP_BPS_DESTROY       = 4U,  /* DIRECT   -> empty payload (nSize = 36) */
++    QCOM_CAM_HFI_OP_BPS_DESTROY       = 4U,  /* DIRECT   -> hfi_cmd_abort_destroy { u64 user_data } (nSize = 44) */
+     QCOM_CAM_HFI_OP_IPE_CONFIG_IO     = 5U,  /* INDIRECT -> IpeConfigIo (0x2E18 B) */
+     QCOM_CAM_HFI_OP_IPE_FRAME_PROCESS = 6U,  /* INDIRECT -> IpeFrameProcess (0xA108 B) */
+     QCOM_CAM_HFI_OP_IPE_ABORT         = 7U,  /* DIRECT   -> { numReqIds, reqIds[] } */
+-    QCOM_CAM_HFI_OP_IPE_DESTROY       = 8U,  /* DIRECT   -> empty payload (nSize = 36) */
++    QCOM_CAM_HFI_OP_IPE_DESTROY       = 8U,  /* DIRECT   -> hfi_cmd_abort_destroy { u64 user_data } (nSize = 44) */
+     QCOM_CAM_HFI_OP_MEM_MAP           = 14U, /* DIRECT   -> QcomCamHfiMemMap */
+     QCOM_CAM_HFI_OP_MEM_UNMAP         = 15U, /* DIRECT   -> QcomCamHfiMemMap */
+ } QcomCamHfiIpeBpsOpcode;
+@@ -1022,6 +1022,7 @@ typedef struct QcomCamIcpSession {
+     uint32_t               last_req_id;
+     uint32_t               last_hang_addr;
+     uint32_t               last_hang_size;
++    uint32_t               generation;     /* counts the uses of the slot; the DESTROY ack carries it */
+     uint64_t               user_cookie;
+ } QcomCamIcpSession;
+ 
+diff --git a/kernel/QcomCameraDarwin.cpp b/kernel/QcomCameraDarwin.cpp
+index 6d15754..b6e2e41 100644
+--- a/kernel/QcomCameraDarwin.cpp
++++ b/kernel/QcomCameraDarwin.cpp
+@@ -2261,8 +2261,12 @@ extern "C" void qcom_camera_stop(uint32_t idx)
+     const uint32_t remaining = countActiveStreams();
+     IOLockUnlock(gCam.streamLock[idx]);
+     if (wasActive) {
+-        IOLog("[fuxi-cam] stop st=%u hw_us=%u us=%u\n", idx, static_cast<uint32_t>((t1 - t0) * 10u / 192u),
+-              static_cast<uint32_t>((qcom_camera_qtimer_ticks() - t0) * 10u / 192u));
++        uint32_t icpUsed = 0u;    /* slots of the ICP session table in use or waiting for the answer to a DESTROY */
++        for (const QcomCamIcpSession &session : gCam.pipe.icp.sessions) {
++            if (__atomic_load_n(&session.state, __ATOMIC_ACQUIRE) != QCOM_CAM_ICP_SESS_FREE) icpUsed++;
++        }
++        IOLog("[fuxi-cam] stop st=%u hw_us=%u us=%u icp_used=%u\n", idx, static_cast<uint32_t>((t1 - t0) * 10u / 192u),
++              static_cast<uint32_t>((qcom_camera_qtimer_ticks() - t0) * 10u / 192u), icpUsed);
+     }
+ 
+     /* Drain any flushed completion items before idle power collapse */
+diff --git a/src/QcomCamIcpHfi.c b/src/QcomCamIcpHfi.c
+index 43d94c1..5e223b4 100644
+--- a/src/QcomCamIcpHfi.c
++++ b/src/QcomCamIcpHfi.c
+@@ -818,13 +818,20 @@ int qcom_cam_icp_create_handle(QcomCamIcpCtx *ctx, QcomCamHfiHandleType handle_t
+             break;
+         }
+     }
++    /* A DESTROY without an answer must not keep its slot for good: with all of them gone no stream gets an IPE handle
++     * and every frame fails until the ICP loses its power. */
++    for (uint32_t i = 0U; slot == QCOM_CAM_ICP_MAX_SESSIONS && i < QCOM_CAM_ICP_MAX_SESSIONS; i++) {
++        if (ctx->sessions[i].state == QCOM_CAM_ICP_SESS_DESTROYING) slot = i;
++    }
+     if (slot == QCOM_CAM_ICP_MAX_SESSIONS) {
+         icp_unlock_irqrestore(ctx, flags);
+         return QCOM_CAM_ICP_ERR_NOSLOT;
+     }
+ 
+     QcomCamIcpSession *s = &ctx->sessions[slot];
++    const uint32_t generation = s->generation + 1U;
+     icp_memzero(s, sizeof(*s));
++    s->generation  = generation;
+     s->handle_type = handle_type;
+     s->user_cookie = user_cookie;
+     __atomic_store_n(&s->state, QCOM_CAM_ICP_SESS_CREATING, __ATOMIC_RELEASE);
+@@ -971,10 +978,12 @@ int qcom_cam_icp_destroy_handle(QcomCamIcpCtx *ctx, uint32_t session_idx, uint64
+     const QcomCamIcpSessionState prev_state = s->state;
+     __atomic_store_n(&s->state, QCOM_CAM_ICP_SESS_DESTROYING, __ATOMIC_RELEASE);
+ 
+-    /* DESTROY is a 36-byte DIRECT async packet with zero trailing payload words. */
++    /* cam_icp_hw_mgr.c cam_icp_mgr_destroy_handle: the packet ends with struct hfi_cmd_abort_destroy, a u64, so it has
++     * 44 bytes. The firmware did not answer the 36 bytes without it. */
++    const uint32_t user_data[2] = { 0U, 0U };
+     const int rc = icp_send_async_direct_locked(ctx, session_idx, op,
+-                                                (uint64_t)session_idx, user_cookie,
+-                                                NULL, 0U);
++                                                (uint64_t)session_idx | ((uint64_t)s->generation << 32), user_cookie,
++                                                user_data, 2U);
+     if (rc != QCOM_CAM_ICP_OK) {
+         __atomic_store_n(&s->state, prev_state, __ATOMIC_RELEASE);
+     }
+@@ -1226,10 +1235,13 @@ static void icp_process_packet_locked(QcomCamIcpCtx *ctx, const uint32_t *words,
+                 dst->cookie = arg2;
+             }
+         } else if (op == QCOM_CAM_HFI_OP_IPE_DESTROY || op == QCOM_CAM_HFI_OP_BPS_DESTROY) {
++            const uint32_t generation = (uint32_t)(arg1 >> 32);
++            ev->destroy_done_count++;
+             if (slot < QCOM_CAM_ICP_MAX_SESSIONS) {
++                if (ctx->sessions[slot].generation != generation) break;    /* late: the slot has another handle now */
+                 icp_memzero(&ctx->sessions[slot], sizeof(ctx->sessions[slot]));
++                ctx->sessions[slot].generation = generation;
+             }
+-            ev->destroy_done_count++;
+             if (ctx->cb.on_destroy_done && *cb_cnt < ICP_IRQ_CB_BATCH_CAP) {
+                 IcpPendingCb *dst = &cbs[(*cb_cnt)++];
+                 icp_memzero(dst, sizeof(*dst));
+diff --git a/tests/cam_icp_ipe_host.c b/tests/cam_icp_ipe_host.c
+index b285fc9..d7dea7d 100644
+--- a/tests/cam_icp_ipe_host.c
++++ b/tests/cam_icp_ipe_host.c
+@@ -495,14 +495,45 @@ static void test_icp_pil_hfi_and_sessions(void)
+ 
+     /* Destroy handle + shutdown with GDSC SW reclaim + PIL shutdown */
+     assert(qcom_cam_icp_destroy_handle(&ctx, s_ipe_rt, 0x301ULL) == QCOM_CAM_ICP_OK);
+-    assert(fake_fw_pop_q0(qt, q0, rx, 64U) == 9U && rx[0] == 36U && rx[2] == QCOM_CAM_HFI_OP_IPE_DESTROY);
++    assert(fake_fw_pop_q0(qt, q0, rx, 64U) == 11U && rx[0] == 44U && rx[2] == QCOM_CAM_HFI_OP_IPE_DESTROY);
++    assert(rx[3] == s_ipe_rt && rx[4] == ctx.sessions[s_ipe_rt].generation && rx[7] == 1U && rx[9] == 0U && rx[10] == 0U);
+     uint32_t dst_ack[9] = { 36U, QCOM_CAM_HFI_MSG_IPEBPS_ASYNC_DIRECT_ACK, QCOM_CAM_HFI_OP_IPE_DESTROY,
+-                            s_ipe_rt, 0U, 0x301U, 0U, 0U, 0U };
++                            s_ipe_rt, rx[4], 0x301U, 0U, 0U, 0U };
+     fake_fw_push_ring(qt, QCOM_CAM_HFI_Q_TYPE_MSG, q1, dst_ack, 36U);
+     hw->cirq[QCOM_CAM_ICP_CIRQ_OB_IRQ_STATUS / 4U] = QCOM_CAM_ICP_OB_IRQ_HFI_MSG;
+     assert(qcom_cam_icp_handle_irq(&ctx, &ev) == 1 && ev.destroy_done_count == 1U);
+     assert(ctx.sessions[s_ipe_rt].state == QCOM_CAM_ICP_SESS_FREE);
+ 
++    /* A firmware that never answers DESTROY: more starts and stops than slots still get a handle, and an answer that
++     * comes after the slot has another handle leaves that one alone. */
++    uint32_t lost_slot = 0U, lost_gen = 0U;
++    for (uint32_t n = 0U; n < 3U * QCOM_CAM_ICP_MAX_SESSIONS; n++) {
++        uint32_t sx = 0xFFFFFFFFU;
++        assert(qcom_cam_icp_create_handle(&ctx, QCOM_CAM_HFI_HANDLE_IPE_RT, 0x400ULL, &sx) == QCOM_CAM_ICP_OK);
++        (void)fake_fw_pop_q0(qt, q0, rx, 64U);
++        QcomCamHfiMsgCreateHandleAck ca;
++        memset(&ca, 0, sizeof(ca));
++        ca.nSize = (uint32_t)sizeof(ca);
++        ca.ePacketType = QCOM_CAM_HFI_MSG_IPEBPS_CREATE_HANDLE_ACK;
++        ca.hHandle = 0xC000U + n;
++        ca.nUserArg1 = sx;
++        fake_fw_push_ring(qt, QCOM_CAM_HFI_Q_TYPE_MSG, q1, (const uint32_t *)(const void *)&ca, (uint32_t)sizeof(ca));
++        hw->cirq[QCOM_CAM_ICP_CIRQ_OB_IRQ_STATUS / 4U] = QCOM_CAM_ICP_OB_IRQ_HFI_MSG;
++        assert(qcom_cam_icp_handle_irq(&ctx, &ev) == 1 && ctx.sessions[sx].state == QCOM_CAM_ICP_SESS_READY);
++        if (n + 1U == 3U * QCOM_CAM_ICP_MAX_SESSIONS) {
++            uint32_t late[9] = { 36U, QCOM_CAM_HFI_MSG_IPEBPS_ASYNC_DIRECT_ACK, QCOM_CAM_HFI_OP_IPE_DESTROY,
++                                 sx, ctx.sessions[sx].generation - 1U, 0x400U, 0U, 0U, 0U };
++            fake_fw_push_ring(qt, QCOM_CAM_HFI_Q_TYPE_MSG, q1, late, 36U);
++            hw->cirq[QCOM_CAM_ICP_CIRQ_OB_IRQ_STATUS / 4U] = QCOM_CAM_ICP_OB_IRQ_HFI_MSG;
++            assert(qcom_cam_icp_handle_irq(&ctx, &ev) == 1 && ctx.sessions[sx].state == QCOM_CAM_ICP_SESS_READY);
++            lost_slot = sx;
++            lost_gen = ctx.sessions[sx].generation;
++        }
++        assert(qcom_cam_icp_destroy_handle(&ctx, sx, 0x400ULL) == QCOM_CAM_ICP_OK);
++        (void)fake_fw_pop_q0(qt, q0, rx, 64U);
++    }
++    assert(lost_gen > 1U && ctx.sessions[lost_slot].state == QCOM_CAM_ICP_SESS_DESTROYING);
++
+     assert(qcom_cam_icp_shutdown(&ctx, 1) == QCOM_CAM_ICP_OK);
+     assert(hw->cpas[SM8550_CPAS_TOP_IPE0_PWR_CTRL / 4U] == 1U);
+     assert(hw->cpas[SM8550_CPAS_TOP_BPS_PWR_CTRL / 4U]  == 1U);

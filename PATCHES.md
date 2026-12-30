@@ -807,7 +807,18 @@ above in the same change.
   mapped", at 251 mappings of a table of 256. iOS sends surfaces that it never
   announced with selector 81, so it does not release them with 82, and the
   driver kept each with its memory wired.
-  latch80, not run yet: `patches/drivers/fuxi-camera-first-frame-number.patch`
+  latch82, not run yet: `patches/drivers/fuxi-camera-icp-destroy-packet.patch`
+  sends the packet that ends an IPE session with 44 bytes, as cam_icp_hw_mgr.c
+  cam_icp_mgr_destroy_handle does (LineageOS android_kernel_xiaomi_sm8550-modules,
+  lineage-23.0), instead of 36. The session table shows that the firmware never
+  answered the short one: every stop waited its 25 ms for nothing and left one of
+  the 16 slots taken. On latch80 the 17th start after the ICP got its power had no
+  slot ("ipe config failed", err=0), twice in a row at that count. Every frame then
+  fails and its metadata stays empty, so H16ISP reports "frame -1 dropped" for each
+  and AVCaptureSession waits 9 s per switch until the ICP loses its power. A slot
+  whose DESTROY has no answer can also be taken again now, and `icp_used=` in the
+  stop line counts the slots. Drop when upstream has it (22dc46b does not).
+  latch80: `patches/drivers/fuxi-camera-first-frame-number.patch`
   starts the frame numbers of a channel over before its start, not after it. A
   first frame that completed before the start returned got number 1, then the
   counter went back to 0 and the second frame was 1 again. H16ISP reports that as
@@ -816,6 +827,8 @@ above in the same change.
   the flip button does nothing. On latch78 three of seven switches took 9 s, with
   the message each time; the rear camera failed when its first frame came
   16 to 21 ms after the start and worked at 23 to 30 ms. Drop when upstream has it.
+  On the phone (30 Dec) the message and the 9 s are still there, so this was not
+  the main cause; see latch82. The order in the code was wrong all the same.
   latch78: `patches/drivers/fuxi-camera-release-sent-surfaces.patch`
   releases what a send mapped when the channel stops, and `map=` in the
   `[fuxi-h16]` line is now the number held. Drop when upstream has it
