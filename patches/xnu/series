@@ -11,6 +11,7 @@ fuxi-staged-apps-union.patch
 fuxi-amp-edge.patch
 fuxi-edge-matrix.patch
 fuxi-edge-prime-cpu.patch
+fuxi-walt-demand.patch
 fuxi-cpu-sched-ccidx.patch
 fuxi-jetsam-floor.patch
 fuxi-dataprotect-create.patch

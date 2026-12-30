@@ -82,6 +82,10 @@ volatile unsigned fuxi_cpu_ui_floors = SHENG_UI_FLOORS_DEFAULT;   // kern.fuxi_c
 volatile unsigned fuxi_skin_mode;            // kern.fuxi_skin: CPU limits by case temperature (ThermalSkin.h fuxi_skin_scene)
 volatile int32_t native_fuxi_skin_mc = THERMAL_NONE;               // case temperature in millidegrees C, from ShengBattery
 uint32_t fuxi_mm_rail_clients_mask(void) __attribute__((weak_import));
+// osfmk/kern/sched_prim.c, fuxi-walt-demand.patch: demand and capacity count from 0 to 1024, the prime core at its highest speed.
+extern int sheng_edge_gpu_render_boost __attribute__((weak_import));
+extern uint32_t sheng_walt_cpu_scale[8] __attribute__((weak_import));
+uint32_t sheng_walt_cpu_task_demand(unsigned int cpu) __attribute__((weak_import));
 extern volatile int32_t native_keyboard_hid_stats[6] __attribute__((weak_import));
 extern volatile uint32_t native_thermal_info[9] __attribute__((weak_import));
 extern volatile uint32_t native_thermal_over[3] __attribute__((weak_import));
@@ -128,6 +132,8 @@ constexpr unsigned kLutEntries = 40;
 constexpr uint32_t kXoKHz = 19200;        // bi_tcxo_div2
 constexpr uint32_t kGpllHalfKHz = 300000; // GPLL0 600 MHz / CLK_HW_DIV 2
 static const unsigned kDomainFirstCpu[3] CF_RO_CONST = {0, 3, 7};
+// kalama.dtsi capacity-dmips-mhz (820, 1800, 1894) times the highest frequency; the prime core is 1024.
+static const uint32_t kDomainCapacity[3] CF_RO_CONST = {280, 856, 1024};
 
 struct Window {
     IOMemoryMap *map;
@@ -838,6 +844,13 @@ void setLevel(unsigned d, unsigned at) {
         for (unsigned c = 1; c < kDomainCpus[d]; ++c) wr32(w.va, kRegPerfState + c * 4, level);
     w.voted = (int)level;
     w.votedKHz = levelKHz(gLevels[d], at);
+    if (&sheng_walt_cpu_scale) {
+        const Levels &l = gLevels[d];
+        const uint32_t top = l.khz[l.count - 1], khz = w.votedKHz < top ? w.votedKHz : top;
+        const uint32_t scale = (uint32_t)((uint64_t)kDomainCapacity[d] * khz / top);
+        for (unsigned c = 0; c < kDomainCpus[d]; ++c)
+            __atomic_store_n(&sheng_walt_cpu_scale[kDomainFirstCpu[d] + c], scale, __ATOMIC_RELAXED);
+    }
 }
 
 unsigned findLevelAtForVoted(const Levels &l, int voted) {
@@ -1289,6 +1302,15 @@ void governorThread(void *, wait_result_t) {
                     fullVote[d] += curKHz / 1000;
                     fullState[d] += stateKHz / 1000;
                 }
+            }
+            // Rule 2: a CPU has the speed for a task as soon as it runs there, not only after a busy window.
+            if (&sheng_edge_gpu_render_boost && &sheng_walt_cpu_task_demand && sheng_edge_gpu_render_boost == 2) {
+                uint32_t demand = 0;
+                for (unsigned c = 0; c < kDomainCpus[d]; ++c) {
+                    const uint32_t task = sheng_walt_cpu_task_demand(kDomainFirstCpu[d] + c);
+                    if (task > demand) demand = task;
+                }
+                while (want < effMax && (uint64_t)l.khz[want] * kDomainCapacity[d] < (uint64_t)l.khz[nonTurboMax] * demand) ++want;
             }
             if (heavyFraming && (d > 0 || gThermalLegacy)) {
                 const unsigned framePct = sheng_ui_frame_floor_pct_ex(d, policy.frame_pct[d], uiEff ? 1 : 0, gpuBusyPm, uiFloors);

@@ -1,0 +1,269 @@
+Task demand of the stock scheduler, and the prime core by that demand (UniXNU-fuxi night/integration d2d9fc2, off by default here):
+- Keep every thread's demand as kernel/sched/walt of the stock kernel does (8 ms windows, run time scaled by frequency and
+  capacity, the larger of the last window and the mean of the last five) and publish it per CPU for the frequency driver.
+- edge-gpu-render-boost=2 (kern.fuxi_prime_rule): a thread runs on the X3 (CPU 7) once its demand exceeds 95 % of a gold core's
+  capacity and until it is below 85 %. 1, the default, keeps the X3 for threads that submit GPU work, 0 gives it to any foreground
+  thread.
+
+diff --git a/osfmk/kern/priority.c b/osfmk/kern/priority.c
+--- a/osfmk/kern/priority.c
++++ b/osfmk/kern/priority.c
+@@ -92,6 +92,10 @@
+  *	Called at splsched.
+  */
+ 
++#if __AMP__ && CONFIG_SCHED_EDGE
++extern void sheng_walt_account(thread_t thread, uint64_t now);
++#endif
++
+ void
+ thread_quantum_expire(
+ 	timer_call_param_t      p0,
+@@ -225,6 +229,9 @@ thread_quantum_expire(
+ 	 * to ensure that rebalancing and non-recommendation kick in quickly.
+ 	 */
+ 
++#if __AMP__ && CONFIG_SCHED_EDGE
++	sheng_walt_account(thread, ctime);
++#endif
+ 	ast_t check_reason = AST_QUANTUM;
+ 	if (get_threadtask(thread) == kernel_task) {
+ 		check_reason |= AST_URGENT;
+diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -167,7 +167,11 @@ TUNABLE_DEV_WRITEABLE(int, safe_fixed_multiplier, "safe_fixed_multiplier", SAFE_
+ #define         MAX_POLL_QUANTA                 2
+ TUNABLE(int, max_poll_quanta, "poll", MAX_POLL_QUANTA);
+ TUNABLE(int, sheng_edge_prime_cpu, "edge-prime-cpu", 7);
+-TUNABLE(int, sheng_edge_gpu_render_boost, "edge-gpu-render-boost", 1);
++/*
++ * Which threads get the prime core: 0 any foreground thread, 1 the threads that submit GPU work, 2 those whose demand exceeds the gold
++ * cores' capacity, as the stock scheduler does (sheng_walt_update).
++ */
++TUNABLE_WRITEABLE(int, sheng_edge_gpu_render_boost, "edge-gpu-render-boost", 1);
+ TUNABLE(int, sheng_edge_ep_bg_keep, "edge-ep-bg-keep", 1);
+ TUNABLE(int, sheng_edge_gold_spill_e, "edge-gold-spill-e", 1);
+ 
+@@ -199,7 +207,7 @@ void sheng_sched_clear_prime_cpu_role(processor_t processor);
+ void
+ sheng_sched_note_gpu_client_thread(void)
+ {
+-	if (!sheng_edge_gpu_render_boost) {
++	if (sheng_edge_gpu_render_boost != 1) {
+ 		return;
+ 	}
+ 	thread_t self = current_thread();
+@@ -281,7 +289,7 @@ sheng_sched_note_gpu_client_thread(void)
+ static inline bool
+ sheng_sched_tid_is_gpu_render(uint64_t tid, uint64_t now)
+ {
+-	if (!sheng_edge_gpu_render_boost || tid == 0) {
++	if (sheng_edge_gpu_render_boost != 1 || tid == 0) {
+ 		return false;
+ 	}
+ 	if (os_atomic_load(&sheng_gpu_render_max_expire, acquire) <= now) {
+@@ -307,7 +315,7 @@ sheng_sched_tid_is_gpu_render(uint64_t tid, uint64_t now)
+ bool
+ sheng_sched_has_active_gpu_render(void)
+ {
+-	if (!sheng_edge_gpu_render_boost) {
++	if (sheng_edge_gpu_render_boost != 1) {
+ 		return false;
+ 	}
+ 	const uint64_t max_exp = os_atomic_load(&sheng_gpu_render_max_expire, acquire);
+@@ -317,7 +325,7 @@ sheng_sched_has_active_gpu_render(void)
+ bool
+ sheng_sched_tg_is_gpu_render(uint64_t tg_id)
+ {
+-	if (!sheng_edge_gpu_render_boost || tg_id == 0) {
++	if (sheng_edge_gpu_render_boost != 1 || tg_id == 0) {
+ 		return false;
+ 	}
+ 	const uint64_t now = mach_absolute_time();
+@@ -341,13 +349,143 @@ sheng_sched_tg_is_gpu_render(uint64_t tg_id)
+ 	return false;
+ }
+ 
+-/* Returns 0 (other/idle), 1 (foreground), 2 (UI-critical TG), or 3 (active GPU render thread). */
++#if __AMP__ && CONFIG_SCHED_EDGE
++/*
++ * Task demand of the stock kernel (Xiaomi_Kernel_OpenSource fuxi-t-oss, kernel/sched/walt): a thread's run time per window, scaled by the
++ * frequency and the capacity of the CPU (scale_exec_time); its demand is the larger of the last window with activity and the mean of the last
++ * five (update_history, WINDOW_STATS_MAX_RECENT_AVG, RAVG_HIST_SIZE). The window is 8 ms at 120 Hz (perfboostsconfig.xml Id 0x1094). A
++ * thread belongs on the prime core once its demand exceeds 95 % of a gold core's capacity and until it is below 85 %
++ * (init.kernel.post_boot-kalama.sh sched_upmigrate, sched_downmigrate; walt_cfs.c task_demand_fits, which leaves low priority threads on
++ * gold). Capacities: kalama.dtsi capacity-dmips-mhz times the highest frequency, the prime core being 1024.
++ */
++#define SHENG_WALT_WINDOW_NS    8000000ULL
++#define SHENG_WALT_HIST         5
++#define SHENG_WALT_CPUS         8
++#define SHENG_WALT_GOLD         856
++/* A CPU's capacity at the frequency it runs, kept by the CPU frequency driver. */
++uint32_t sheng_walt_cpu_scale[SHENG_WALT_CPUS] = {280, 280, 280, 856, 856, 856, 856, 1024};
++static struct {
++	uint64_t window;
++	uint32_t now, before;
++} sheng_walt_cpu[SHENG_WALT_CPUS];
++static uint64_t sheng_walt_window_abs;
++
++void sheng_walt_account(thread_t thread, uint64_t now);
++uint32_t sheng_walt_cpu_task_demand(unsigned int cpu);
++
++/* A window of the thread is over: its new demand. */
++static void
++sheng_walt_update(thread_t thread, uint64_t window_abs)
++{
++	uint32_t util = (uint32_t)((uint64_t)thread->th_walt_sum * 1024 / window_abs), sum = 0;
++	thread->th_walt_sum = 0;
++	if (util == 0) {
++		return;
++	}
++	if (util > 1024) {
++		util = 1024;
++	}
++	thread->th_walt_hist[thread->th_walt_at] = (uint16_t)util;
++	thread->th_walt_at = (uint8_t)((thread->th_walt_at + 1) % SHENG_WALT_HIST);
++	for (int i = 0; i < SHENG_WALT_HIST; i++) {
++		sum += thread->th_walt_hist[i];
++	}
++	const uint32_t mean = sum / SHENG_WALT_HIST, demand = mean > util ? mean : util;
++	thread->th_walt_demand = (uint16_t)demand;
++	thread->th_walt_big = thread->base_pri >= BASEPRI_DEFAULT &&
++	    demand * (thread->th_walt_big ? 1205 : 1078) > SHENG_WALT_GOLD * 1024;
++}
++
++/* Account the current thread's run time since the last call. Called at splsched. */
++void
++sheng_walt_account(thread_t thread, uint64_t now)
++{
++	uint64_t window_abs = sheng_walt_window_abs, mark = thread->th_walt_mark;
++	const int cpu = current_processor()->cpu_id;
++	if (window_abs == 0) {
++		nanoseconds_to_absolutetime(SHENG_WALT_WINDOW_NS, &window_abs);
++		sheng_walt_window_abs = window_abs;
++	}
++	thread->th_walt_mark = now;
++	if (window_abs == 0 || mark == 0 || now <= mark || cpu < 0 || cpu >= SHENG_WALT_CPUS || (thread->state & TH_IDLE)) {
++		return;
++	}
++	if (now - mark > SHENG_WALT_HIST * window_abs) {
++		mark = now - SHENG_WALT_HIST * window_abs;
++	}
++	const uint32_t scale = os_atomic_load(&sheng_walt_cpu_scale[cpu], relaxed);
++	while (mark < now) {
++		const uint64_t window = mark / window_abs, end = MIN(now, (window + 1) * window_abs);
++		if (window != thread->th_walt_window) {
++			sheng_walt_update(thread, window_abs);
++			thread->th_walt_window = window;
++		}
++		thread->th_walt_sum += (uint32_t)((end - mark) * scale / 1024);
++		mark = end;
++	}
++}
++
++/* The highest demand among the threads that ran on a CPU in this window and the one before. */
++uint32_t
++sheng_walt_cpu_task_demand(unsigned int cpu)
++{
++	const uint64_t window_abs = sheng_walt_window_abs;
++	if (cpu >= SHENG_WALT_CPUS || window_abs == 0) {
++		return 0;
++	}
++	const uint64_t window = mach_absolute_time() / window_abs, seen = os_atomic_load(&sheng_walt_cpu[cpu].window, relaxed);
++	const uint32_t now = os_atomic_load(&sheng_walt_cpu[cpu].now, relaxed), before = os_atomic_load(&sheng_walt_cpu[cpu].before, relaxed);
++	return seen == window ? MAX(now, before) : seen + 1 == window ? now : 0;
++}
++
++/* The current CPU goes on with this thread. */
++static void
++sheng_walt_switch(processor_t processor, thread_t thread)
++{
++	const uint64_t now = mach_absolute_time();
++	thread_t self = current_thread();
++	const int cpu = processor->cpu_id;
++	if (self == THREAD_NULL) {
++		return;
++	}
++	sheng_walt_account(self, now);
++	if (sheng_walt_window_abs == 0) {
++		return;         /* before the clock runs */
++	}
++	if (thread != self) {
++		thread->th_walt_mark = now;
++		const uint64_t window = now / sheng_walt_window_abs;
++		if (thread->th_walt_window != window) {
++			sheng_walt_update(thread, sheng_walt_window_abs);
++			thread->th_walt_window = window;
++		}
++	}
++	if (cpu < 0 || cpu >= SHENG_WALT_CPUS || (thread->state & TH_IDLE)) {
++		return;
++	}
++	const uint64_t window = now / sheng_walt_window_abs, seen = sheng_walt_cpu[cpu].window;
++	uint32_t highest = sheng_walt_cpu[cpu].now;
++	if (seen != window) {
++		os_atomic_store(&sheng_walt_cpu[cpu].before, seen + 1 == window ? highest : 0, relaxed);
++		os_atomic_store(&sheng_walt_cpu[cpu].window, window, relaxed);
++		highest = 0;
++	}
++	os_atomic_store(&sheng_walt_cpu[cpu].now, MAX(highest, (uint32_t)thread->th_walt_demand), relaxed);
++}
++#endif /* __AMP__ && CONFIG_SCHED_EDGE */
++
++/* Returns 0 (other/idle), 1 (foreground), 2 (UI-critical TG), or 3 (active GPU render thread, or one the gold cores cannot carry). */
+ static inline uint32_t
+ sheng_sched_thread_prime_role(thread_t thread)
+ {
+ 	if (thread == THREAD_NULL || (thread->state & TH_IDLE) != 0) {
+ 		return 0u;
+ 	}
++#if __AMP__ && CONFIG_SCHED_EDGE
++	if (sheng_edge_gpu_render_boost == 2) {
++		return thread->th_walt_big ? 3u : 0u;
++	}
++#endif
+ 	if (sheng_edge_gpu_render_boost &&
+ 	    os_atomic_load(&sheng_gpu_render_max_expire, relaxed) != 0 &&
+ 	    sheng_sched_tid_is_gpu_render(thread_tid(thread), mach_absolute_time())) {
+@@ -383,6 +521,11 @@ sheng_sched_cpu_running_role(int cpuid)
+ void
+ sheng_sched_update_prime_cpu_role(processor_t processor, thread_t thread)
+ {
++#if __AMP__ && CONFIG_SCHED_EDGE
++	if (processor == current_processor()) {
++		sheng_walt_switch(processor, thread);
++	}
++#endif
+ 	if (processor != PROCESSOR_NULL && processor->cpu_id >= 0 && processor->cpu_id < 64) {
+ 		os_atomic_store(&sheng_cpu_running_role[processor->cpu_id], sheng_sched_thread_prime_role(thread), release);
+ 	}
+@@ -391,6 +534,11 @@ sheng_sched_update_prime_cpu_role(processor_t processor, thread_t thread)
+ void
+ sheng_sched_clear_prime_cpu_role(processor_t processor)
+ {
++#if __AMP__ && CONFIG_SCHED_EDGE
++	if (processor == current_processor() && current_thread() != THREAD_NULL) {
++		sheng_walt_account(current_thread(), mach_absolute_time());
++	}
++#endif
+ 	if (processor != PROCESSOR_NULL && processor->cpu_id >= 0 && processor->cpu_id < 64) {
+ 		os_atomic_store(&sheng_cpu_running_role[processor->cpu_id], 0u, release);
+ 	}
+diff --git a/osfmk/kern/thread.h b/osfmk/kern/thread.h
+--- a/osfmk/kern/thread.h
++++ b/osfmk/kern/thread.h
+@@ -435,6 +435,13 @@ struct thread {
+ #if CONFIG_SCHED_EDGE
+ 	bool            th_bound_pset_enqueued;
+ 	bool            th_sheng_prime_runq_enqueued;
++	bool            th_walt_big;            /* demand above the gold cores' capacity (sheng_walt_update) */
++	uint8_t         th_walt_at;
++	uint16_t        th_walt_demand;         /* 0 to 1024, the prime core at its highest frequency */
++	uint16_t        th_walt_hist[5];
++	uint32_t        th_walt_sum;            /* scaled run time of the window th_walt_window */
++	uint64_t        th_walt_window;
++	uint64_t        th_walt_mark;           /* accounted up to here while running */
+ 	bool            th_shared_rsrc_enqueued[CLUSTER_SHARED_RSRC_TYPE_COUNT];
+ 	bool            th_shared_rsrc_heavy_user[CLUSTER_SHARED_RSRC_TYPE_COUNT];
+ 	bool            th_shared_rsrc_heavy_perf_control[CLUSTER_SHARED_RSRC_TYPE_COUNT];

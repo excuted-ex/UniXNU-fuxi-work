@@ -197,6 +197,26 @@ static const char d_skin_mc[] BDE_DC = "Case temperature in millidegrees C";
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_skin, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_skin, "I", d_skin);
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_skin_mc, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 1, fuxi_sysctl_skin, "I", d_skin_mc);
 
+// Threads that get the prime core (sched_prim.c, boot argument edge-gpu-render-boost), for comparisons without a reboot:
+// 0 = any foreground thread, 1 = those that submit GPU work, 2 = those whose demand is above a gold core's capacity.
+extern int sheng_edge_gpu_render_boost __attribute__((weak_import));
+static int fuxi_sysctl_prime_rule SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    if (!&sheng_edge_gpu_render_boost) return ENOENT;
+    int value = sheng_edge_gpu_render_boost;
+    if (req->newptr) {
+        const int auth = unixnu_require_root(req);
+        if (auth) return auth;
+    }
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    if (value < 0 || value > 2) return EINVAL;
+    __atomic_store_n(&sheng_edge_gpu_render_boost, value, __ATOMIC_RELEASE);
+    return 0;
+}
+static const char d_prime_rule[] BDE_DC = "Threads that get the prime core: 0 foreground, 1 GPU clients, 2 by demand";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_prime_rule, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_prime_rule, "I", d_prime_rule);
+
 // Level of the rails that display, camera and video share (FuxiMmRails.cpp). Reads as text; root writes an int:
 // 0 = automatic, or 128, 192 or 256 for a measurement.
 extern int fuxi_mm_rail_set_level(uint32_t level) __attribute__((weak_import));

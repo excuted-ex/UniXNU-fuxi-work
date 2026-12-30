@@ -844,6 +844,13 @@ above in the same change.
   is gone. The camera and the scaler call IOSurface's end of a device write
   (0xfffffe000a336048, upstream f8c830e): NativeMetal keeps its RGB copy of a
   420v surface until the surface's seed moves.
+  latch83, not run yet: `patches/xnu/fuxi-walt-demand.patch` (UniXNU-fuxi
+  night/integration d2d9fc2) keeps the demand of every thread as the stock
+  scheduler does. With `kern.fuxi_prime_rule` = 2 the X3 runs only threads that
+  need more than 95 % of a gold core, and the governor gives a CPU the speed for a
+  task as soon as the task runs there. The default stays 1 (upstream's is 2): the
+  X3 for threads that submit GPU work, and for any foreground thread while the GPU
+  is below 25 % busy. The default follows from power and late frames on the phone.
   latch81, not run yet: `kern.fuxi_skin` limits the CPU speeds by the case
   temperature with the tables of the stock software (`package/ThermalSkin.h`, from
   UniXNU-fuxi night/camera-power-cpu 5cc7025): 0 = no limits as before, 1 = the
