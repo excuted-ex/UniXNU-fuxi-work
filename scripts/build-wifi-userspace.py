@@ -2,6 +2,7 @@
 """Stage the native wpa_supplicant daemon, launchd job, and WCN7850 firmware for fuxi's Data addon."""
 import argparse
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -11,9 +12,24 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 
 DEVICE = Path(__file__).resolve().parents[1]
+
+
+def fetch(req: urllib.request.Request) -> bytes:
+    """The whole answer. A short loss of the network must not end a build that already ran for an hour."""
+    for attempt in range(8):
+        try:
+            with urllib.request.urlopen(req, timeout=120) as response:
+                return response.read()
+        except (OSError, http.client.HTTPException) as error:   # URLError, timeouts, resets, a cut answer; HTTPError of 4xx ends it at once
+            if attempt == 7 or 400 <= getattr(error, 'code', 0) < 500:
+                raise
+            print(f'  {req.full_url}: {error}, again in {5 << attempt} s', flush=True)
+            time.sleep(5 << attempt)
+    raise AssertionError
 
 
 def find_ath12k(explicit, unixnu):
@@ -77,8 +93,7 @@ def main():
                 + firmware_identity['directory'].strip('/') + '/' + name
             )
             req = urllib.request.Request(url, headers={'User-Agent': 'UniXNU-fuxi/1.0'})
-            with urllib.request.urlopen(req, timeout=120) as response:
-                data = response.read()
+            data = fetch(req)
         if len(data) != expected['bytes'] or hashlib.sha256(data).hexdigest() != expected['sha256']:
             raise SystemExit(f'WCN7850 firmware differs from manifest: {name}')
         if not source.is_file():

@@ -15,6 +15,7 @@ and --target macos (host build verification).
 """
 import argparse
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 import urllib.request
 
 DEVICE = Path(__file__).resolve().parents[1]
@@ -100,6 +102,20 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def fetch(req: urllib.request.Request) -> bytes:
+    """The whole answer. A short loss of the network must not end a build that already ran for an hour."""
+    for attempt in range(8):
+        try:
+            with urllib.request.urlopen(req, timeout=120) as response:
+                return response.read()
+        except (OSError, http.client.HTTPException) as error:   # URLError, timeouts, resets, a cut answer; HTTPError of 4xx ends it at once
+            if attempt == 7 or 400 <= getattr(error, 'code', 0) < 500:
+                raise
+            print(f'  {req.full_url}: {error}, again in {5 << attempt} s', flush=True)
+            time.sleep(5 << attempt)
+    raise AssertionError
+
+
 def ensure_dropbear_tarball(cache_dir: Path) -> Path:
     cache_dir.mkdir(parents=True, exist_ok=True)
     tarball = cache_dir / DROPBEAR_ARCHIVE
@@ -109,12 +125,7 @@ def ensure_dropbear_tarball(cache_dir: Path) -> Path:
     req = urllib.request.Request(DROPBEAR_URL, headers={'User-Agent': 'UniXNU-fuxi/1.0'})
     with tempfile.NamedTemporaryFile(dir=cache_dir, prefix=DROPBEAR_ARCHIVE + '.', delete=False) as tmp:
         tmp_path = Path(tmp.name)
-        with urllib.request.urlopen(req, timeout=180) as resp:
-            while True:
-                chunk = resp.read(1 << 16)
-                if not chunk:
-                    break
-                tmp.write(chunk)
+        tmp.write(fetch(req))
     try:
         digest = sha256_file(tmp_path)
         if digest != DROPBEAR_SHA256:
