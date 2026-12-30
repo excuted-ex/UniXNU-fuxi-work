@@ -403,11 +403,14 @@ static int fuxi_sysctl_autorefresh SYSCTL_HANDLER_ARGS {
 static const char d_autorefresh[] BDE_DC = "INTF_1 automatic refresh register";
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_autorefresh, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_autorefresh, "A", d_autorefresh);
 
-// kern.fuxi_system_cache (SystemCache.h): the slices of the chip's shared cache. Reads as text; root writes an int: 0 puts the slices this
-// turned on back off, 1 turns on the processors' slice, 2 the five that Linux turns on at every start.
+// kern.fuxi_system_cache (SystemCache.h): the slices of the chip's shared cache. Root writes an int: 0 puts the slices this turned on back
+// off, 1 turns on the processors' slice, 2 the five that Linux turns on at every start, 0x100 and above reads the one register of bank 0 at
+// this offset. A read only tells the results and touches no register: on latch97 it went through all 32 slices and the chip reset at once,
+// three times out of three. Which register does that is not known; find out with single ones before writing 1 or 2.
 static vm_offset_t bde_sc_window[5];
 static uint32_t bde_sc_on;                      // bit n: fuxi_sc_slices[n] was turned on here
 static int bde_sc_result[FUXI_SC_SLICES];
+static uint32_t bde_sc_probe[2];                // the last register read alone: offset, value
 static uint32_t bde_sc_read(void *cookie, unsigned window, uint32_t offset) {
 #pragma unused(cookie)
     return *(volatile uint32_t *)(bde_sc_window[window] + offset);
@@ -437,33 +440,29 @@ static int fuxi_sysctl_system_cache SYSCTL_HANDLER_ARGS {
         if (req->newlen != sizeof(want)) return EINVAL;
         const int error = SYSCTL_IN(req, &want, sizeof(want));
         if (error) return error;
-        if (want < 0 || want > 2) return EINVAL;
+        if (want < 0 || want >= (int)FUXI_SC_WINDOW || (want > 2 && (want < 0x100 || (want & 3)))) return EINVAL;
     }
     IOLockLock(lock);
-    for (unsigned w = 0; w < 5; w++) {
+    for (unsigned w = 0; want >= 0 && w < 5; w++) {
         if (!bde_sc_window[w]) bde_sc_window[w] = ml_io_map(FUXI_SC_BASE + w * FUXI_SC_BANK_STRIDE, FUXI_SC_WINDOW);
         if (!bde_sc_window[w]) {
             IOLockUnlock(lock);
             return ENOMEM;
         }
     }
-    for (unsigned i = 0; want >= 0 && i < FUXI_SC_SLICES; i++) {
+    if (want >= 0x100) {
+        bde_sc_probe[0] = (uint32_t)want;
+        bde_sc_probe[1] = bde_sc_read(NULL, 0, (uint32_t)want);
+    }
+    for (unsigned i = 0; want >= 0 && want <= 2 && i < FUXI_SC_SLICES; i++) {
         const bool on = want == 2 || (want == 1 && i == 0), ours = (bde_sc_on >> i) & 1u;
         if (on == ours) continue;
         bde_sc_result[i] = fuxi_sc_set(&io, &fuxi_sc_slices[i], on);
         if (bde_sc_result[i] == FUXI_SC_OK) bde_sc_on ^= 1u << i;
     }
-    char row[640];
-    int n = snprintf(row, sizeof(row), "v=%#x banks=%u ours=%#x last=%d,%d,%d,%d,%d wrsc=%#x", bde_sc_read(NULL, 0, FUXI_SC_VERSION),
-                     bde_sc_read(NULL, 0, FUXI_SC_STATUS0) >> 28, bde_sc_on, bde_sc_result[0], bde_sc_result[1], bde_sc_result[2],
-                     bde_sc_result[3], bde_sc_result[4], bde_sc_read(NULL, 0, FUXI_SC_WRSC_EN));
-    for (unsigned s = 0; s < 32 && n < (int)sizeof(row) - 48; s++) {
-        const uint32_t st = fuxi_sc_status(&io, 0, s), a1 = bde_sc_read(NULL, 0, FUXI_SC_ATTR1 + 8u * s);
-        if ((st & 3u) == FUXI_SC_ACTIVE || a1) {
-            n += snprintf(row + n, sizeof(row) - (size_t)n, " %u:%s/%uK/%#x", s, (st & 3u) == FUXI_SC_ACTIVE ? "on" : "off",
-                          (a1 >> 16) * FUXI_SC_BANKS / 16u, a1 & 0xffffu);
-        }
-    }
+    char row[128];
+    const int n = snprintf(row, sizeof(row), "ours=%#x last=%d,%d,%d,%d,%d reg=%#x:%#x", bde_sc_on, bde_sc_result[0], bde_sc_result[1],
+                           bde_sc_result[2], bde_sc_result[3], bde_sc_result[4], bde_sc_probe[0], bde_sc_probe[1]);
     IOLockUnlock(lock);
     return SYSCTL_OUT(req, row, (size_t)n + 1u);
 }
