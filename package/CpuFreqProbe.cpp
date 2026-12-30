@@ -87,7 +87,7 @@ uint32_t fuxi_mm_rail_clients_mask(void) __attribute__((weak_import));
 volatile unsigned fuxi_power_budget_mw;       // kern.fuxi_power_budget: PowerBudget.h
 volatile unsigned fuxi_power_mw[3];           // kern.fuxi_power_stat: the estimate by domain, averaged
 volatile unsigned fuxi_power_effort = FUXI_PB_ONE;
-volatile unsigned fuxi_cpu_camera;            // kern.fuxi_cpu_camera: the stock CPU speeds while the camera is on (CameraClock.h)
+volatile unsigned fuxi_cpu_camera = 1;        // kern.fuxi_cpu_camera: the stock CPU speeds while the camera is on (CameraClock.h)
 // osfmk/kern/sched_prim.c, fuxi-walt-demand.patch: demand and capacity count from 0 to 1024, the prime core at its highest speed.
 extern int sheng_edge_gpu_render_boost __attribute__((weak_import));
 extern uint32_t sheng_walt_cpu_scale[8] __attribute__((weak_import));

@@ -460,7 +460,17 @@ void native_legacy_vsync_observed(unsigned event, unsigned hz) {
     vsyncHz = hz;
 }
 
+// kern.fuxi_layers: frames QuartzCore asked for by number of layers, accepted and refused, and the reason of the last refusal.
+volatile uint32_t native_legacy_layers_asked[5][2], native_legacy_layers_refusal;
+
 void native_legacy_swap_validation_observed(bool accepted, unsigned reason, const void *request, const void *surface) {
+    if (request) {
+        uint32_t completed = 0;
+        memcpy(&completed, reinterpret_cast<const unsigned char *>(request) + native_legacy_request_layout[2] + 4, sizeof(completed));
+        const unsigned layers = (unsigned)__builtin_popcount(completed & 15u);
+        __atomic_fetch_add(&native_legacy_layers_asked[layers][accepted ? 0 : 1], 1u, __ATOMIC_RELAXED);
+        if (!accepted) native_legacy_layers_refusal = layers << 8 | (reason & 255u);
+    }
     if (accepted) native_legacy_swap_stage(0);
     if (accepted) native_legacy_swap_accepted_count = native_legacy_swap_accepted_count + 1;
     else { native_legacy_swap_rejected_count = native_legacy_swap_rejected_count + 1; recordRejectedSwap(reason, request, surface); }

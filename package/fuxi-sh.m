@@ -2119,6 +2119,8 @@ static int cmdScreenshot(int argc, char **argv) {
         (void)attemptIdx;
 
         renderDisp(0, CFSTR("LCD"), surf, 0, 0);
+        // The call returns before the GPU is done and the lock does not wait for it: without this the top rows miss layers.
+        usleep(50000);
 
         uint32_t seed = 0;
         if (surfLock(surf, 1 /* kIOSurfaceLockReadOnly */, &seed) != 0) {

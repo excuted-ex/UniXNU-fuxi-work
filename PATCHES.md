@@ -871,7 +871,15 @@ above in the same change.
   is gone. The camera and the scaler call IOSurface's end of a device write
   (0xfffffe000a336048, upstream f8c830e): NativeMetal keeps its RGB copy of a
   420v surface until the surface's seed moves.
-  latch90, not run yet: `patches/drivers/adreno740-device-writes.patch` and
+  latch92: `kern.fuxi_layers` also counts the layers QuartzCore asks for and the
+  refused requests. The driver offers four layers, yet every frame measured so far
+  showed one. `fuxi-sh screenshot` waits 50 ms for the GPU; before, the top rows
+  could miss layers. NativeMetal since latch91 has `vsc` and `subpass-fence` off on
+  Adreno 740: with all its paths on (latch86 to latch90), switching applications
+  quickly locked up the phone within 12 to 95 s; without these two it ran eight
+  rounds of 100 s.
+  latch90 (30 Dec: the cleaning takes 4 to 13 ms and 68 MiB a second in the camera and
+  the switch changes nothing, so it stays off): `patches/drivers/adreno740-device-writes.patch` and
   `patches/drivers/fuxi-camera-device-writes.patch`. The camera ends each frame with
   IOSurface's call for a device's write, which advances the surface's seed. The GPU
   driver takes a new seed for a write of the CPU and cleans the whole surface from
@@ -881,23 +889,24 @@ above in the same change.
   with `kern.fuxi_cache_skip` = 1 the driver leaves the cleaning out when the seed
   advanced exactly as often as the camera wrote and the GPU only reads. The default
   is 0: `kern.fuxi_cache_stat` first has to show how much there is to save.
-  latch89, not run yet: `kern.fuxi_power_stat` shows the CPUs' estimated power and
+  latch89: `kern.fuxi_power_stat` shows the CPUs' estimated power and
   the voltage table, and `kern.fuxi_power_budget` = mW limits that power averaged
   over 0.9 s (`package/PowerBudget.h`). The estimate is the stock energy model
   without leakage, caches, memory and GPU. The iPhone 17's device tree gives a
   sustained power target (3.6 W, the unit is inferred) for its whole package, so
   short bursts stay fast; ours had frequency limits only. The default is 0, no
   budget. The value to use has to be measured first.
-  latch88, not run yet: `kern.fuxi_cpu_camera` = 1 sets the CPU speeds by the
+  latch88, on by default since latch92: `kern.fuxi_cpu_camera` = 1 sets the CPU speeds by the
   stock software's rule while the camera is on (`package/CameraClock.h`): 1.25
   times the demand, 1.27, 1.56 and 1.73 GHz for a CPU that is busy all the time,
   no UI floor. Ours goes to the highest speed from 70 % busy on, and the frame
   floors hold it there. The first 3 s after opening keep our rule; the stock
   software also opens the camera at the top. The rule covers the camera alone,
   because the whole stock governor (latch52, 29 Dec) made app launches take 1.4 s
-  instead of 0.8 s. The default is 0. `fuxi-small-cores.patch` now moves at the
+  instead of 0.8 s. On the phone (30 Dec) 8.1 to 8.3 W instead of 8.3 to 8.9 W, the estimate of the
+  CPUs 0.35 instead of 0.7 W, all frames shown. `fuxi-small-cores.patch` now moves at the
   stock software's limits for the A510 cores (51 and 61 % of a core).
-  latch87, not run yet: `patches/xnu/fuxi-small-cores.patch`. XNU leaves the choice
+  latch87 (30 Dec: no gain in the camera, idle or scrolling, so it stays off): `patches/xnu/fuxi-small-cores.patch`. XNU leaves the choice
   of a cluster for each thread group to a performance controller, and this board
   has none, so all work from default priority up prefers the A715 cores. In the
   camera (30 Dec, 8.5 to 8.7 W with or without a log stream) they ran at 1.9 GHz

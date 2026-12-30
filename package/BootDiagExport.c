@@ -314,15 +314,23 @@ SYSCTL_PROC(_kern, OID_AUTO, fuxi_small_stat, CTLTYPE_STRING | CTLFLAG_RD | CTLF
 
 // Flips by the number of display planes they showed (GopFramebuffer): with one plane the GPU has put the whole frame together.
 extern volatile uint32_t native_legacy_layer_flips[5] __attribute__((weak_import));
+extern volatile uint32_t native_legacy_layers_asked[5][2] __attribute__((weak_import)), native_legacy_layers_refusal __attribute__((weak_import));
 static int fuxi_sysctl_layers SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
     if (!&native_legacy_layer_flips) return ENOENT;
-    char row[80];
+    char row[256];
     const volatile uint32_t *const f = native_legacy_layer_flips;
-    const int n = snprintf(row, sizeof(row), "0:%u 1:%u 2:%u 3:%u 4:%u", f[0], f[1], f[2], f[3], f[4]);
+    int n = snprintf(row, sizeof(row), "0:%u 1:%u 2:%u 3:%u 4:%u", f[0], f[1], f[2], f[3], f[4]);
+    if (&native_legacy_layers_asked && &native_legacy_layers_refusal) {
+        n += snprintf(row + n, sizeof(row) - (size_t)n, " asked/refused");
+        for (unsigned i = 0; i < 5; ++i)
+            n += snprintf(row + n, sizeof(row) - (size_t)n, " %u=%u/%u", i, native_legacy_layers_asked[i][0] + native_legacy_layers_asked[i][1],
+                          native_legacy_layers_asked[i][1]);
+        n += snprintf(row + n, sizeof(row) - (size_t)n, " last=%u,%u", native_legacy_layers_refusal >> 8, native_legacy_layers_refusal & 255u);
+    }
     return SYSCTL_OUT(req, row, (size_t)n + 1u);
 }
-static const char d_layers[] BDE_DC = "Flips by number of display planes";
+static const char d_layers[] BDE_DC = "Flips by number of display planes; layers QuartzCore asked for and refusals (layers, reason)";
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_layers, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_layers, "A", d_layers);
 
 // Threads that get the prime core (sched_prim.c, boot argument edge-gpu-render-boost), for comparisons without a reboot:
