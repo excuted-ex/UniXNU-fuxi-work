@@ -78,6 +78,7 @@ extern volatile uint32_t native_adreno_method_stats[22][4] __attribute__((weak_i
 uint32_t native_adreno_submit_count(void) __attribute__((weak_import));
 extern volatile uint32_t native_hid_input_events[8] __attribute__((weak_import));
 volatile unsigned fuxi_cpu_ui_floors = SHENG_UI_FLOORS_DEFAULT;   // kern.fuxi_cpu_ui (ThermalPolicy.h)
+volatile unsigned fuxi_mem_cap;                                 // kern.fuxi_mem_cap: highest memory tier + 1, 0 = automatic
 extern volatile int32_t native_keyboard_hid_stats[6] __attribute__((weak_import));
 extern volatile uint32_t native_thermal_info[9] __attribute__((weak_import));
 extern volatile uint32_t native_thermal_over[3] __attribute__((weak_import));
@@ -1544,6 +1545,8 @@ void governorThread(void *, wait_result_t) {
                       policy.mem_bcm_max_tier);
             // MiCode kalama-thermal.dtsi ddr0-config (90 C / 5 C hyst -> &ddr_cdev): cap DDR tier unconditionally.
             if (gMemThermalActive && maxMemTier > 1u) maxMemTier = 1u;
+            const uint32_t memCap = fuxi_mem_cap;
+            if (memCap && maxMemTier > memCap - 1u) maxMemTier = memCap - 1u;
             gMemBcm.wantTier = wantTier;
             gMemBcm.capTier = maxMemTier;
             if (wantTier > maxMemTier) {

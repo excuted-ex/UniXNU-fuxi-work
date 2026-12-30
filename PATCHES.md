@@ -821,15 +821,23 @@ above in the same change.
   is gone. The camera and the scaler call IOSurface's end of a device write
   (0xfffffe000a336048, upstream f8c830e): NativeMetal keeps its RGB copy of a
   420v surface until the surface's seed moves.
-  latch75, not run yet: two switches for the speeds under a touch, both at the
+  latch79, not run yet: `kern.fuxi_mem_cap` limits the CPU governor's memory
+  request (0 = automatic as before, 1 = none, 2 = half, 3 = top). The governor asks
+  for the top bandwidth (68.8 GB/s, with the ACV performance mode) as soon as
+  frames come at 60 Hz or more, whatever they need: all samples of the camera and
+  of a scroll on latch75 and latch76 show tier 2. A new default follows only from
+  power and late frames measured on the phone.
+  latch75: two switches for the speeds under a touch, both at the
   behaviour so far. On latch71 (30 Dec) a scroll in Settings drew 4.5 to 5.0 W and
   held the GPU at 680 MHz while 25 to 30 % busy, and the Gold and Prime votes at
   2.8 and 2.96 GHz with Prime about 5 % busy. The cause of the CPU part: the UI
   floors end at 25 % GPU load, which a scroll passes. `kern.fuxi_cpu_ui` (TTAABB,
   257560) sets that threshold and the floors of Gold and Prime;
   `kern.fuxi_gpu_touch` (0) makes a level the floor under a touch instead of
-  holding the top one. New defaults follow only from power and late frames
-  measured on the phone.
+  holding the top one. On the phone (30 Dec, scroll in Settings, four
+  settings, two passes): 4.9 W as before, 4.8 W with 604540, 5.6 W with GPU level
+  5, 5.7 W with both; single samples from 4.2 to 6.7 W, late frames 1.3 to 1.6 %.
+  No gain outside the noise, so the defaults stay.
   latch45 (diagnostic): `patches/drivers/gop-framebuffer-multilayer-frame-records.patch`,
   applied to `drivers/GopFramebuffer` in `package.yml`. The multi-layer flip
   path now records the request time, flip time and GPU fence wait, so
