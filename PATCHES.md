@@ -807,10 +807,20 @@ above in the same change.
   mapped", at 251 mappings of a table of 256. iOS sends surfaces that it never
   announced with selector 81, so it does not release them with 82, and the
   driver kept each with its memory wired.
-  latch78, not run yet: `patches/drivers/fuxi-camera-release-sent-surfaces.patch`
+  latch80, not run yet: `patches/drivers/fuxi-camera-first-frame-number.patch`
+  starts the frame numbers of a channel over before its start, not after it. A
+  first frame that completed before the start returned got number 1, then the
+  counter went back to 0 and the second frame was 1 again. H16ISP reports that as
+  "discontinuity detected: frame -1 dropped", the capture graph never becomes
+  live, and AVCaptureSession gives up after 9 s: the viewfinder stays closed and
+  the flip button does nothing. On latch78 three of seven switches took 9 s, with
+  the message each time; the rear camera failed when its first frame came
+  16 to 21 ms after the start and worked at 23 to 30 ms. Drop when upstream has it.
+  latch78: `patches/drivers/fuxi-camera-release-sent-surfaces.patch`
   releases what a send mapped when the channel stops, and `map=` in the
   `[fuxi-h16]` line is now the number held. Drop when upstream has it
-  (origin/main a10d10a does not).
+  (origin/main a10d10a does not). On the phone (30 Dec) `map=` stays between 0 and
+  11 over 14 returns to the rear cameras.
   latch77, did not link (fuxi_camera_set_bw missing; FuxiMmRails.cpp now answers
   -ENODEV), so latch78 is its first image: FuxiCamera 0970c75 -> a10d10a (UniXNU main, 30 Dec), the
   local patches rebased. New in it: autofocus on near objects, exposure and tone,

@@ -182,6 +182,9 @@ jobs:
       - name: patch FuxiCamera release of surfaces mapped by a send
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-release-sent-surfaces.patch"
 
+      - name: patch FuxiCamera number of the first frame
+        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-first-frame-number.patch"
+
       - name: patch FuxiFtsTouch report rate switch
         run: git -C device/drivers/FuxiFtsTouch apply --verbose "$PWD/device/patches/drivers/fuxi-fts-touch-report-rate.patch"
 

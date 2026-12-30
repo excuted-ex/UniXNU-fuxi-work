@@ -1,0 +1,104 @@
+diff --git a/kernel/FuxiAppleH16CamIn.cpp b/kernel/FuxiAppleH16CamIn.cpp
+index c6f17e1..2e5fc1c 100644
+--- a/kernel/FuxiAppleH16CamIn.cpp
++++ b/kernel/FuxiAppleH16CamIn.cpp
+@@ -2606,23 +2606,24 @@ public:
+         return (wrote == copy_len) ? kIOReturnSuccess : kIOReturnVMError;
+     }
+ 
++    /* Before a start, never after it: the first frame can complete before the start returns. A number that starts
++     * over behind it comes twice, H16ISP reports "frame -1 dropped", and AVCaptureSession waits 9 s for the switch. */
++    void restartIdleSeqLocked() {
++        for (uint32_t c = 0U; c < FUXI_H16_MAX_CHANNELS; ++c) {
++            if ((fCtrl->streaming_mask & (1U << c)) == 0U) __atomic_store_n(&fChannelSeq[c], 0U, __ATOMIC_RELAXED);
++        }
++    }
++
+     IOReturn handleStartCamera(uint32_t ch_mask) {
+         __atomic_add_fetch(&native_h16_stats[8], 1, __ATOMIC_RELAXED);
+         __atomic_store_n(&fLastS54Mask, ch_mask, __ATOMIC_RELAXED);
+         int32_t rc = 0;
+-        uint32_t newly_started = 0U;
+         {
+             CtrlLockGuard cg(this);
+-            const uint32_t prev_mask = fCtrl->streaming_mask;
++            restartIdleSeqLocked();
+             rc = fuxi_h16_ctrl_start_camera(fCtrl, ch_mask);
+-            newly_started = fCtrl->streaming_mask & ~prev_mask;
+             native_h16_stats[14] = static_cast<int32_t>(fCtrl->streaming_mask);
+         }
+-        for (uint32_t c = 0U; c < FUXI_H16_MAX_CHANNELS; ++c) {
+-            if ((newly_started & (1U << c)) != 0U) {
+-                __atomic_store_n(&fChannelSeq[c], 0U, __ATOMIC_RELAXED);
+-            }
+-        }
+         __atomic_store_n(&fLastStartRc, rc, __ATOMIC_RELAXED);
+         publishDiagProperties();
+         return static_cast<IOReturn>(rc);
+@@ -2736,13 +2737,11 @@ public:
+         bool log_unhandled = false;
+         bool pub_diag = false;
+         uint8_t unhandled_ch = 0xFFU;
+-        uint32_t newly_started_mask = 0U;
+         {
+             CtrlLockGuard cg(this);
+-            const uint32_t prev_stream_mask = fCtrl->streaming_mask;
++            if (opcode == FUXI_CISP_CMD_CH_START) restartIdleSeqLocked();
+             rc = fuxi_h16_ctrl_send_command(
+                 fCtrl, client_type, sync_epoch, buf, size, &cisp_status);
+-            newly_started_mask = fCtrl->streaming_mask & ~prev_stream_mask;
+             native_h16_stats[14] = static_cast<int32_t>(fCtrl->streaming_mask);
+             const uint32_t fail_total = fCtrl->cmd_fail_count + fCtrl->ext_fail_count;
+             if (fCtrl->opcode_hist_count != fLastDiagPubUnique ||
+@@ -2776,14 +2775,8 @@ public:
+                   size, uw[0], uw[1], uw[2], uw[3]);
+         }
+ 
+-        /* Handle channel start seq resets & buffer return / stop flushes outside fCtrlLock. */
+-        if (opcode == FUXI_CISP_CMD_CH_START && newly_started_mask != 0U) {
+-            for (uint32_t ch = 0U; ch < FUXI_H16_MAX_CHANNELS; ++ch) {
+-                if ((newly_started_mask & (1U << ch)) != 0U) {
+-                    __atomic_store_n(&fChannelSeq[ch], 0U, __ATOMIC_RELAXED);
+-                }
+-            }
+-        } else if (opcode == FUXI_CISP_CMD_CH_BUFFER_RETURN) {
++        /* Handle buffer return / stop flushes outside fCtrlLock. */
++        if (opcode == FUXI_CISP_CMD_CH_BUFFER_RETURN) {
+             flushChannelBuffers(w0 < FUXI_H16_MAX_CHANNELS ? w0 : 0xFFFFFFFFU, kIOReturnAborted);
+         } else if (opcode == FUXI_CISP_CMD_CH_STOP) {
+             const uint32_t mask = (w0 & 0x80000000U) ? ((w0 >> 16) & 0x3FU)
+diff --git a/tests/h16_camin_zc_host.cpp b/tests/h16_camin_zc_host.cpp
+index 1aa6ee6..dddc119 100644
+--- a/tests/h16_camin_zc_host.cpp
++++ b/tests/h16_camin_zc_host.cpp
+@@ -1103,6 +1103,30 @@ int main()
+     sentPx.desc->release();
+     keptPx.desc->release();
+ 
++    /* 4y. A first frame that completes before the start returns keeps its number: the next one is 2, not 1 again. */
++    static int (*realStart)(void *, uint32_t, QcomCamModeId);
++    static AppleH16CamIn *seqSvc;
++    seqSvc = svc;
++    realStart = svc->fCtrl->ops.start_stream;
++    svc->fCtrl->ops.start_stream = [](void *ctx, uint32_t stream, QcomCamModeId mode) -> int {
++        const int rc = realStart(ctx, stream, mode);
++        seqSvc->fChannelSeq[FUXI_H16_CH_REAR_WIDE]++;
++        return rc;
++    };
++    svc->fChannelSeq[FUXI_H16_CH_REAR_WIDE] = 7U;
++    assert(callScalarMethod(uc, 54U, &startMask, 1U, nullptr, 0U) == kIOReturnSuccess);
++    assert(svc->fChannelSeq[FUXI_H16_CH_REAR_WIDE] == 1U);
++    assert(callScalarMethod(uc, 55U, &startMask, 1U, nullptr, 0U) == kIOReturnSuccess);
++    uint8_t chStart[32]{};
++    mockPutLe16(chStart + 4U, FUXI_CISP_CMD_CH_START);
++    mockPutLe32(chStart + 8U, FUXI_H16_CH_REAR_WIDE);
++    uint64_t chStartArgs[4] = { reinterpret_cast<uint64_t>(chStart), sizeof(chStart), 0ULL, 5ULL };
++    svc->fChannelSeq[FUXI_H16_CH_REAR_WIDE] = 7U;
++    assert(callScalarMethod(uc, 10U, chStartArgs, 4U, nullptr, 0U) == kIOReturnSuccess);
++    assert((svc->fCtrl->streaming_mask & (1U << FUXI_H16_CH_REAR_WIDE)) != 0U);
++    assert(svc->fChannelSeq[FUXI_H16_CH_REAR_WIDE] == 1U);
++    svc->fCtrl->ops.start_stream = realStart;
++
+     /* 5. Clean teardown: SEL 82 (meta), SEL 55 (StopCamera), SEL 12 (PowerOffCamera), clientClose -> idle collapse! */
+     assert(callScalarMethod(uc, 82U, &sidMeta, 1U, nullptr, 0U) == kIOReturnSuccess);
+     assert(callScalarMethod(uc, 55U, &startMask, 1U, nullptr, 0U) == kIOReturnSuccess);
