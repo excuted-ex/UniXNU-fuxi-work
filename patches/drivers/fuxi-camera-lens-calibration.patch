@@ -1,0 +1,228 @@
+diff --git a/include/FuxiAppleH16Abi.h b/include/FuxiAppleH16Abi.h
+index 874f8a2..32b21f2 100644
+--- a/include/FuxiAppleH16Abi.h
++++ b/include/FuxiAppleH16Abi.h
+@@ -981,6 +981,20 @@ typedef struct FuxiH16ChState {
+     FuxiH16PropEntry props[FUXI_H16_MAX_PROPS_PER_CH];
+ } FuxiH16ChState;
+ 
++/* Position of a rear camera in the wide camera and its focal length, from the factory calibration of this phone. The file is
++ * written by scripts/stage-cmcapture-v57.py --driver-calibration of UniXNU-fuxi: four words (magic, version 1, length and
++ * sum of the words that follow) and one record each for the wide, the ultra wide and the telephoto camera. */
++#define FUXI_H16_CALIBRATION_MAGIC   0x434C5846U /* "FXLC" */
++#define FUXI_H16_CALIBRATION_LENSES  3U
++#define FUXI_H16_CALIBRATION_HEADER  16U
++typedef struct FuxiH16LensCalibration {
++    int32_t  focal_q16;     /* mm Q16.16 */
++    uint32_t pad;
++    uint64_t pose[12];      /* 3x4 [R | t] row by row, IEEE-754 float64, mm */
++} FuxiH16LensCalibration;
++#define FUXI_H16_CALIBRATION_BYTES \
++    (FUXI_H16_CALIBRATION_HEADER + FUXI_H16_CALIBRATION_LENSES * (uint32_t)sizeof(FuxiH16LensCalibration))
++
+ typedef struct FuxiH16Controller {
+     FuxiH16Ops       ops;
+     uint32_t         platform_id;
+@@ -990,6 +1004,8 @@ typedef struct FuxiH16Controller {
+     uint8_t          tele_enabled;       /* Default 0 on plat=0x63, 1 on 0x61/0x62/0x45/0x42 */
+     uint8_t          tele_too_close;     /* The subject is nearer than the telephoto can focus */
+     uint8_t          tele_too_dark;      /* The scene is too dark for the telephoto */
++    uint8_t          has_calibration;    /* calibration[] is valid */
++    FuxiH16LensCalibration calibration[FUXI_H16_CALIBRATION_LENSES];
+     uint8_t          front_af_dt;        /* SEL 83 DT /product/camera/front-auto-focus */
+     uint8_t          preloaded_dt;       /* SEL 15 +0x14 DT /arm-io/isp/pre-loaded */
+     uint8_t          powered_on;
+@@ -1153,6 +1169,8 @@ uint32_t fuxi_h16_format_sel_errs(const FuxiH16Controller *ctrl, char *out, size
+ uint16_t fuxi_h16_fill_shared_raw_pool_info(const FuxiH16Controller *ctrl, uint8_t *buf, uint32_t size);
+ 
+ /* ---- Pure-C V57AP Protocol Controller (tested end-to-end on host + used in kernel) ---- */
++/* Takes the content of a calibration file. Returns 0, or -1 for a file that is not one. */
++int      fuxi_h16_ctrl_set_calibration(FuxiH16Controller *ctrl, const uint8_t *data, size_t len);
+ void     fuxi_h16_ctrl_init(FuxiH16Controller *ctrl, uint32_t plat_id, int tele_override,
+                             const FuxiH16Ops *ops);
+ int32_t  fuxi_h16_ctrl_power_on(FuxiH16Controller *ctrl, uint32_t *out_epoch);
+diff --git a/kernel/FuxiAppleH16CamIn.cpp b/kernel/FuxiAppleH16CamIn.cpp
+index 2e5fc1c..4f0f300 100644
+--- a/kernel/FuxiAppleH16CamIn.cpp
++++ b/kernel/FuxiAppleH16CamIn.cpp
+@@ -44,6 +44,9 @@
+ #include <mach/kmod.h>
+ #include <pexpert/pexpert.h>
+ #include <string.h>
++#include <sys/fcntl.h>
++#include <sys/uio.h>
++#include <sys/vnode.h>
+ 
+ extern "C" {
+ #include "FuxiAppleH16Abi.h"
+@@ -2495,7 +2498,28 @@ public:
+         return n;
+     }
+ 
++    /* Lens positions and focal lengths of this phone. The data volume is mounted when the first client opens the camera. */
++    void loadCalibration() {
++        static const char kPath[] = "/private/var/ngpu/camera-calibration.bin";
++        if (fCtrl->has_calibration != 0U) return;
++        uint8_t data[FUXI_H16_CALIBRATION_BYTES];
++        vfs_context_t ctx = vfs_context_kernel();
++        vnode_t vp = nullptr;
++        int err = vnode_open(kPath, FREAD | O_NOFOLLOW | O_NONBLOCK, 0, 0, &vp, ctx);
++        if (err != 0) return;
++        int resid = 0;
++        err = vn_rdwr(UIO_READ, vp, reinterpret_cast<caddr_t>(data), static_cast<int>(sizeof(data)), 0, UIO_SYSSPACE,
++                      IO_NODELOCKED, vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
++        vnode_close(vp, FREAD, ctx);
++        if (err == 0) {
++            CtrlLockGuard cg(this);
++            err = fuxi_h16_ctrl_set_calibration(fCtrl, data, sizeof(data) - static_cast<size_t>(resid));
++        }
++        IOLog("[fuxi-h16] lens calibration %s\n", (err == 0) ? "loaded" : "file is not valid");
++    }
++
+     IOReturn handlePowerOn(uint32_t *out_epoch) {
++        loadCalibration();
+         IOLockLock(fCtrlLock);
+         uint32_t epoch = 0U;
+         const int32_t rc = fuxi_h16_ctrl_power_on(fCtrl, &epoch);
+diff --git a/src/FuxiAppleH16Abi.c b/src/FuxiAppleH16Abi.c
+index 2c0e0c9..62e8af6 100644
+--- a/src/FuxiAppleH16Abi.c
++++ b/src/FuxiAppleH16Abi.c
+@@ -2001,6 +2001,40 @@ static void ctrl_apply_wide_zoom(FuxiH16Controller *ctrl, uint16_t zoom_q8)
+     }
+ }
+ 
++static const FuxiH16LensCalibration *ctrl_calibration(const FuxiH16Controller *ctrl, QcomCamSensorId phys)
++{
++    if (ctrl->has_calibration == 0U) return NULL;
++    switch (phys) {
++    case QCOM_CAM_REAR_MAIN:  return &ctrl->calibration[0];
++    case QCOM_CAM_REAR_ULTRA: return &ctrl->calibration[1];
++    case QCOM_CAM_REAR_TELE:  return &ctrl->calibration[2];
++    default:                  return NULL;
++    }
++}
++
++int fuxi_h16_ctrl_set_calibration(FuxiH16Controller *ctrl, const uint8_t *data, size_t len)
++{
++    const size_t body = FUXI_H16_CALIBRATION_BYTES - FUXI_H16_CALIBRATION_HEADER;
++    if (ctrl == NULL || data == NULL || len != FUXI_H16_CALIBRATION_BYTES) return -1;
++    if (rd_u32(data, 0U) != FUXI_H16_CALIBRATION_MAGIC || rd_u32(data, 4U) != 1U || rd_u32(data, 8U) != body) return -1;
++    uint32_t sum = 0U;
++    for (size_t i = 0U; i < body; i += 4U) sum += rd_u32(data, FUXI_H16_CALIBRATION_HEADER + i);
++    if (sum != rd_u32(data, 12U)) return -1;
++    memcpy(ctrl->calibration, data + FUXI_H16_CALIBRATION_HEADER, body);
++    ctrl->has_calibration = 1U;
++    return 0;
++}
++
++/* 3x4 matrix of float64 at off: the position of the camera in the wide camera, or the identity without a calibration. */
++static void ctrl_write_pose(const FuxiH16Controller *ctrl, uint32_t ch, uint8_t *buf, size_t off)
++{
++    QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
++    const FuxiH16LensCalibration *cal = fuxi_h16_channel_to_sensor(ch, &sid, NULL) ? ctrl_calibration(ctrl, sid) : NULL;
++    for (uint32_t i = 0U; i < 12U; ++i) {
++        wr_u64(buf, off + i * 8U, (cal != NULL) ? cal->pose[i] : ((i % 5U == 0U) ? FUXI_H16_F64_ONE : 0ULL));
++    }
++}
++
+ void fuxi_h16_ctrl_init(FuxiH16Controller *ctrl, uint32_t plat_id, int tele_override,
+                         const FuxiH16Ops *ops)
+ {
+@@ -2294,10 +2328,12 @@ static void ctrl_frame_part_q16(const FuxiH16ChState *cs, uint32_t ch, uint16_t
+ /* Focal length in mm Q16.16 that gives the focal length of this readout in pixels when divided by the reported PixelSize.
+  * The 16:9 readouts of the wide camera cover more or less of the sensor than the 4:3 one in the same frame width. The
+  * enlargement of the 2x readout is reported as zoom, so it does not count here. */
+-static int32_t ctrl_pinhole_q16(const FuxiH16ChState *cs, uint32_t ch, QcomCamSensorId phys, const QcomCamSensorModeDesc *md,
+-                                uint32_t part_q16)
++static int32_t ctrl_pinhole_q16(const FuxiH16Controller *ctrl, uint32_t ch, QcomCamSensorId phys,
++                                const QcomCamSensorModeDesc *md, uint32_t part_q16)
+ {
+-    const int32_t f = kV57FocalMmQ16[phys];
++    const FuxiH16ChState *cs = &ctrl->ch[ch];
++    const FuxiH16LensCalibration *cal = ctrl_calibration(ctrl, phys);
++    const int32_t f = (cal != NULL) ? cal->focal_q16 : kV57FocalMmQ16[phys];
+     QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
+     uint32_t cnt = 0U;
+     const FuxiH16V57CfgSpec *tbl = fuxi_h16_channel_to_sensor(ch, &sid, NULL) ? v57_cfg_table(sid, &cnt) : NULL;
+@@ -4006,20 +4042,16 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
+             wr_u64(buf, 0x1CU, valid_rad);
+             wr_u32(buf, 0x890U, cx_f32);
+             wr_u32(buf, 0x894U, cy_f32);
+-            wr_u64(buf, 0x8B8U, FUXI_H16_F64_ONE); /* r00 = 1.0 */
+-            wr_u64(buf, 0x8E0U, FUXI_H16_F64_ONE); /* r11 = 1.0 */
+-            wr_u64(buf, 0x908U, FUXI_H16_F64_ONE); /* r22 = 1.0 */
++            ctrl_write_pose(ctrl, gdc_ch, buf, 0x8B8U);
+         } else {
+             cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+             cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+         }
+         break;
+-    case FUXI_CISP_CMD_CAMERA_VIEW_MATRIX_GET: /* 0x7005 (0x70 = 112 B, row-major 3x4 f64 identity) */
++    case FUXI_CISP_CMD_CAMERA_VIEW_MATRIX_GET: /* 0x7005 (0x70 = 112 B, row-major 3x4 f64) */
+         if (size >= 0x70U) {
+             memset(buf + 0x10U, 0, (size_t)(size - 0x10U));
+-            wr_u64(buf, 0x10U, FUXI_H16_F64_ONE); /* r00 = 1.0 */
+-            wr_u64(buf, 0x38U, FUXI_H16_F64_ONE); /* r11 = 1.0 */
+-            wr_u64(buf, 0x60U, FUXI_H16_F64_ONE); /* r22 = 1.0 */
++            ctrl_write_pose(ctrl, ch, buf, 0x10U);
+         } else {
+             cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+             cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+@@ -4513,7 +4545,7 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
+     snap.frame_height      = frame[1];
+     snap.frame_w_q16       = part[0];
+     snap.frame_h_q16       = part[1];
+-    snap.pinhole_f_q16     = ctrl_pinhole_q16(cs, ch, phys, md, part[0]);
++    snap.pinhole_f_q16     = ctrl_pinhole_q16(ctrl, ch, phys, md, part[0]);
+     if (frame[0] != 0U && frame[1] != 0U) {
+         ctrl_output_rect(frame, part, snap.out_width, snap.out_height, snap.crop);
+         ctrl_output_rect(frame, part, sec_w, sec_h, snap.sec_crop);
+diff --git a/tests/kernel-stub/sys/fcntl.h b/tests/kernel-stub/sys/fcntl.h
+new file mode 100644
+index 0000000..fc594e3
+--- /dev/null
++++ b/tests/kernel-stub/sys/fcntl.h
+@@ -0,0 +1,6 @@
++#ifndef STUB_SYS_FCNTL_H
++#define STUB_SYS_FCNTL_H
++#define FREAD      0x0001
++#define O_NONBLOCK 0x0004
++#define O_NOFOLLOW 0x0100
++#endif
+diff --git a/tests/kernel-stub/sys/uio.h b/tests/kernel-stub/sys/uio.h
+new file mode 100644
+index 0000000..d765e2e
+--- /dev/null
++++ b/tests/kernel-stub/sys/uio.h
+@@ -0,0 +1,6 @@
++#ifndef STUB_SYS_UIO_H
++#define STUB_SYS_UIO_H
++#include <stdint.h>
++enum uio_rw { UIO_READ, UIO_WRITE };
++enum uio_seg { UIO_USERSPACE = 0, UIO_SYSSPACE = 2 };
++#endif
+diff --git a/tests/kernel-stub/sys/vnode.h b/tests/kernel-stub/sys/vnode.h
+new file mode 100644
+index 0000000..4872425
+--- /dev/null
++++ b/tests/kernel-stub/sys/vnode.h
+@@ -0,0 +1,18 @@
++#ifndef STUB_SYS_VNODE_H
++#define STUB_SYS_VNODE_H
++#include <stdint.h>
++#include <sys/uio.h>
++#define IO_NODELOCKED 0x0008
++typedef struct stub_vnode *vnode_t;
++typedef struct stub_vfs_context *vfs_context_t;
++typedef struct stub_ucred *kauth_cred_t;
++typedef struct stub_proc *proc_t;
++typedef char *caddr_t;
++/* No file exists on the host. */
++static inline vfs_context_t vfs_context_kernel(void) { return nullptr; }
++static inline kauth_cred_t  vfs_context_ucred(vfs_context_t) { return nullptr; }
++static inline proc_t        vfs_context_proc(vfs_context_t) { return nullptr; }
++static inline int vnode_open(const char *, int, int, int, vnode_t *, vfs_context_t) { return 2; }
++static inline int vnode_close(vnode_t, int, vfs_context_t) { return 0; }
++static inline int vn_rdwr(enum uio_rw, vnode_t, caddr_t, int, int64_t, enum uio_seg, int, kauth_cred_t, int *, proc_t) { return 5; }
++#endif

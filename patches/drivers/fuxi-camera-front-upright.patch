@@ -1,0 +1,152 @@
+diff --git a/src/QcomCamFocus.c b/src/QcomCamFocus.c
+index 6b23983..d52a5bd 100644
+--- a/src/QcomCamFocus.c
++++ b/src/QcomCamFocus.c
+@@ -1356,6 +1356,7 @@ uint32_t qcom_cam_eeprom_read_ois_cal(const QcomCamOps *ops, QcomCamSensorId id,
+  * Node order: EEPROMDriverData LSCInfo (sensormodule .bin) has mirror = 1 and flip = 1 for IMX800 and
+  * 0/0 for the other three. EEPROMData::FormatLSCData (camera.qcom.so 0x15b4358..0x15b45fc) then stores
+  * node i at row 12 - i / 17, column 16 - i % 17, which puts the mesh in the 0x0101 = 0x03 readout order.
++ * The front sensor is read turned by 180 degrees here (QcomCamFuxiTables.h), so its mesh is turned as well.
+  */
+ int qcom_cam_eeprom_parse_lsc_mesh(QcomCamSensorId id, const uint8_t *lsc_blk, uint32_t len,
+                                    uint16_t out_mesh[4][FUXI_EEPROM_LSC_NODES])
+@@ -1365,7 +1366,7 @@ int qcom_cam_eeprom_parse_lsc_mesh(QcomCamSensorId id, const uint8_t *lsc_blk, u
+     if (qcom_cam_eeprom_checksum(lsc_blk, 1U, 0x6ECU) != lsc_blk[0x6EDU]) return -3;
+ 
+     const uint16_t mask    = (id == QCOM_CAM_REAR_ULTRA) ? 0x03FFU : 0xFFFFU;
+-    const uint32_t rot_180 = (id == QCOM_CAM_REAR_MAIN) ? 1U : 0U;
++    const uint32_t rot_180 = (id == QCOM_CAM_REAR_MAIN || id == QCOM_CAM_FRONT) ? 1U : 0U;
+     for (uint32_t i = 0U; i < FUXI_EEPROM_LSC_NODES; i++) {
+         const uint8_t *p = lsc_blk + 5U + i * 8U;
+         const uint32_t dst = rot_180 ? (FUXI_EEPROM_LSC_NODES - 1U - i) : i;
+diff --git a/src/QcomCamFuxiTables.h b/src/QcomCamFuxiTables.h
+index ef76517..a01d65c 100644
+--- a/src/QcomCamFuxiTables.h
++++ b/src/QcomCamFuxiTables.h
+@@ -501,8 +501,8 @@ static const QcomCamSensorReg kFuxiOv32cModeRegs[71] QCOM_CAM_RO_DATA = {
+     { 0x3803U, 0x0060U, 1U }, { 0x3804U, 0x0019U, 1U }, { 0x3805U, 0x009FU, 1U }, { 0x3806U, 0x0010U, 1U },
+     { 0x3807U, 0x00DFU, 1U }, { 0x3808U, 0x000CU, 1U }, { 0x3809U, 0x00C0U, 1U }, { 0x380AU, 0x0007U, 1U },
+     { 0x380BU, 0x002CU, 1U }, { 0x380EU, 0x000AU, 1U }, { 0x380FU, 0x0036U, 1U }, { 0x3811U, 0x0008U, 1U },
+-    { 0x3813U, 0x000AU, 1U }, { 0x3814U, 0x0011U, 1U }, { 0x3815U, 0x0011U, 1U }, { 0x3820U, 0x0002U, 1U },
+-    { 0x3821U, 0x0006U, 1U }, { 0x383CU, 0x0011U, 1U }, { 0x383DU, 0x0011U, 1U }, { 0x3902U, 0x0012U, 1U },
++    { 0x3813U, 0x000AU, 1U }, { 0x3814U, 0x0011U, 1U }, { 0x3815U, 0x0011U, 1U }, { 0x3820U, 0x0006U, 1U },
++    { 0x3821U, 0x0002U, 1U }, { 0x383CU, 0x0011U, 1U }, { 0x383DU, 0x0011U, 1U }, { 0x3902U, 0x0012U, 1U },
+     { 0x3903U, 0x0012U, 1U }, { 0x3904U, 0x0012U, 1U }, { 0x3905U, 0x0012U, 1U }, { 0x3906U, 0x0012U, 1U },
+     { 0x3907U, 0x0012U, 1U }, { 0x3908U, 0x0012U, 1U }, { 0x3909U, 0x0012U, 1U }, { 0x390AU, 0x0003U, 1U },
+     { 0x390BU, 0x000DU, 1U }, { 0x390CU, 0x0012U, 1U }, { 0x390EU, 0x0003U, 1U }, { 0x390FU, 0x000DU, 1U },
+@@ -767,7 +767,7 @@ static const QcomCamSensorReg kFuxiOv32cMode720pRegs[71] QCOM_CAM_RO_DATA = {
+     { 0x3801U, 0x0090U, 1U }, { 0x3802U, 0x0003U, 1U }, { 0x3803U, 0x00F0U, 1U }, { 0x3804U, 0x0017U, 1U }, { 0x3805U, 0x000FU, 1U },
+     { 0x3806U, 0x000FU, 1U }, { 0x3807U, 0x004FU, 1U }, { 0x3808U, 0x0005U, 1U }, { 0x3809U, 0x0000U, 1U }, { 0x380AU, 0x0002U, 1U },
+     { 0x380BU, 0x00D0U, 1U }, { 0x380EU, 0x0005U, 1U }, { 0x380FU, 0x0018U, 1U }, { 0x3811U, 0x0010U, 1U }, { 0x3813U, 0x0004U, 1U },
+-    { 0x3814U, 0x0031U, 1U }, { 0x3815U, 0x0031U, 1U }, { 0x3820U, 0x0043U, 1U }, { 0x3821U, 0x000EU, 1U }, { 0x383CU, 0x0022U, 1U },
++    { 0x3814U, 0x0031U, 1U }, { 0x3815U, 0x0031U, 1U }, { 0x3820U, 0x0047U, 1U }, { 0x3821U, 0x000AU, 1U }, { 0x383CU, 0x0022U, 1U },
+     { 0x383DU, 0x0022U, 1U }, { 0x3902U, 0x0016U, 1U }, { 0x3903U, 0x0016U, 1U }, { 0x3904U, 0x0016U, 1U }, { 0x3905U, 0x0016U, 1U },
+     { 0x3906U, 0x0016U, 1U }, { 0x3907U, 0x0016U, 1U }, { 0x3908U, 0x0016U, 1U }, { 0x3909U, 0x0016U, 1U }, { 0x390AU, 0x0005U, 1U },
+     { 0x390BU, 0x000FU, 1U }, { 0x390CU, 0x0014U, 1U }, { 0x390EU, 0x0005U, 1U }, { 0x390FU, 0x000FU, 1U }, { 0x3910U, 0x0014U, 1U },
+@@ -912,7 +912,8 @@ static const QcomCamSensorReg kFuxiS5k3k1OfficialM00Base[145] QCOM_CAM_RO_DATA =
+     { 0x6F12U, 0x0380U, 2U },
+ };
+ 
+-/* OV32C official base mode M01 (3264x2448 @ 30fps, 71 regs) */
++/* OV32C official base mode M01 (3264x2448 @ 30fps, 71 regs). Unlike the official tables, every OV32C mode reads the sensor turned
++ * by 180 degrees (bit 2 of 0x3820 set, bit 2 of 0x3821 clear): it is mounted at 270 degrees, iOS expects 90 as for the rear. */
+ static const QcomCamSensorReg kFuxiOv32cOfficialM01Base[71] QCOM_CAM_RO_DATA = {
+     { 0x0100U, 0x0000U, 1U }, { 0x3419U, 0x001DU, 1U }, { 0x341AU, 0x0028U, 1U }, { 0x36AFU, 0x0000U, 1U },
+     { 0x3714U, 0x0022U, 1U }, { 0x3718U, 0x0002U, 1U }, { 0x37B1U, 0x008AU, 1U }, { 0x37B3U, 0x005FU, 1U },
+@@ -920,8 +921,8 @@ static const QcomCamSensorReg kFuxiOv32cOfficialM01Base[71] QCOM_CAM_RO_DATA = {
+     { 0x3803U, 0x0000U, 1U }, { 0x3804U, 0x0019U, 1U }, { 0x3805U, 0x009FU, 1U }, { 0x3806U, 0x0013U, 1U },
+     { 0x3807U, 0x003FU, 1U }, { 0x3808U, 0x000CU, 1U }, { 0x3809U, 0x00C0U, 1U }, { 0x380AU, 0x0009U, 1U },
+     { 0x380BU, 0x0090U, 1U }, { 0x380EU, 0x000AU, 1U }, { 0x380FU, 0x0036U, 1U }, { 0x3811U, 0x0008U, 1U },
+-    { 0x3813U, 0x0008U, 1U }, { 0x3814U, 0x0011U, 1U }, { 0x3815U, 0x0011U, 1U }, { 0x3820U, 0x0002U, 1U },
+-    { 0x3821U, 0x0006U, 1U }, { 0x383CU, 0x0011U, 1U }, { 0x383DU, 0x0011U, 1U }, { 0x3902U, 0x0012U, 1U },
++    { 0x3813U, 0x0008U, 1U }, { 0x3814U, 0x0011U, 1U }, { 0x3815U, 0x0011U, 1U }, { 0x3820U, 0x0006U, 1U },
++    { 0x3821U, 0x0002U, 1U }, { 0x383CU, 0x0011U, 1U }, { 0x383DU, 0x0011U, 1U }, { 0x3902U, 0x0012U, 1U },
+     { 0x3903U, 0x0012U, 1U }, { 0x3904U, 0x0012U, 1U }, { 0x3905U, 0x0012U, 1U }, { 0x3906U, 0x0012U, 1U },
+     { 0x3907U, 0x0012U, 1U }, { 0x3908U, 0x0012U, 1U }, { 0x3909U, 0x0012U, 1U }, { 0x390AU, 0x0003U, 1U },
+     { 0x390BU, 0x000DU, 1U }, { 0x390CU, 0x0012U, 1U }, { 0x390EU, 0x0003U, 1U }, { 0x390FU, 0x000DU, 1U },
+@@ -1108,7 +1109,7 @@ static const QcomCamSensorReg kFuxiOv32cDeltaPool[286] QCOM_CAM_RO_DATA = {
+     { 0x37B1U, 0x008DU, 1U }, { 0x37B3U, 0x0066U, 1U }, { 0x37B5U, 0x00DAU, 1U }, { 0x37B7U, 0x00C5U, 1U },
+     { 0x3808U, 0x0019U, 1U }, { 0x3809U, 0x0080U, 1U }, { 0x380AU, 0x0013U, 1U }, { 0x380BU, 0x0020U, 1U },
+     { 0x380EU, 0x0014U, 1U }, { 0x380FU, 0x006CU, 1U }, { 0x3811U, 0x0010U, 1U }, { 0x3813U, 0x0010U, 1U },
+-    { 0x3820U, 0x0000U, 1U }, { 0x383AU, 0x0082U, 1U }, { 0x3902U, 0x0010U, 1U }, { 0x3903U, 0x0010U, 1U },
++    { 0x3820U, 0x0004U, 1U }, { 0x383AU, 0x0082U, 1U }, { 0x3902U, 0x0010U, 1U }, { 0x3903U, 0x0010U, 1U },
+     { 0x3904U, 0x0010U, 1U }, { 0x3905U, 0x0010U, 1U }, { 0x3906U, 0x0010U, 1U }, { 0x3907U, 0x0010U, 1U },
+     { 0x3908U, 0x0010U, 1U }, { 0x3909U, 0x0010U, 1U }, { 0x390AU, 0x000CU, 1U }, { 0x390BU, 0x0012U, 1U },
+     { 0x390CU, 0x0015U, 1U }, { 0x390DU, 0x0015U, 1U }, { 0x390EU, 0x000CU, 1U }, { 0x390FU, 0x0012U, 1U },
+@@ -1128,7 +1129,7 @@ static const QcomCamSensorReg kFuxiOv32cDeltaPool[286] QCOM_CAM_RO_DATA = {
+     { 0x3805U, 0x000FU, 1U }, { 0x3806U, 0x000FU, 1U }, { 0x3807U, 0x004FU, 1U }, { 0x3808U, 0x0005U, 1U },
+     { 0x3809U, 0x0000U, 1U }, { 0x380AU, 0x0002U, 1U }, { 0x380BU, 0x00D0U, 1U }, { 0x380EU, 0x0002U, 1U },
+     { 0x380FU, 0x008CU, 1U }, { 0x3811U, 0x0010U, 1U }, { 0x3813U, 0x0004U, 1U }, { 0x3814U, 0x0031U, 1U },
+-    { 0x3815U, 0x0031U, 1U }, { 0x3820U, 0x0043U, 1U }, { 0x3821U, 0x000EU, 1U }, { 0x383CU, 0x0022U, 1U },
++    { 0x3815U, 0x0031U, 1U }, { 0x3820U, 0x0047U, 1U }, { 0x3821U, 0x000AU, 1U }, { 0x383CU, 0x0022U, 1U },
+     { 0x383DU, 0x0022U, 1U }, { 0x3902U, 0x0016U, 1U }, { 0x3903U, 0x0016U, 1U }, { 0x3904U, 0x0016U, 1U },
+     { 0x3905U, 0x0016U, 1U }, { 0x3906U, 0x0016U, 1U }, { 0x3907U, 0x0016U, 1U }, { 0x3908U, 0x0016U, 1U },
+     { 0x3909U, 0x0016U, 1U }, { 0x390AU, 0x0005U, 1U }, { 0x390BU, 0x000FU, 1U }, { 0x390CU, 0x0014U, 1U },
+diff --git a/src/QcomCamIpeBps.c b/src/QcomCamIpeBps.c
+index 4bbc6c4..5a26a37 100644
+--- a/src/QcomCamIpeBps.c
++++ b/src/QcomCamIpeBps.c
+@@ -281,9 +281,9 @@ static void gyro_enu_to_cam(uint16_t roll_deg, int32_t gx, int32_t gy, int32_t g
+         *cy = -gx;
+         *cz = -gz;
+     } else if (roll_deg == 270U) {
+-        /* Front 270 deg (+w = +Z_dev) */
+-        *cx = -gy;
+-        *cy =  gx;
++        /* Front 270 deg (+w = +Z_dev), read out turned by 180 deg */
++        *cx =  gy;
++        *cy = -gx;
+         *cz =  gz;
+     } else {
+         *cx = gx;
+@@ -301,8 +301,8 @@ QcomCamQuatQ30 qcom_cam_eis_quat_to_device(uint16_t mount_roll_deg, QcomCamQuatQ
+         d.y = -q.x;
+         d.z = -q.z;
+     } else if (mount_roll_deg == 270U) {
+-        d.x =  q.y;
+-        d.y = -q.x;
++        d.x = -q.y;
++        d.y =  q.x;
+         d.z =  q.z;
+     }
+     return d;
+diff --git a/tests/cam_focus_host.c b/tests/cam_focus_host.c
+index ae7b4b1..41d30b0 100644
+--- a/tests/cam_focus_host.c
++++ b/tests/cam_focus_host.c
+@@ -1139,6 +1139,16 @@ static void test_gain_formulas_ae_and_lsc(void)
+     assert(lsc.gain_q10[0][0] > 1800U);
+     assert(lsc.gain_q10[3][FUXI_EEPROM_LSC_NODES - 1U] > 1800U);
+ 
++    /* The main and the front camera are read out turned by 180 degrees: the first node belongs to the last corner. */
++    static const QcomCamSensorId turned[4] = { QCOM_CAM_REAR_MAIN, QCOM_CAM_FRONT, QCOM_CAM_REAR_ULTRA, QCOM_CAM_REAR_TELE };
++    uint16_t mesh[4][FUXI_EEPROM_LSC_NODES];
++    put_be16(lsc_blk + 5U, 333U);
++    lsc_blk[0x6EDU] = qcom_cam_eeprom_checksum(lsc_blk, 1U, 0x6ECU);
++    for (uint32_t i = 0U; i < 4U; i++) {
++        assert(qcom_cam_eeprom_parse_lsc_mesh(turned[i], lsc_blk, sizeof(lsc_blk), mesh) == 0);
++        assert(mesh[0][(i < 2U) ? FUXI_EEPROM_LSC_NODES - 1U : 0U] == 333U);
++    }
++
+     lsc_blk[0x6EDU] ^= 0x33U;
+     assert(qcom_cam_eeprom_parse_lsc(QCOM_CAM_REAR_MAIN, lsc_blk, sizeof(lsc_blk), &lsc) == -3);
+     assert(lsc.valid == 0U);
+diff --git a/tests/cam_icp_ipe_host.c b/tests/cam_icp_ipe_host.c
+index 43a5772..d7f557b 100644
+--- a/tests/cam_icp_ipe_host.c
++++ b/tests/cam_icp_ipe_host.c
+@@ -622,6 +622,14 @@ static void test_ica411_cooperative_ois_eis(void)
+     get_grid_xy(even67, odd67, 35U, 33U, 1U, &ux, &uy);
+     assert(ux == (-4096 * 16) && uy == (-3072 * 16));
+ 
++    /* 4b. Axes of the device in the image: the front camera looks the other way, which turns two axes against the rear one. */
++    {
++        const QcomCamQuatQ30 q = { .w = 1 << 29, .x = 100, .y = 200, .z = 300 };
++        const QcomCamQuatQ30 r = qcom_cam_eis_quat_to_device(90U, q), f = qcom_cam_eis_quat_to_device(270U, q);
++        assert(r.x == -200 && r.y == -100 && r.z == -300);
++        assert(f.x == -200 && f.y == 100 && f.z == 300);
++    }
++
+     /* 5. Front 270 deg CW + H-mirror Selfie exact corner mapping */
+     cfg.roll_deg = 270U;
+     cfg.h_mirror = 1U;

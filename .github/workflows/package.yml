@@ -191,6 +191,12 @@ jobs:
       - name: patch FuxiCamera restart of a silent image processor
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-icp-restart.patch"
 
+      - name: patch FuxiCamera lens calibration of the phone
+        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-lens-calibration.patch"
+
+      - name: patch FuxiCamera front camera the right way up
+        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-front-upright.patch"
+
       - name: patch FuxiFtsTouch report rate switch
         run: git -C device/drivers/FuxiFtsTouch apply --verbose "$PWD/device/patches/drivers/fuxi-fts-touch-report-rate.patch"
 

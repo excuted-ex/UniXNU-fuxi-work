@@ -807,6 +807,18 @@ above in the same change.
   mapped", at 251 mappings of a table of 256. iOS sends surfaces that it never
   announced with selector 81, so it does not release them with 82, and the
   driver kept each with its memory wired.
+  latch85, not run yet: `patches/drivers/fuxi-camera-front-upright.patch`. The front
+  camera was upside down: its sensor is mounted at 270 degrees, the rear ones at 90,
+  and iOS expects the same for all. The OV32C is now read turned by 180 degrees (bit
+  2 of 0x3820 set, bit 2 of 0x3821 clear); the lens shading mesh and the gyro axes
+  turn with it. Tried on latch83 by writing the registers of the running stream: the
+  picture is upright and its colours stay right in the 2x2 mode, so the colour order
+  does not change. The full resolution, 720p and always-on modes got the same bits
+  and were not tried.
+  latch85, not run yet: `patches/drivers/fuxi-camera-lens-calibration.patch` is
+  upstream a1092ac (night/camera-tele): lens positions and focal lengths from
+  /private/var/ngpu/camera-calibration.bin. Without the file nothing changes. Drop
+  when the submodule has it.
   latch84, not run yet: `patches/drivers/fuxi-camera-icp-restart.patch`. On latch82
   every stop frees its slot, but the ICP firmware can still stop answering: no
   reply to CREATE_HANDLE or CONFIG_IO, and none to anything after it, until the
