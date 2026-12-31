@@ -206,7 +206,7 @@ above in the same change.
   fuxi iOS display path has no physical standby rail shutdown; this matches
   the previous weak-symbol-absent behavior.
   latch21 result (kernel t=771 s before reset; archived
-  `/home/baris/opencode-archive/latch21_final_logstream.log.gz` and
+  `latch21_final_logstream.log.gz` and
   `latch21_perf_telemetry.txt`): widget color corruption is fixed
   (NativeMetal/Adreno UBWC/YCbCr), but UI lag and a new display/PM
   regression appeared. GPU DCVS upstream defaults kept the GPU mostly at L1
