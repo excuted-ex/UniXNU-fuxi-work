@@ -6,7 +6,7 @@ Xiaomi 13 (`fuxi`), Snapdragon 8 Gen 2 (SM8550), 8 GB + 128 GB, iOS 27.0.1 `24A4
 
 | Build | Commit | State |
 | --- | --- | --- |
-| `latch97` | `b191fa3` | Ran on the phone; most measurements below are from it |
+| `latch97` | `06eea23` | Ran on the phone; most measurements below are from it |
 | `latch98` | `1ae4f16` | Built and started on the phone; not measured |
 | `latch99` | `8f0438c` | Pushed; its build was cancelled, so it never ran |
 
