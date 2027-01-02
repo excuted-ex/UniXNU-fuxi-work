@@ -143,6 +143,41 @@ static int fuxi_sysctl_rest_vsync SYSCTL_HANDLER_ARGS {
 static const char d_rest_vsync[] BDE_DC = "Show a frame at every n-th vblank 4 s after the last input";
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_rest_vsync, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_rest_vsync, "I", d_rest_vsync);
 
+extern uint32_t qcom_qsh_sensors_status_text(char *out, uint32_t capacity) __attribute__((weak_import)); // QcomQshSensors
+static int fuxi_sysctl_sensors SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&qcom_qsh_sensors_status_text) return ENOENT;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    char out[640];
+    const uint32_t n = qcom_qsh_sensors_status_text(out, sizeof(out));
+    return n ? SYSCTL_OUT(req, out, (size_t)n + 1) : ENOENT;
+}
+static const char d_sensors[] BDE_DC = "Sensor hub: demand in us / stream / Hz / events of each sensor";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_sensors, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_sensors, "A", d_sensors);
+
+// Runs the phone from its battery with the cable in, so that its real draw can be measured (UniXNU-fuxi 0525594).
+extern volatile uint64_t fuxi_usb_pause_until __attribute__((weak_import));   // ShengBattery.cpp
+static int fuxi_sysctl_usb_pause SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    if (!&fuxi_usb_pause_until) return ENOENT;
+    const uint64_t now = mach_continuous_time(), until = fuxi_usb_pause_until;
+    uint64_t ns = 0;
+    if (until > now) absolutetime_to_nanoseconds(until - now, &ns);
+    int seconds = (int)(ns / 1000000000ull);
+    const int error = sysctl_handle_int(oidp, &seconds, 0, req);
+    if (error || !req->newptr) return error;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    if (seconds < 0 || seconds > 3600) return EINVAL;
+    uint64_t span = 0;
+    nanoseconds_to_absolutetime((uint64_t)seconds * 1000000000ull, &span);
+    fuxi_usb_pause_until = seconds ? now + span : 1;
+    return 0;
+}
+static const char d_usb_pause[] BDE_DC = "Seconds to run on the battery with the cable in, at most 3600; ends at 30 %";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_usb_pause, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_usb_pause, "I", d_usb_pause);
+
 // 1 = keep the first frame of a movement for one more vblank, so that later frames have one period in reserve (PresentHold.h).
 extern volatile unsigned fuxi_present_hold_on __attribute__((weak_import));
 extern volatile unsigned fuxi_present_holds __attribute__((weak_import));

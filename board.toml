@@ -163,6 +163,11 @@ text_fixups = [
   "VirtualAudio,173350,801d0035,1f2003d5",
   "VirtualAudio,1464e0,81870054,1f2003d5",
   "VirtualAudio,31caac,f80a0994,000080d2",
+  # The iPhone's closed-loop speaker protection ('clhs') needs current and voltage samples of the speaker that this
+  # phone does not deliver: HALS_IOStreamDSP.cpp:756 fails for every 2.66 ms buffer. Use the plain chain
+  # (Mrioosts/UniXNU-fuxi 709bc3e: 15 to 20 % of a core in audiomxd). The amplifiers keep their own protection.
+  "VirtualAudio,130bf4,400b0054,c0fbff54",
+  "VirtualAudio,15a0a0,00170054,80080054",
   # V57AP (24A446) dasd -[_APRSMLFreezerRecommendation loadModel]: when loadTrialFreezerModel returns nil
   # (freezer_app_ranking_model.mlmodelc absent on 24A446), branch to clean epilogue 0x1000b78e0 instead of
   # passing nil to +[NSURL fileURLWithPath:] (restores functional dasd under lite=0 & fixes Preferences XPC hang).

@@ -219,6 +219,9 @@ jobs:
       - name: "Camera: tell the CPU governor about a lens change"
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-lens-event.patch"
 
+      - name: patch FuxiCamera focus offset of another scene
+        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-focus-reference.patch"
+
       - name: patch FuxiFtsTouch report rate switch
         run: git -C device/drivers/FuxiFtsTouch apply --verbose "$PWD/device/patches/drivers/fuxi-fts-touch-report-rate.patch"
 

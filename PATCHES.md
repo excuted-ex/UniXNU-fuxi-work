@@ -1112,6 +1112,19 @@ out of the shim count; upstreaming individual fixes is optional.
   `kern.fuxi_frame_log` holds the last 1024 frames. `gop-framebuffer-fence-wait.patch`
   went, the driver has it. Not measured here; before it the authors saw 156 of 1023
   frames of a fling a refresh early.
+  latch102 (built apart from latch101): fewer wakes at rest. Orientation and raise-to-wake
+  come from the sensor hub (QcomQshSensors e8166f67, `kern.fuxi_sensors`), peripheral
+  interrupts go to the small cores (`armcpu-spi-mask=7`), akd no longer signs in again
+  once a second (AppleAuthStore d2f55f1), and the speaker no longer runs the iPhone
+  closed-loop protection that failed 375 times a second. `kern.fuxi_usb_pause` measures on
+  battery with the cable in. Not measured here.
+  latch105 = latch101 + latch102 + `patches/drivers/fuxi-camera-focus-reference.patch`. A phase
+  offset found at the contrast peak of one scene was used for every later scene. On latch100
+  (2 January 2027) a laptop screen left -31 DAC and the next object, a calculator on a desk, was
+  locked with all 25 windows asking for 37 to 59 lens steps farther. Offsets above 17 steps are
+  measured again. Host test with the old code fails, with the new one passes; not run on the phone.
+  A new or emptied Data partition needs one start with `data-reset=1`: without it RamBlock reports
+  state 7, every write fails and the launch policy panics with error 16 (latch100, 2 January).
   latch100: `patches/xnu/fuxi-walt-demand.patch` follows UniXNU-fuxi main 9c0aa52. With
   `kern.fuxi_prime_rule` = 2 the scheduler also takes the frames that CoreAnimation
   reports for each app (start, end, deadline): a thread that builds them belongs on the

@@ -545,7 +545,7 @@ def main():
     qsh_objects = [qsh_out / 'FuxiSensorsRpc.o', qsh_out / 'FuxiSpuClient.late.o', qsh_out / 'fuxi_sensors.o']
     for name in (
         'SensorsRpc.c', 'SensorsPack.c', 'SensorsSsc.c', 'SensorsPb.c',
-        'SensorsCore.c', 'SensorsFixed.c', 'SensorsOrient.c', 'SensorsHid.c',
+        'SensorsCore.c', 'SensorsFixed.c', 'SensorsHid.c',
         'SensorsCompass.c', 'FuxiSensorsHidLog.c',
     ):
         dst = qsh_out / (Path(name).stem + '.o')

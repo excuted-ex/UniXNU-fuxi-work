@@ -1,0 +1,94 @@
+An offset between phase and contrast that belongs to one scene is not used for the next scenes.
+
+After a lock the driver stores the phase offset at the contrast peak (pd_ref_dac) and every later
+search of the main camera moves by phase alone, corrected by it. Seen on 2 January 2027 (camdbg af
+0): a laptop screen left an offset of -31 DAC; a calculator on a desk was then locked with all 25
+windows asking for 37 to 59 lens steps farther, so the lens focused in front of everything. An offset
+of more than 17 lens steps is no longer kept; the next search measures it again. Host test:
+test_af_reference_of_another_scene fails without the change.
+
+diff --git a/src/QcomCamFocus.c b/src/QcomCamFocus.c
+index d52a5bd..495d15e 100644
+--- a/src/QcomCamFocus.c
++++ b/src/QcomCamFocus.c
+@@ -3265,6 +3265,7 @@ static const AfTuning kAfTele QCOM_CAM_RO_DATA = {
+ #define AF_STABLE_RANGE    45U /* PDAF 0x160: spread of the last three measurements of a steady scene, 0x65750 */
+ #define AF_STABLE_CNT      3U
+ #define AF_ZERO_TOLERANCE  35  /* PdafHuntingPrevent: lens steps between two focus targets, 0x5ec34 */
++#define AF_REF_KEEP_MAX    17  /* Lens steps of the phase offset that later searches may use; seen on the phone: 16 and less, or 36 */
+ #define AF_TRACK_CNT       8U  /* PDStableCheckControl, 0x7e0b0: frames, their range in lens steps, lowest confidence */
+ #define AF_TRACK_RANGE     50
+ #define AF_TRACK_CONF      366U
+@@ -4523,8 +4524,11 @@ int qcom_cam_af_step_hybrid(QcomCamAfState *af, const QcomCamPdafResult *pd,
+             const int moved = iabs32(zero - af->verify_zero_dac) > af_steps_to_dac(af, AF_ZERO_TOLERANCE);
+             af->ref_retry = (!af->ref_retry && af->pd_hist_cnt > 0U && af->verify_zero_dac >= 0 &&
+                              (moved || af->verify_unsettled)) ? 1U : 0U;
++            /* An offset this large is the contrast of another object of that scene, not of the lens. The next search
++             * measures it again instead of focusing every later scene that far in front of its object. */
+             af->pd_ref_ok = (af->pd_hist_cnt == AF_STABLE_CNT && !af->ref_retry && !af->pd_conflict &&
+-                             af->verify_zero_dac >= 0) ? 1U : 0U;
++                             af->verify_zero_dac >= 0 &&
++                             iabs32(af->pd_ref_dac) <= af_steps_to_dac(af, AF_REF_KEEP_MAX)) ? 1U : 0U;
+             af->pd_hist_cnt = 0U;
+         }
+         return 0;
+diff --git a/tests/cam_focus_host.c b/tests/cam_focus_host.c
+index 41d30b0..8aee370 100644
+--- a/tests/cam_focus_host.c
++++ b/tests/cam_focus_host.c
+@@ -1673,6 +1673,47 @@ static void test_hybrid_pdaf_convergence_and_rois(void)
+     free(wcal);
+ }
+ 
++/* Runs the autofocus until the lens rests for 12 frames: phase zero at zero_dac, sharpest picture at peak_dac. */
++static void af_run_scene(QcomCamAfState *af, int32_t zero_dac, int32_t peak_dac)
++{
++    uint16_t next = af->cur_dac;
++    for (uint32_t i = 0U, rest = 0U; i < 200U && rest < 12U; i++) {
++        QcomCamPdafResult pd;
++        memset(&pd, 0, sizeof(pd));
++        pd.valid     = 1;
++        pd.conf_q10  = 900U;
++        pd.conf_min  = 250U;
++        pd.delta_dac = zero_dac - (int32_t)af->cur_dac;
++        const int32_t e = peak_dac - (int32_t)af->cur_dac;
++        af->ae_settled = 1U;
++        (void)qcom_cam_af_step_hybrid(af, &pd, 1000000000ULL / (uint64_t)(2000 + e * e), 256U, &next);
++        rest = (af->phase == QCOM_CAM_AF_LOCKED) ? rest + 1U : 0U;
++    }
++    assert(af->phase == QCOM_CAM_AF_LOCKED);
++}
++
++/* The offset between phase and contrast of one scene must not put the next scene out of focus. */
++static void test_af_reference_of_another_scene(void)
++{
++    QcomCamEepromCal ecal;
++    qcom_cam_eeprom_defaults(&ecal);
++    ecal.af_valid = 1U;
++    ecal.af_inf_dac = 206U;
++    ecal.af_macro_dac = 804U;
++    static const int32_t kOffset[4] = { 27, -27, 8, -8 };
++    for (uint32_t i = 0U; i < 4U; i++) {
++        QcomCamAfState af;
++        qcom_cam_af_init(&af, QCOM_CAM_REAR_MAIN, &ecal);
++        qcom_cam_af_trigger_hybrid(&af, 1);
++        af_run_scene(&af, 463, 463 + kOffset[i]);
++        printf("  offset %d: lock %u ref %d kept %u", (int)kOffset[i], af.cur_dac, (int)af.pd_ref_dac, af.pd_ref_ok);
++        if (kOffset[i] == 8 || kOffset[i] == -8) assert(af.pd_ref_ok == 1U); /* an offset of the lens stays */
++        af_run_scene(&af, 340, 340);
++        printf(", next scene at 340: lock %u\n", af.cur_dac);
++        assert(af.cur_dac >= 340U - 12U && af.cur_dac <= 340U + 12U);
++    }
++}
++
+ int main(void)
+ {
+     test_vcm_ak7314();
+@@ -1682,6 +1723,7 @@ int main(void)
+     test_eeprom_pdaf_lrc_qsc_and_spc_guard();
+     test_cdaf_convergence();
+     test_hybrid_pdaf_convergence_and_rois();
++    test_af_reference_of_another_scene();
+     test_all_27_official_modes_and_fixes();
+     test_gain_formulas_ae_and_lsc();
+     printf("PASS cam_focus_host\n");

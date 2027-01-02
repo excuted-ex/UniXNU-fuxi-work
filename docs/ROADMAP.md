@@ -27,9 +27,9 @@ Written on 2 January. Measure with `kern.fuxi_timed_present` 0, 2, 0 and `kern.f
 
 ## 3. latch102: fewer wakes, less heat at rest
 
-- [ ] **End the sign-in loop of `akd`**: one TLS sign-in per second, 8 % of a core (AppleAuthStore `d2f55f1`). A related loop made the Xiaomi Pad 6 Pro overheat (hhyygg2009 `233be07`). First check in `kern.fuxi_wakes` and the process list whether it runs here.
-- [ ] **Peripheral interrupts to the small cores**, as stock: `armcpu-spi-mask=7` (UniXNU-fuxi `9565ff7`). Ours keep the gold cores awake.
-- [ ] **Orientation and raise-to-wake from the sensor hub** instead of a 25 Hz accelerometer stream that wakes four threads per sample (QcomQshSensors `e8166f6`). May also help the sideways animations; check.
+- [~] **End the sign-in loop of `akd`**: one TLS sign-in per second, 8 % of a core (AppleAuthStore `d2f55f1`). A related loop made the Xiaomi Pad 6 Pro overheat (hhyygg2009 `233be07`). First check in `kern.fuxi_wakes` and the process list whether it runs here.
+- [~] **Peripheral interrupts to the small cores**, as stock: `armcpu-spi-mask=7` (UniXNU-fuxi `9565ff7`). Ours keep the gold cores awake.
+- [~] **Orientation and raise-to-wake from the sensor hub** instead of a 25 Hz accelerometer stream that wakes four threads per sample (QcomQshSensors `e8166f6`). May also help the sideways animations; check.
 - [ ] **Mobile data by interrupt** instead of a look every 20 ms (QcomSdx70Baseband `e177c44`).
 - [ ] **Bluetooth receiver and modem link rest** when idle: 47 of 77 wakes per frame on the Pixel 4 XL (AlkalineDevelopment/hakios-coral `b3641c1`, `56a7082`).
 - [ ] **USB log and flash log threads**: 500 wakes a second from 2 ms steps on the Xiaomi 12 Pro (amethyst8118/UniXNU-zeus `0f31fea`), 320 from usbmuxd on the Xiaomi 17 Pro Max (melvincarroz/ios-hyper `3c5bee1`). Look for the same in our threads.
