@@ -226,3 +226,9 @@ extern "C" int fuxi_camera_set_bw(uint32_t port, uint64_t ab_bytes_per_s, uint64
     (void)port; (void)ab_bytes_per_s; (void)ib_bytes_per_s;
     return -19;
 }
+
+/* The modem driver asks for these through weak imports, which the kernel linker does not accept. There is no interconnect
+ * framework here: no path, and the driver writes the bus clock managers itself, as before. */
+struct fuxi_icc_path;
+extern "C" struct fuxi_icc_path *fuxi_icc_get(const char *, uint16_t, uint16_t, uint32_t) { return nullptr; }
+extern "C" int fuxi_icc_set_bw(struct fuxi_icc_path *, uint32_t, uint32_t) { return -19; }
