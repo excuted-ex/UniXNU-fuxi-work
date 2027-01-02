@@ -582,6 +582,10 @@ void native_legacy_client_observed(IOReturn status, IOUserClient *client) {
     native_legacy_client_checkpoint();
 }
 
+// The reference of GopFramebuffer is weak, but the kernel link needs the symbol (latch101 did not link without it). false: the system
+// renders at the size of the boot framebuffer.
+bool native_legacy_canvas(uint32_t, uint32_t, uint32_t *, uint32_t *) { return false; }
+
 __attribute__((noinline)) bool native_legacy_gop_mapping_observed(IOService *object, IOMemoryMap *mapping, uint32_t width, uint32_t height) {
     if ((uintptr_t)object != native_legacy_object) panic("NativeLegacyDisplay: wrong mapping owner");
     native_legacy_gop_map = (uintptr_t)mapping;

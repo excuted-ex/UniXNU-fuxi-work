@@ -1118,6 +1118,8 @@ out of the shim count; upstreaming individual fixes is optional.
   once a second (AppleAuthStore d2f55f1), and the speaker no longer runs the iPhone
   closed-loop protection that failed 375 times a second. `kern.fuxi_usb_pause` measures on
   battery with the cable in. Not measured here.
+  latch101 did not link: GopFramebuffer 3b5b00c refers to `native_legacy_canvas`, which
+  `package/LegacyDisplayProbe.cpp` now answers with false (size of the boot framebuffer).
   latch105 = latch101 + latch102 + `patches/drivers/fuxi-camera-focus-reference.patch`. A phase
   offset found at the contrast peak of one scene was used for every later scene. On latch100
   (2 January 2027) a laptop screen left -31 DAC and the next object, a calculator on a desk, was
