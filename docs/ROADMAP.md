@@ -58,6 +58,8 @@ For the next image, by expected use:
 - [ ] **Stock GPU speed rule of the secure world**, `msm-adreno-tz` (UniXNU-fuxi `c204971`, `6f3882c`) (code): asked every 10 ms while
   there is work, more than 50 ms busy goes to the top, 80 ms without work to the bottom. It is upstream's default since today; no figures
   given. A third choice next to `kern.fuxi_gpu_governor` 0 and 1.
+  Kerfand-0721/UniXNU-fuxi took it on 2 January (`3b81fc1`, switch `kern.unixnu_gpu_governor`, state `kern.unixnu_gpu_tz`). `5e0b0f5` is needed with it:
+  the level table must be published as a whole 16 KiB page, or the rule reports a failure and the old one runs on. No measurement upstream.
 - [ ] **NativeMetal main `ec57ce5`** (PR 196) (code): passes of one draw and small passes skip the tile memory on the Adreno 740 too, short
   present, fewer barriers in compute, less work at each submit. Ours is 44702e4 on an older base. New and large: try it in an image of its own.
 - [ ] **NativeMetal PR 195** by Kerfand, open: measured on a Xiaomi 13 with iOS 27.0.1, offscreen 1080p 1466 to 2415 frames a second,
@@ -115,6 +117,9 @@ R = shuoYun114/UniXNU-marble, S = SadNutWall/UniXNU-fuxi, KF = Kerfand-0721/UniX
 - [ ] Motion service obeys the report interval (M `4177849`); log service drains the CPU (Z `f514f6a`); noisy background daemons on small cores (N `5874a7b`).
 - [ ] System sleep: wake filter and order (F `09198cd`, `70e7a95`), Wi-Fi radio off in sleep (F `b6f6506`, L `b104f9c`), sound and Bluetooth after sleep (F `8f6604f`),
   mobile data wakes the phone (S `355c68f`), long sleep and wake resets (N `743a71e`).
+  Kerfand-0721/UniXNU-fuxi switched it on for iOS on 2 January (`3b81fc1`: `platform-sleep=1 platform-sleep-votes=1`); ours is on for macOS only. Needs
+  their newer `FuxiSleep.cpp` and its own image: a phone that does not wake is the risk.
+- [ ] Case sensors: a failed reading leaves the old value marked as good (`3b81fc1`, `FuxiAdc5Therm.h`). Small; the case limit itself already drops failed readings here.
 - [ ] Fault to avoid: `gpu-ifpc=1` froze a Xiaomi 13 for 20 s (M `a8e5309`), against M `2086ef7`; fix offered in J `b6c9fa1`. Bluetooth heat (N `ab1370d`).
 - [ ] UFS write booster (R `e482f53`), asynchronous UFS (N `67ea24e`): faster app starts.
 
