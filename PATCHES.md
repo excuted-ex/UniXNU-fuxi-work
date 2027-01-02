@@ -1107,7 +1107,9 @@ out of the shim count; upstreaming individual fixes is optional.
   latch102 (built apart from latch101): fewer wakes at rest. Orientation and raise-to-wake
   come from the sensor hub (QcomQshSensors e8166f67, `kern.fuxi_sensors`), peripheral
   interrupts go to the small cores (`armcpu-spi-mask=7`), akd no longer signs in again
-  once a second (AppleAuthStore d2f55f1). Not measured here.
+  once a second (AppleAuthStore d2f55f1), and the speaker no longer runs the iPhone
+  closed-loop protection that failed 375 times a second. `kern.fuxi_usb_pause` measures on
+  battery with the cable in. Not measured here.
   latch100: `patches/xnu/fuxi-walt-demand.patch` follows UniXNU-fuxi main 9c0aa52. With
   `kern.fuxi_prime_rule` = 2 the scheduler also takes the frames that CoreAnimation
   reports for each app (start, end, deadline): a thread that builds them belongs on the

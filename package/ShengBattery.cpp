@@ -39,6 +39,7 @@ extern "C" {
 }
 
 extern "C" bool sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out) __attribute__((weak_import));
+extern "C" {volatile uint64_t fuxi_usb_pause_until;}   // mach_continuous_time, 0 for off; BootDiagExport.c
 extern "C" volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
 extern "C" volatile uint32_t sheng_gpu_busy_pm __attribute__((weak_import));
 extern "C" volatile int32_t native_fuxi_xo_mc __attribute__((weak_import));
@@ -527,6 +528,18 @@ class AppleSmartBattery : public IOPMPowerSource {
             self->chargeThermalPeriodMs = period;
             sender->setTimeoutMS(period);
         }
+    }
+
+    // kern.unixnu_usb_pause: for a measurement on battery with the cable in. It ends with its time or at 30 %.
+    bool syncUsbPause() {
+        const uint64_t until = __atomic_load_n(&fuxi_usb_pause_until, __ATOMIC_ACQUIRE);
+        if (!until && bm.input_wanted < 0) return false;
+        ShengBatterySnapshot s;
+        sheng_battmgr_snapshot(&bm, &s);
+        const bool on = until && mach_continuous_time() < until && (!s.present || s.percent > 30);
+        if (!on && until) __atomic_store_n(&fuxi_usb_pause_until, UINT64_C(0), __ATOMIC_RELEASE);
+        sheng_battmgr_set_input_suspend(&bm, on ? 1 : 0);
+        return true;
     }
 
     void syncChargeLimit() {
@@ -1071,6 +1084,7 @@ class AppleSmartBattery : public IOPMPowerSource {
     static void refreshAction(OSObject *owner, IOTimerEventSource *sender) {
         AppleSmartBattery *self = OSDynamicCast(AppleSmartBattery, owner);
         if (!self || !self->wasUp) return;
+        if (self->wasUp && !self->systemSleeping && self->syncUsbPause()) self->pump();
         self->syncChargeLimit();
         sheng_battmgr_refresh(&self->bm, ++self->refreshes % kSlowEvery == 0);
         self->handle(BmAnswer);

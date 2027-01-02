@@ -87,6 +87,9 @@ typedef struct {
     uint8_t wls_thermal_tries;
     uint32_t wls_thermal_sets;
     int32_t wls_thermal_result;
+    int8_t input_wanted, input_acked, input_in_flight;     /* input_suspend: 1 the phone runs on its battery with the cable in */
+    uint8_t input_tries;
+    int32_t input_result;
     uint32_t fcc_wanted, fcc_acked, fcc_in_flight;
     uint8_t fcc_tries;
     uint32_t fcc_sets;
@@ -142,6 +145,8 @@ void sheng_battmgr_set_charge_limit(ShengBattmgr *b, uint32_t limit_pct);
 uint32_t sheng_battmgr_thermal_level_max(const ShengBattmgr *b);
 void sheng_battmgr_set_thermal_level(ShengBattmgr *b, int level);
 void sheng_battmgr_set_wls_thermal_level(ShengBattmgr *b, int level);
+/* qti_battery_charger.c input_suspend_store: the charger stops drawing from the cable, or draws from it again. */
+void sheng_battmgr_set_input_suspend(ShengBattmgr *b, int on);
 void sheng_battmgr_set_fcc_ua(ShengBattmgr *b, uint32_t fcc_ua);
 int sheng_battmgr_busy(const ShengBattmgr *b);
 uint32_t sheng_battmgr_enable_request(uint8_t out[SHENG_BATTMGR_ENABLE_BYTES]);
