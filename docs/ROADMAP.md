@@ -67,6 +67,17 @@ Later:
 - [ ] **OpenGL ES in apps** (NativeMetal `808e847`, `6bcf9a4`, `d7a4bb8`, `75570f5`): upside down, black or wrongly coloured pictures.
 - [ ] **Speaker through the stock graph** is in upstream's main now (`8bc506d`, `080ebdd`, `a9a5920`), **haptics** too; Kerfand took the
   haptics back (`3cbfbc6`).
+- [ ] **Load of the wallpaper service**: measured here on latch105, 2 January, on, off, on: late frames in Control Center 7.7, 3.4, 6.9 %,
+  the difference on the GPU side; Settings 2.7, 2.2, 2.6 %; Weather 18.1, 16.9, 17.5 %. Keep the wallpaper, find what it makes the GPU draw.
+- [ ] **Touch polled less often at rest** (AizawaHikaru233/UniXNU-dada-ios27 `1cd7b80`, Xiaomi 15): 4, 12, then 25 ms; kernel at rest 5.3 to
+  1.6 % of the CPU there, together with other changes. First check whether our touch driver polls at all.
+- [ ] **16-bit address space numbers** (same commit; +15 to 17 % in three CPU tests there, other chip). UniXNU-enuma put it off. Check the chip first.
+- [ ] **Scheduler, storage and GPU wake races** (UniXNU-nuwa `0b37216`, `a1537f8`, `db18732`, `4b77de5`, `5b5a120`, `a769f39`): same chip,
+  iOS 18; Control Center there 0 to 1 late frames in a test. Read the code of each piece before taking it.
+- [ ] **Large USB transfers** (melvincarroz/ios-hyper `4a89a10`, `974cc10`), **HEVC capabilities** (QcomIris PR 8, open), **Wi-Fi signal
+  bounds for joining by itself** (UniXNU-socrates `60b2a7b`).
+- [ ] **Modem keeps its service at a cold start and a SIM change** (GIT-LINCC/nx789j-hakios-ios26 `264dbc0`, `b758948`, other modem): compare
+  only if the SIM test of latch106 shows lost service.
 - [x] The Weather fault of the Xiaomi 13 Pro (`70394ec`, a lost register in jump tables): our build tool already leaves jump tables alone.
 
 ## 1. Measure latch100
