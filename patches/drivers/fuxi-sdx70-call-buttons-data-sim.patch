@@ -1,0 +1,210 @@
+diff --git a/commcenter/MarbleDds.inc b/commcenter/MarbleDds.inc
+index 1e323db..ab82701 100644
+--- a/commcenter/MarbleDds.inc
++++ b/commcenter/MarbleDds.inc
+@@ -15,6 +15,8 @@ struct MdState {
+     unsigned host,hostGeneration,hostDeadline,requested,current;
+     uint16_t txn,hostTxn;
+     bool ack,ind;
++    bool setting;                     // the open request is our own SET, not a GET
++    unsigned only,onlySince,onlyTries;
+ };
+ static MdState md;
+ static uint16_t mdSequence;
+@@ -55,6 +57,7 @@ static unsigned mdTarget(unsigned now) {
+ }
+ static void mdRefresh() {
+     md.next=md.deadline=md.validUntil=0;
++    md.setting=false;
+     native_xigua_dds[4]=0;
+ }
+ static void mdFinish(unsigned error) {
+@@ -114,22 +117,49 @@ static void mdObserve(const cbq_result &r,unsigned peer,const uint8_t *p,unsigne
+     }
+     if (md.ack && md.ind) mdRefresh();
+ }
++// The modem starts with SIM 1 as its data SIM. CommCenter chooses once, and a choice that comes before the card is
++// ready is refused in mdHost, so with a card in tray 2 alone no data call ever started. When the data SIM has no card
++// and the other one has had service for ten seconds, choose that one here. CommCenter's own later choice still wins.
++constexpr unsigned kMdOnlyMs=10000,kMdOnlyTries=5;
++static bool mdChooseOnly(unsigned reported,unsigned now) {
++    const unsigned other=3-reported;
++    if (md.requested || mdBusy() || mdCookie(reported) || !mdReady(other)) {md.onlySince=0;return false;}
++    if (!md.onlySince || md.only!=other) {md.only=other;md.onlySince=now?now:1;return false;}
++    if (now-md.onlySince<kMdOnlyMs || md.onlyTries>=kMdOnlyTries) return false;
++    uint8_t req[21];
++    if (!++mdSequence) ++mdSequence;
++    cbd_request(req,mdSequence,mdSet,14);
++    cbd_tlv_u32(req+7,14,1,other);
++    cbd_tlv_u32(req+14,7,0x10,1); // temporary: the modem keeps its stored choice
++    if (!bb_queue_tx(md.local,md.node,md.peer,req,sizeof req)) return false;
++    md.txn=mdSequence;md.setting=true;md.deadline=now+3000;
++    md.onlySince=now?now:1;++md.onlyTries;
++    printf("[sdx70] data SIM %u has no card, choosing SIM %u (try %u)\n",reported,other,md.onlyTries);
++    return true;
++}
+ static bool mdReply(const cbq_result &r,unsigned peer,const uint8_t *p,unsigned n) {
+     if (!native_xigua_dds[0] || r.service!=mdService || r.local_port!=md.local) return false;
+     const unsigned now=bb_now_ms();
+     if (!md.deadline || int32_t(now-md.deadline)>=0 || md.epoch!=bb_native_control.epoch ||
+         r.node!=md.node || peer!=md.peer || !mdOwns(md.local,md.generation,true) ||
+-        n<7 || p[0]!=2 || cbd_rd16(p+1)!=md.txn || cbd_rd16(p+3)!=mdGet) return true;
++        n<7 || p[0]!=2 || cbd_rd16(p+1)!=md.txn || cbd_rd16(p+3)!=(md.setting?mdSet:mdGet)) return true;
+     auto *v=native_xigua_dds;
+     md.deadline=0;md.next=now+1500;
+     const auto *result=mwds_unique(p,n)?mwds_field(p,n,2,4):nullptr;
++    if (md.setting) {
++        md.setting=false;
++        const unsigned error=result?(cbd_rd32(result)?cbd_rd16(result+2):0):EPROTO;
++        v[5]=error;
++        printf("[sdx70] data SIM %u answer error=%u\n",md.only,error);
++        return true; // the next GET tells which SIM the modem uses
++    }
+     if (!result || cbd_rd32(result)) {v[5]=result?cbd_rd16(result+2):EPROTO;return true;}
+     const auto *f=mwds_field(p,n,0x10,4),*type=mwds_field(p,n,0x11,4);
+     const unsigned sub=f?cbd_rd32(f):0;
+     if ((sub!=1 && sub!=2) || (type && cbd_rd32(type)>1)) {v[5]=EPROTO;return true;}
+     ++v[2];v[3]=sub;v[5]=0;v[17]=type?1+cbd_rd32(type):0;
+     const auto cookie=mdCookie(sub);
+-    if (!cookie) return true;
++    if (!cookie) {(void)mdChooseOnly(sub,now);return true;}
+     if (md.requested) {
+         if (!md.ack || !md.ind || sub!=md.requested || cookie!=md.requestedCookie ||
+             !mdOwns(md.host,md.hostGeneration,false) || int32_t(now-md.hostDeadline)>=0) return true;
+@@ -161,7 +191,7 @@ static void mdPoll(unsigned now,bool admitted) {
+     if (md.requested && !(md.ack && md.ind)) return;
+     if (md.deadline) {
+         if (int32_t(now-md.deadline)<0) return;
+-        ++v[18];md.deadline=0;v[5]=ETIMEDOUT;
++        ++v[18];md.deadline=0;md.setting=false;v[5]=ETIMEDOUT;
+     }
+     if (md.next && int32_t(now-md.next)<0) return;
+     uint8_t req[7];
+diff --git a/commcenter/coachz_baseband.cpp b/commcenter/coachz_baseband.cpp
+index 9bda728..823537c 100644
+--- a/commcenter/coachz_baseband.cpp
++++ b/commcenter/coachz_baseband.cpp
+@@ -591,6 +591,24 @@ static void bb_esim_step(void)
+ extern "C" { volatile uint32_t native_xigua_mfse[8]; }
+ 
+ // A private request the bridge answers itself: 1 when it did.
++// Apple's AUDIO service (0xe1), which this modem does not have. VirtualAudio.plugin waits up to 2 s, for every route change of a call,
++// until CommCenter confirms the sample rate; CommCenter confirms on the answer to message 0x31. The mute button is message 0x3b.
++constexpr uint32_t BB_SVC_AUDIO = 0xe1u, BB_AUDIO_PATH = 0x27u, BB_AUDIO_RATE_SWITCHED = 0x31u, BB_AUDIO_MUTE = 0x3bu;
++
++static int bb_audio_answer(uint32_t channel, const struct cbq_result &r, const uint8_t *sdu, uint32_t message)
++{
++  static uint32_t seen;
++  if (message != BB_AUDIO_PATH && message != BB_AUDIO_RATE_SWITCHED && message != BB_AUDIO_MUTE) return 0;
++  uint32_t len = 0;
++  const uint8_t *v = cbq_tlv(sdu + CBQ_SDU_HDR, cbq_rd16(sdu + 5), 0x01u, &len);
++  const unsigned value = v && len ? v[0] : 0xffu;
++  if (message == BB_AUDIO_MUTE && value <= 1u) qcom_sdx70_voice_mic_mute(value == 1u);
++  const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, 0, nullptr, 0, bb_out, BB_FRAME_MAX);
++  if (n) bb_push(channel, bb_out, n);
++  if (seen++ < 64u) printf("COACHZ audio: message 0x%x value %u answered\n", message, value);
++  return 1;
++}
++
+ static int bb_private_answer(uint32_t channel, const struct cbq_result &r, const uint8_t *sdu)
+ {
+   const uint32_t message = (uint32_t)(sdu[3] | sdu[4] << 8);
+@@ -601,6 +619,7 @@ static int bb_private_answer(uint32_t channel, const struct cbq_result &r, const
+     bb_push(channel,bb_out,n);
+     return 1;
+   }
++  if (r.service == BB_SVC_AUDIO) return bb_audio_answer(channel, r, sdu, message);
+   if (r.service == CBE_SVC_VINYL) {
+     const uint32_t n = bb_esim_in && bb_esim_resp ?
+       cbe_host(&bb_esim, r.channel, r.cid, sdu, r.len, bb_out, BB_FRAME_MAX, bb_now_ms()) :
+diff --git a/ims/QcomSystemCall.inc b/ims/QcomSystemCall.inc
+index ba4bd79..2194928 100644
+--- a/ims/QcomSystemCall.inc
++++ b/ims/QcomSystemCall.inc
+@@ -26,6 +26,12 @@ extern "C" void qcom_sdx70_set_voice_callbacks(const struct qcom_sdx70_voice_cal
+     else gVoiceCallbacks = {};
+ }
+ 
++static void qcom_sdx70_voice_mic_mute(bool muted)
++{
++    if (gVoiceCallbacks.on_mic_mute)
++        gVoiceCallbacks.on_mic_mute(gVoiceCallbacks.context, muted);
++}
++
+ extern "C" bool qcom_sdx70_voice_local_active(uint64_t value) {
+     return value && __atomic_load_n(&mvLocal, __ATOMIC_ACQUIRE) == value;
+ }
+diff --git a/include/QcomSdx70Baseband.h b/include/QcomSdx70Baseband.h
+index 8746c41..4efc776 100644
+--- a/include/QcomSdx70Baseband.h
++++ b/include/QcomSdx70Baseband.h
+@@ -96,6 +96,8 @@ struct qcom_sdx70_voice_callbacks {
+     void (*on_early_media)(void *ctx, uint64_t packed_call, unsigned sub, uint32_t vsid, bool active);
+     void (*on_call_grant)(void *ctx, uint64_t packed_call, unsigned sub, uint32_t vsid);
+     void (*on_call_end)(void *ctx);
++    /* The mute button of a call, as CommCenter tells the modem. Must only queue: it runs under the baseband lock. */
++    void (*on_mic_mute)(void *ctx, bool muted);
+ };
+ 
+ /* Unified GNSS LOC (QMI service 0x10) callbacks sharing the modem QRTR worker thread. */
+diff --git a/userspace/QcomCellularAgent.mm b/userspace/QcomCellularAgent.mm
+index 7569f2e..02ea8a4 100644
+--- a/userspace/QcomCellularAgent.mm
++++ b/userspace/QcomCellularAgent.mm
+@@ -406,6 +406,36 @@ static void observeRadio(const MarbleCellConfig &c, MarbleCellReport &r, const c
+     else { r.ct_status = error; next = r.reads + 25; }
+ }
+ 
++// The mute button of a call. CommCenter keeps the state, asks a driver this modem does not have, and then posts
++// kCTEventVoiceMuteStatusChange with the value under kCTAudioVoiceMuteStatus. The microphone is opened by the audio DSP,
++// so the kernel has to close it.
++static void onTelephonyEvent(CFNotificationCenterRef, void *, CFStringRef, const void *, CFDictionaryRef info) {
++    if (!info || CFGetTypeID(info) != CFDictionaryGetTypeID()) return;
++    const void *value = CFDictionaryGetValue(info, CFSTR("kCTAudioVoiceMuteStatus"));
++    if (!value || CFGetTypeID(value) != CFBooleanGetTypeID()) return;
++    int muted = CFBooleanGetValue(static_cast<CFBooleanRef>(value)) ? 1 : 0;
++    int rc = 0;
++    for (int i = 0; i < 20; ++i) { // EBUSY while the command queue of the audio worker is full
++        rc = sysctlbyname("kern.fuxi_call_mute", nullptr, nullptr, &muted, sizeof muted) ? errno : 0;
++        if (rc != EBUSY) break;
++        usleep(10000);
++    }
++    char msg[96];
++    snprintf(msg, sizeof msg, "[qcom-cellular] call mute=%d rc=%d\n", muted, rc);
++    logLine(msg);
++}
++
++static void observeMute() {
++    using GetFn = CFNotificationCenterRef (*)(void);
++    using AddFn = void (*)(CFNotificationCenterRef, const void *, CFNotificationCallback, CFStringRef, const void *,
++                           CFNotificationSuspensionBehavior);
++    const auto get = reinterpret_cast<GetFn>(dlsym(RTLD_DEFAULT, "CTTelephonyCenterGetDefault"));
++    const auto add = reinterpret_cast<AddFn>(dlsym(RTLD_DEFAULT, "CTTelephonyCenterAddObserver"));
++    const CFNotificationCenterRef center = get && add ? get() : nullptr;
++    if (center) add(center, nullptr, onTelephonyEvent, nullptr, nullptr, CFNotificationSuspensionBehaviorDeliverImmediately);
++    logLine(center ? "[qcom-cellular] watching the call mute button\n" : "[qcom-cellular] no telephony center, mute button stays without effect\n");
++}
++
+ int main(int argc, char **argv) {
+     signal(SIGPIPE, SIG_IGN);
+     if (argc == 2 && !strcmp(argv[1], "--radio")) return radioReport();
+@@ -462,6 +492,7 @@ int main(int argc, char **argv) {
+             restartCommCenterIfRunning();
+         }
+     }
++    observeMute();
+     Store s = nullptr;
+     NSDictionary *values = nil;
+     int retry = 0;
+@@ -507,6 +538,10 @@ int main(int argc, char **argv) {
+             observeRadio(c, r, argv[0]);
+             reportConfig(r);
+         }
+-        sleep(1);
++        // One second as before, but with the run loop served for the telephony center.
++        const CFAbsoluteTime until = CFAbsoluteTimeGetCurrent() + 1.0;
++        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0, false);
++        const CFTimeInterval left = until - CFAbsoluteTimeGetCurrent();
++        if (left > 0 && left <= 1.0) usleep(useconds_t(left * 1e6));
+     }
+ }

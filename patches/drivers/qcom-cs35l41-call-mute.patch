@@ -1,0 +1,79 @@
+diff --git a/include/QcomFuxiAudioRt.h b/include/QcomFuxiAudioRt.h
+index f6c7ef4..396eb34 100644
+--- a/include/QcomFuxiAudioRt.h
++++ b/include/QcomFuxiAudioRt.h
+@@ -315,6 +315,7 @@ typedef struct {
+     bool voice_tx_open;
+     bool voice_tx_started;
+     bool voice_mic_muted;
++    bool voice_user_muted;            /* mute button, kept from ringing until the call ends */
+     uint8_t voice_volume_plus1;       /* call volume level 0..5 plus one; 0 = not set, default level */
+ 
+     /* Deduplicated WCD9385 hardware mic state */
+diff --git a/src/QcomFuxiAudioRt.c b/src/QcomFuxiAudioRt.c
+index 8f77f16..fbf8e4b 100644
+--- a/src/QcomFuxiAudioRt.c
++++ b/src/QcomFuxiAudioRt.c
+@@ -959,6 +959,7 @@ int qcom_fuxi_audio_voice_set_phase(QcomFuxiAudioRt *rt, QcomVoicePhase phase,
+         if (rc != 0) return rc;
+         rt->voice_phase = VOICE_PHASE_IDLE;
+         rt->voice_mic_muted = false;
++        rt->voice_user_muted = false;
+         qcom_voice_ringback_reset(&rt->ringback);
+         sync_atomic_mirrors(rt);
+         if (rt->amps && (rt->active_ep_mask & (QCOM_FUXI_EP_SPEAKER | QCOM_FUXI_EP_RECEIVER)) == 0u) {
+@@ -1154,10 +1155,8 @@ int qcom_fuxi_audio_voice_set_phase(QcomFuxiAudioRt *rt, QcomVoicePhase phase,
+         }
+ 
+         if (want_tx) {
+-            /* Preserve user mute state if already in DUPLEX on the same graph. */
+-            if (prev_phase != VOICE_PHASE_DUPLEX) {
+-                rt->voice_mic_muted = false;
+-            }
++            /* The mute button counts from ringing on, and across a route change. */
++            rt->voice_mic_muted = rt->voice_user_muted;
+             rc = set_mic_hw(rt, !rt->voice_mic_muted,
+                             rt->voice_mic_muted ? 0u : mic_mask_for_voice_route(route));
+             VOICE_PHASE_FAIL(rc);
+@@ -1219,9 +1218,10 @@ int qcom_fuxi_audio_voice_set_route(QcomFuxiAudioRt *rt, QcomVoiceRoute route) {
+ 
+ int qcom_fuxi_audio_voice_set_mic_mute(QcomFuxiAudioRt *rt, bool muted) {
+     if (!rt) return QCOM_FUXI_ERR_INVALID;
++    rt->voice_user_muted = muted;
++    if (rt->voice_phase != VOICE_PHASE_DUPLEX) return 0;
+     rt->voice_mic_muted = muted;
+     sync_atomic_mirrors(rt);
+-    if (rt->voice_phase != VOICE_PHASE_DUPLEX) return 0;
+     return set_mic_hw(rt, !muted, muted ? 0u : mic_mask_for_voice_route(rt->voice_route));
+ }
+ 
+diff --git a/tests/test_cs35l41_audio.c b/tests/test_cs35l41_audio.c
+index 0ad7bb9..3cef628 100644
+--- a/tests/test_cs35l41_audio.c
++++ b/tests/test_cs35l41_audio.c
+@@ -569,6 +569,25 @@ static void test_normal_pcm_and_voice_vcpm(void) {
+     assert(qcom_fuxi_audio_voice_set_volume(&rt, 1u) == 0 && tr.count == 1u);
+     assert(qcom_fuxi_audio_voice_set_volume(&rt, 9u) == 1 && tr.count == 2u && rt.voice_volume_plus1 == 6u);
+ 
++    /* 4c. The mute button before the answer: kept for the connected call, forgotten when the call ends. */
++    {
++        QcomFuxiAudioRt keep = rt;
++        MockTransport keep_tr = tr;
++        MockHw keep_hw = hw;
++        assert(qcom_fuxi_audio_voice_set_mic_mute(&rt, true) == 0);
++        assert(qcom_fuxi_audio_voice_set_phase(&rt, VOICE_PHASE_DUPLEX, 0u, QCOM_VOICE_ROUTE_HANDSET) == 0);
++        assert(rt.voice_mic_muted && !tr.mic_enabled);
++        assert(qcom_fuxi_audio_voice_set_mic_mute(&rt, false) == 0);
++        assert(!rt.voice_mic_muted && tr.mic_enabled && tr.mic_mask == QCOM_FUXI_MIC_MASK_ENDFIRE);
++        assert(qcom_fuxi_audio_voice_set_mic_mute(&rt, true) == 0);
++        assert(qcom_fuxi_audio_voice_set_phase(&rt, VOICE_PHASE_IDLE, 0u, QCOM_VOICE_ROUTE_HANDSET) == 0);
++        assert(qcom_fuxi_audio_voice_set_phase(&rt, VOICE_PHASE_DUPLEX, 0u, QCOM_VOICE_ROUTE_HANDSET) == 0);
++        assert(!rt.voice_mic_muted && tr.mic_enabled);
++        rt = keep;
++        tr = keep_tr;
++        hw = keep_hw;
++    }
++
+     /* 5. DUPLEX on SIM 1 (handset) -> RX + TX running, WCD9385 AMIC1 auto-enabled even with EP_MIC=0 */
+     tr.count = 0u;
+     assert(qcom_fuxi_audio_voice_set_phase(&rt, VOICE_PHASE_DUPLEX, 0u, QCOM_VOICE_ROUTE_HANDSET) == 0);

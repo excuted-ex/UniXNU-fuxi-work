@@ -228,8 +228,14 @@ jobs:
       - name: patch QcomSdx70Baseband call sound, 5G switch and later upstream fixes
         run: git -C device/drivers/QcomSdx70Baseband apply --verbose "$PWD/device/patches/drivers/fuxi-sdx70-calls.patch"
 
+      - name: patch QcomSdx70Baseband sound confirmation, mute button and the SIM for mobile data
+        run: git -C device/drivers/QcomSdx70Baseband apply --verbose "$PWD/device/patches/drivers/fuxi-sdx70-call-buttons-data-sim.patch"
+
       - name: Apply the call volume change to QcomCs35l41Audio
         run: git -C device/drivers/QcomCs35l41Audio apply --verbose "$PWD/device/patches/drivers/qcom-cs35l41-call-volume.patch"
+
+      - name: patch QcomCs35l41Audio to keep the mute button through a call
+        run: git -C device/drivers/QcomCs35l41Audio apply --verbose "$PWD/device/patches/drivers/qcom-cs35l41-call-mute.patch"
 
       - name: patch FuxiFtsTouch report rate switch
         run: git -C device/drivers/FuxiFtsTouch apply --verbose "$PWD/device/patches/drivers/fuxi-fts-touch-report-rate.patch"

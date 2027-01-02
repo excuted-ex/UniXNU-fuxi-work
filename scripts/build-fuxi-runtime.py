@@ -453,7 +453,7 @@ def build_cellular_agent(device, work, pagesize, request=None):
         'platform-application': True,
         'com.apple.SystemConfiguration.SCDynamicStore-write-access': True,
         'com.apple.coretelephony.Identity.get': True,
-        'com.apple.CommCenter.fine-grained': ['spi'],
+        'com.apple.CommCenter.fine-grained': ['spi', 'phone'],
     }))
     run('codesign', '--force', '--sign', '-', '--pagesize', str(pagesize),
         '--digest-algorithm', 'sha256', '--identifier', 'org.unixnu.fuxi.cellular',

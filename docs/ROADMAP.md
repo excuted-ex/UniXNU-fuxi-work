@@ -235,6 +235,15 @@ Written on 2 January. Measure with `kern.fuxi_timed_present` 0, 2, 0 and `kern.f
 - [ ] **Fingerprint**: UniXNU-fuxi pull request 132 (7,018 lines), panel spot QcomDsiDcsDisplay pull request 18. No driver here yet.
 - [ ] **Modem and network, next after latch105 is merged**: start without a SIM and the CommCenter state, then registration, data and SMS with a SIM. QcomSdx70Baseband fixes missing here: `ab69e26`, `f7d03b1`, `29531ac`, `108498d`; they need a cherry-pick, the pin `c6750ce` holds call fixes of its own.
 - [ ] **Call audio**: QMI service 0x42 tells the modem that the audio DSP is up, and the DSP that the modem is up. Neither side is announced here (UniXNU-socrates `605106a`). Then the 4G/5G switch (NAS 0x0033), the speaker button and the microphone gain.
+- [~] **Call sound and buttons** (latch108c, not run yet): own voice (TX decimators 1 and 3), volume keys, mute button, answers to Apple's AUDIO
+  service for the 2.0 s wait of VirtualAudio.plugin at a speaker change. Not proven that CommCenter sends that request here; the kernel log line
+  `COACHZ audio: message 0x31` of the first call shows it.
+- [~] **Mobile data with the card in slot 2** (latch108c, not run yet): the modem keeps the empty slot 1 for data, so the bearer never starts.
+  `[fuxi-data]` lists every condition every 10 s.
+- [ ] **Apple's noise suppression and microphone modes** (Voice Isolation, Wide Spectrum). Cellular calls go from the microphone to the modem on the
+  audio DSP with Qualcomm's own voice processing (graph of the stock firmware); Apple's modes do not touch that sound. They need the call sound as
+  PCM through iOS. WhatsApp and FaceTime use Apple's processing; whether the modes appear and work there is not checked.
+- [ ] **Rest of the call screens**: indicator of a minimised call and the way back, screen off at the ear, hang up from both sides, incoming call, SMS.
 - [ ] **Calls over 4G and 5G**: Redmi K60 Pro, huoxk/UniXNU-socrates `a580c63`, `a670e58`, `53d080b`, `605106a`; signal bars QcomSdx70Baseband `ab69e26`. Needs a SIM card in the phone.
 - [ ] **GPS**: UniXNU-fuxi `58aa8ac`, `0b78d51`, `f551014`.
 - [ ] **67 W charging**: pull request 133, or UniXNU-fuxi `6a547b3`. Ask the owner first; charging faults can damage the battery.

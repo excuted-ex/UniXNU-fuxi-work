@@ -181,6 +181,24 @@ SYSCTL_PROC(_kern, OID_AUTO, fuxi_usb_pause, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_
 // 1 = keep the first frame of a movement for one more vblank, so that later frames have one period in reserve (PresentHold.h).
 extern volatile unsigned fuxi_present_hold_on __attribute__((weak_import));
 extern volatile unsigned fuxi_present_holds __attribute__((weak_import));
+// kern.fuxi_call_mute: 1 mutes the microphone of a phone call, 0 opens it. Reads back the last value written.
+extern int fuxi_audio_call_mute(int muted) __attribute__((weak_import));
+static int g_call_mute;
+static int fuxi_sysctl_call_mute SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    int v = g_call_mute;
+    const int error = sysctl_handle_int(oidp, &v, 0, req);
+    if (error || !req->newptr) return error;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    if (!&fuxi_audio_call_mute) return ENOENT;
+    if (fuxi_audio_call_mute(v != 0) != 0) return EBUSY;
+    g_call_mute = v != 0;
+    return 0;
+}
+static const char d_call_mute[] BDE_DC = "microphone of a phone call muted";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_call_mute, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_call_mute, "I", d_call_mute);
+
 static int fuxi_sysctl_present_hold SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
     if (!&fuxi_present_hold_on) return ENOENT;

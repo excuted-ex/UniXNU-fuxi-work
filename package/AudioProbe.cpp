@@ -2410,15 +2410,27 @@ void voiceOnCallEnd(void *) {
     IOLog("[fuxi-voice] cb call_end\n");
     (void)qcom_fuxi_audio_post_voice_call_end(&gAudio.rt);
 }
+int audioCallMute(bool muted) {
+    if (!gAudioPtr || !__atomic_load_n(&gAudio.serving, __ATOMIC_ACQUIRE)) return -1;
+    IOLog("[fuxi-voice] mute button %d\n", muted ? 1 : 0);
+    return qcom_fuxi_audio_post_voice_mic_mute(&gAudio.rt, muted);
+}
+void voiceOnMicMute(void *, bool muted) { (void)audioCallMute(muted); }
 const struct qcom_sdx70_voice_callbacks kVoiceCallbacks = {
     .context = nullptr,
     .on_local_ringback = voiceOnLocalRingback,
     .on_early_media = voiceOnEarlyMedia,
     .on_call_grant = voiceOnCallGrant,
     .on_call_end = voiceOnCallEnd,
+    .on_mic_mute = voiceOnMicMute,
 };
 
 }  // namespace
+
+// The mute button of a call (kern.fuxi_call_mute, written by fuxi-cellular when CommCenter reports a change).
+extern "C" int fuxi_audio_call_mute(int muted) {
+    return audioCallMute(muted != 0);
+}
 
 extern "C" const struct qcom_sdx70_voice_callbacks *fuxi_audio_voice_callbacks(void) {
     return &kVoiceCallbacks;
