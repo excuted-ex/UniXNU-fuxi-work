@@ -6,6 +6,36 @@ What to do next, in order, and where each piece comes from. Written on 2 January
 
 State: `[ ]` open, `[~]` built but not measured, `[x]` done, `[-]` dropped.
 
+## 0. Full reading of Kerfand-0721/UniXNU-fuxi (2 January 2027)
+
+Every file, patch, boot argument, driver pin and side branch of its `main` (`596ca63`) was compared with ours. The pieces that are
+not listed in the steps below:
+
+- [ ] **Stock CPU speed rules** (`49a733b`, `61e4a4f`, `a2651a1`, `FuxiCpuDcvs.h`). Ours asks for 1.5 times the load, goes to the top from
+  70 % busy and holds the big cores at 75 and 60 % (100 % with the GPU at 25 % or more) for 1 s after each touch. Stock asks for 1.25 times
+  the load, and a touch raises only the small cores, for 100 ms; 1.0 GHz for the others while a list scrolls. Upstream gives no power
+  figure. Lower floors alone were within the noise here (latch75), so this needs a switch and a measurement of power and late frames.
+- [ ] **Stock GPU speed rule**: `kern.fuxi_gpu_governor=1` is in our images, off and never measured. Upstream: Weather at rest 3.75 to 3.36 W.
+  No build needed.
+- [ ] **GPU held high after a touch**: `gpu-dcvs-boost-ms=100` there, 1000 here.
+- [ ] **Prime core while scrolling**: thresholds 35 and 10 % (stock scroll hint) there, fixed 95 and 85 here.
+- [ ] **Cache cleaning of large buffers by address** (`fuxi-dcache-by-address.patch`). Buffers of the size of the L3 or more are cleaned on
+  the calling CPU only here: a candidate for damaged photos and 4K frames.
+- [ ] **CommCenter without an eSIM**: two text fixups (`CommCenter` 0x1792224 and 0x911e44); without them SpringBoard and the Cellular page
+  can wait for ever. Check in the SIM test of latch106.
+- [ ] **Voltage and sleep counters of the chip** (`FuxiSleepStats.cpp`, `kern.unixnu_soc_sleep`): which part keeps the phone awake.
+- [ ] **Kernel log that survives a reset** (`fuxi-log-tap.patch`, `BootLog.c`): recovery shows it as pstore.
+- [ ] **Counters of one thread** (`kern.unixnu_pmu`): cycles, misses and stalls of a slow thread.
+- [ ] **Stop only the Weather wallpaper** (`disable-execs=WeatherPoster`) if it ever stops the phone; the others stay.
+- [ ] **Our launchd environment workarounds** of latch24 are gone there: test whether they still help.
+- [ ] **Tap to wake, raise to wake, automatic brightness, performance slider in Settings** (`FuxiDisplayWake.m`).
+- [ ] **Lock-screen passcode in software** (`FuxiPasscode.m`): no Secure Enclave behind it, so it protects little.
+- [ ] **HDR video output as 10 bit RGB** (`CA_HDR_OUTPUT_PIXEL_FORMAT`) and an EDR headroom of 1.0 (QcomDsiDcsDisplay `1088e22`, `7584ddd`):
+  otherwise HDR video is converted by the CPU and clips to white.
+- [ ] **QcomIris: 21 commits missing here**, all about photos and video (see step 7). Most were written without a run on a phone.
+- [ ] **NPU** (`cdsp=1 native-ane=1`): off there; its daemon is not in the repository.
+- [ ] **Shader compiler fast path** (`ir3-fuxi-tight-sy-icache-fastopt.patch`) and nine CPU-saving NativeMetal commits.
+
 ## 1. Measure latch100
 
 - [~] **Prime core by frame deadlines**: rule 2 is the default since latch105 (61 to 102 frames a second in use, 2 Jan 2027). Open: its power. Then `kern.fuxi_frame_prime` 0 and 1.
