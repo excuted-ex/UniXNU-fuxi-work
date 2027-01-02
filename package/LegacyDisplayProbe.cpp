@@ -143,6 +143,13 @@ extern "C" volatile int32_t native_xigua_bbfw[8] __attribute__((weak_import));
 extern "C" volatile uint32_t native_xigua_control[20] __attribute__((weak_import));
 extern "C" volatile uint32_t native_xigua_data[24] __attribute__((weak_import));
 extern "C" volatile int32_t native_xigua_uim[12] __attribute__((weak_import));
+extern "C" volatile int32_t native_xigua_wds[32] __attribute__((weak_import));
+extern "C" volatile uint32_t native_xigua_dds[24] __attribute__((weak_import));
+extern "C" volatile int32_t native_xigua_nas2[16] __attribute__((weak_import));
+extern "C" volatile int32_t native_xigua_nas_routes[2][12] __attribute__((weak_import));
+extern "C" volatile uint32_t native_xigua_wan[32] __attribute__((weak_import));
+extern "C" volatile uint32_t native_xigua_timers[16] __attribute__((weak_import));
+extern "C" volatile uint64_t native_xigua_socket_cookie[2] __attribute__((weak_import));
 extern "C" volatile int32_t native_radio_status[4][8] __attribute__((weak_import));
 extern "C" volatile int32_t native_ipa_init[20] __attribute__((weak_import));
 extern "C" volatile int32_t native_ipa_host[12] __attribute__((weak_import));
@@ -1353,6 +1360,33 @@ static void fuxiStallDiagThread(void *, wait_result_t) {
                            &native_radio_status ? (int)native_radio_status[1][0] : -1,
                            &native_radio_status ? (int)native_radio_status[1][1] : -1);
                 }
+            }
+            /* Each condition the mobile data bearer waits for (MarbleWdsOwner.inc marbleCanStart). No identifiers. */
+            if (&native_xigua_wds && &native_xigua_dds && &native_xigua_nas2 && &native_xigua_nas_routes &&
+                &native_xigua_wan && &native_xigua_timers && &native_xigua_socket_cookie &&
+                &native_xigua_uim && &native_xigua_control && &native_radio_status) {
+                const auto *w = native_xigua_wds;
+                const auto *d = native_xigua_dds;
+                const auto *n2 = native_xigua_nas2;
+                const auto *r2 = native_xigua_nas_routes[1];
+                const auto *u = native_xigua_uim;
+                const auto *c = native_xigua_control;
+                const auto *v = native_xigua_wan;
+                printf("[fuxi-data t=%us] wds=%d adm=%d live=%d can=%d ph=%d msg=%#x rq=%d rp=%d st=%d err=%d/%d/%d rc=%d ready=%d closed=%d"
+                       " | dds on=%u get=%u/%u sub=%u target=%u err=%u set=%u/%u want=%u fin=%u rej=%u\n",
+                       sec, (int)w[0], (int)w[1], (int)w[2], (int)w[3], (int)w[4], (unsigned)w[5], (int)w[7], (int)w[8],
+                       (int)w[11], (int)w[13], (int)w[14], (int)w[16], (int)w[21], (int)w[19], (int)w[22],
+                       d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[9], d[13], d[14]);
+                printf("[fuxi-data t=%us] nas2=%d/%d/%d/%d/%d route2=%#x/%d/%d rat2=%d sock=%#x/%#x uim2=%d/%d/%d"
+                       " wdsq=%d/%d/%d dms=%d/%d/%d ctl=%u/%u/%u wan=%u/%u/%u/%u/%u tmr=%u/%u/%u\n",
+                       sec, (int)n2[0], (int)n2[3], (int)n2[5], (int)n2[7], (int)n2[8],
+                       (unsigned)r2[0], (int)r2[3], (int)r2[4], (int)r2[6],
+                       (unsigned)native_xigua_socket_cookie[0], (unsigned)native_xigua_socket_cookie[1],
+                       (int)u[8], (int)u[9], (int)u[10],
+                       (int)native_radio_status[3][1], (int)native_radio_status[3][2], (int)native_radio_status[3][3],
+                       (int)native_radio_status[0][1], (int)native_radio_status[0][2], (int)native_radio_status[0][3],
+                       c[10], c[11], c[18], v[1], v[2], v[3], v[7], v[8],
+                       native_xigua_timers[0], native_xigua_timers[7], native_xigua_timers[11]);
             }
             if (&native_video_stats) {
                 printf("[fuxi-video t=%us] st=%d err=%d dom=%#x core=%d irq=%d fw=%d vote=%#x cc=%#x scm=%d/%#x live=%d ref=%d vtpv=%d/%d%s%s\n",
