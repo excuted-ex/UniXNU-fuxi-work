@@ -63,6 +63,7 @@ extern "C" {volatile unsigned fuxi_gpu_touch_level = 0;}   // kern.fuxi_gpu_touc
 #include <libkern/c++/OSSharedPtr.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
+#include <initializer_list>
 #include <string.h>
 extern "C" {
 #include "GpuPowerBoard.h"
