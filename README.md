@@ -52,7 +52,7 @@ Seen on the phone up to `latch98` (December 2026).
 - **USB charging in iOS** does not keep up with the screen on.
 - **Camera:** the first opening took about 4 s on `latch97`. `latch98` compiles those shaders ahead, but this was not measured.
 
-Measurements, ruled-out causes and open work: [docs/STATUS.md](docs/STATUS.md).
+Measurements and ruled-out causes: [docs/STATUS.md](docs/STATUS.md). Next steps in order, with their sources: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Before you try it
 
@@ -97,7 +97,8 @@ An image older than `latch99` needs `staged-apps=1 owner-staged-apps=0 ls-keep=1
 
 | Path | Content |
 | --- | --- |
-| [docs/STATUS.md](docs/STATUS.md) | Last state, measurements, ruled-out causes, next steps |
+| [docs/STATUS.md](docs/STATUS.md) | Last state, measurements, ruled-out causes |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Ordered next steps, where each piece comes from, what not to take |
 | [PATCHES.md](PATCHES.md) | Every patch and workaround, by build |
 | [porting.toml](porting.toml) | Findings and evidence for each subsystem |
 | [board.toml](board.toml) | Memory map, boot arguments, partition layout |
@@ -118,4 +119,4 @@ This project is not affiliated with Apple, Xiaomi or Qualcomm. Their names are u
 
 Bu repo, iOS 27.0.1'i **Xiaomi 13 (`fuxi`)** telefonda, **Snapdragon 8 Gen 2 (SM8550)** işlemci üzerinde Android'in yanında çalıştıran deneysel bir projedir. Sistem RAM'den açılır, normal yeniden başlatmada telefon Android'e döner.
 
-Ekran, dokunmatik, ses, Wi-Fi, Bluetooth, kameralar ve App Store çalışıyor. Gerçek kullanımda takılma, ısınma ve hızlı pil tüketimi sürdüğü için günlük kullanıma uygun değil. Projeye 31 Aralık 2026'da ara verildi. Son durum ve kalan işler: [docs/STATUS.md](docs/STATUS.md).
+Ekran, dokunmatik, ses, Wi-Fi, Bluetooth, kameralar ve App Store çalışıyor. Gerçek kullanımda takılma, ısınma ve hızlı pil tüketimi sürdüğü için günlük kullanıma uygun değil. Çalışma 2 Ocak 2027'de yeniden başladı. Son durum: [docs/STATUS.md](docs/STATUS.md), sıradaki adımlar: [docs/ROADMAP.md](docs/ROADMAP.md).
