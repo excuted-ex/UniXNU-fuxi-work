@@ -1159,3 +1159,7 @@ out of the shim count; upstreaming individual fixes is optional.
   render thread, SpringBoard and the application in front run, wait for a core or are blocked,
   and what the cores run. Host test: `scripts/test-stall-recorder.py`. 13 more recorded
   shader specializations are compiled by the build.
+
+- **latch110, white camera screen**: `patches/drivers/fuxi-camera-fast-darken.patch`, on top of
+  fuxi-camera-steady-exposure.patch. A picture far above its target gets darker as fast as a dark one gets brighter. Measured on latch107,
+  fix not run on the phone yet.

@@ -224,6 +224,8 @@ jobs:
 
       - name: patch FuxiCamera steady exposure and shadows
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-steady-exposure.patch"
+      - name: Shorten the white screen of the camera when the scene gets bright
+        run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-fast-darken.patch"
 
       - name: patch QcomSdx70Baseband call sound, 5G switch and later upstream fixes
         run: git -C device/drivers/QcomSdx70Baseband apply --verbose "$PWD/device/patches/drivers/fuxi-sdx70-calls.patch"

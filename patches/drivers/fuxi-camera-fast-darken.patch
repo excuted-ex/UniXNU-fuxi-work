@@ -1,0 +1,65 @@
+diff --git a/src/QcomCamFocus.c b/src/QcomCamFocus.c
+index ea891c5..4cc252a 100644
+--- a/src/QcomCamFocus.c
++++ b/src/QcomCamFocus.c
+@@ -2481,12 +2481,20 @@ static int ae_step_frame(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256],
+     }
+ 
+     const int32_t delta_q10 = (int32_t)r_rem_q10 - 1024;
+-    const uint32_t alpha_q8 = (delta_q10 > 0) ? (uint32_t)rate_up_q8 : (uint32_t)rate_down_q8;
++    uint32_t alpha_q8 = (delta_q10 > 0) ? (uint32_t)rate_up_q8 : (uint32_t)rate_down_q8;
++    /* A frame that is far too bright is a white screen. From 1.25 times the target on the way down gets faster, and from
++     * twice the target it is as fast as the way up; small corrections keep the slow rate. */
++    const int burnt = y_w * 4U > y_tgt * 5U && delta_q10 < 0;
++    if (burnt && rate_up_q8 > rate_down_q8) {
++        const uint32_t over_q8 = (y_w * 256U) / y_tgt;      /* 320 = 1.25, 512 = 2 */
++        const uint32_t part = (over_q8 >= 512U) ? 192U : over_q8 - 320U;
++        alpha_q8 += ((uint32_t)(rate_up_q8 - rate_down_q8) * part) / 192U;
++    }
+     int32_t step_delta = (delta_q10 * (int32_t)alpha_q8) >> 8;
+     const int32_t max_up   = (int32_t)((uint32_t)step_max_q8 * 4U); /* 0.60 -> +616 (~1.60x) */
+     const int32_t max_down = (int32_t)((uint32_t)step_max_q8 * 2U); /* 0.60 -> -308 (~0.70x) */
+     if (step_delta >  max_up)   step_delta =  max_up;
+-    if (step_delta < -max_down) step_delta = -max_down;
++    if (!burnt && step_delta < -max_down) step_delta = -max_down;
+     int32_t step_q10 = 1024 + step_delta;
+     if (step_q10 < 384)  step_q10 = 384;
+     if (step_q10 > 2048) step_q10 = 2048;
+diff --git a/tests/cam_fuxi_host.c b/tests/cam_fuxi_host.c
+index c6882a3..e64550a 100644
+--- a/tests/cam_fuxi_host.c
++++ b/tests/cam_fuxi_host.c
+@@ -713,6 +713,33 @@ static void test_unified_single_master_ae_and_3a_pipeline(void)
+     assert(bright_reversals == 0);
+     assert(ae.settled == 1U);
+ 
++    /* From a dark scene into a bright one: the white screen lasts a few frames, without going too dark after it */
++    static const uint32_t jumps[4] = { 2U, 3U, 4U, 8U };
++    for (uint32_t j = 0U; j < 4U; j++) {
++        qcom_cam_ae_init(&ae, QCOM_CAM_REAR_MAIN, QCOM_CAM_MODE_VIDEO_16_9_30, QCOM_CAM_ANTIBAND_50HZ);
++        uint64_t e[96];
++        e[0] = e[1] = (uint64_t)ae.cur_lines * ae.cur_gain_q8;
++        uint32_t white = 0U, low = 255U;
++        for (uint32_t f = 0U; f < 90U; f++) {
++            uint64_t y = (800ULL * (f < 50U ? 1U : jumps[j]) * e[f]) >> 28;
++            if (y > 255ULL) y = 255ULL;
++            if (y < 1ULL) y = 1ULL;
++            uint8_t grid[256];
++            memset(grid, (int)y, sizeof(grid));
++            QcomCamAeDecision dec;
++            (void)qcom_cam_ae_step_unified(&ae, grid, (uint32_t)y, (uint32_t)y, 0U, f, &dec);
++            e[f + 2U] = (uint64_t)dec.shutter_lines * dec.analog_gain_q8 * dec.next_isp_dgain_q8 / 256U;
++            if (f >= 50U) {
++                if (y * 10ULL > (uint64_t)ae.target_luma8 * 13ULL) white = f - 49U;
++                if (y < low) low = (uint32_t)y;
++            }
++        }
++        printf("AE jump %ux: white %u frames, lowest %u of %u\n", jumps[j], white, low, ae.target_luma8);
++        assert(white <= 8U);
++        assert(low * 10U >= ae.target_luma8 * 8U);
++        assert(ae.settled == 1U);
++    }
++
+     /* 3. Verify 60 Hz anti-banding exact step quantization */
+     qcom_cam_ae_init(&ae, QCOM_CAM_REAR_MAIN, QCOM_CAM_MODE_VIDEO_16_9_30, QCOM_CAM_ANTIBAND_60HZ);
+     uint8_t dark_grid[256];
