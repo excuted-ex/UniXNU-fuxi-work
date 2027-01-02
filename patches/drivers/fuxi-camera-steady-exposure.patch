@@ -1,0 +1,218 @@
+Camera: the brightness no longer jumps while the lens searches, and the shadows come back in the preview.
+
+Measured on latch105, 2 Jan 2027, a close object with all rear cameras: the exposure target went between 38 and 53 in a
+steady scene and did not settle. The target that follows from the recorded numbers equals the recorded one in 18 of 18
+samples. DarkPrevSA divides by the 5th percentile, which came from a histogram with 4 codes per bin: one bin less (6 to
+2) switched the highlight protection off. Both percentiles now carry 16 steps per code, placed inside their bin, and
+the share of the protection follows them over about 8 frames.
+LTM201 LUT 3 and 4 give the shadows what the protection takes (5f131d1), but were uploaded only with camdbg iq 0x8. That
+bit is on by default; IPE frames take 8.2 ms as before. 0x2 (ANR by gain) stops the IPE on this phone as well, 145 ms.
+Over 99 steady scenes with a searching lens the target moves by up to 22 codes before and 6 after. Host test:
+cam_fuxi_host, 4b, fails on the former code. Applies after the other fuxi-camera patches.
+
+diff --git a/include/QcomCamFocus.h b/include/QcomCamFocus.h
+index 3ec7c6e..7b98fcb 100644
+--- a/include/QcomCamFocus.h
++++ b/include/QcomCamFocus.h
+@@ -415,6 +415,8 @@ typedef struct QcomCamAeState {
+     uint32_t               lux_idx;              /* Chromatix Lux Index (0..1000) */
+     uint32_t               est_lux;              /* Estimated physical illuminance in Lux */
+     uint8_t                luma_shift;           /* Bits by which the luma is above its 18-bit scale */
++    uint32_t               p05_q4, p98_q4;       /* Percentiles of the next step with 16 per code, 0 = take its 8-bit arguments */
++    uint32_t               protect_q12;          /* Final over safe target, smoothed over frames, 0 = not measured yet */
+     uint32_t               frame_seq;            /* Monotonic AE step frame sequence */
+     QcomCamAeRoi           roi;
+     QcomCamAePending       pending[4];           /* N+2 pipeline delay ring indexed by seq & 3 */
+diff --git a/include/QcomCamIfe780.h b/include/QcomCamIfe780.h
+index 195c81e..edd656b 100644
+--- a/include/QcomCamIfe780.h
++++ b/include/QcomCamIfe780.h
+@@ -712,6 +712,8 @@ typedef struct QcomCamIfe780AecBeParsed {
+     uint32_t avg_luma10;
+     uint32_t p05_luma8;
+     uint32_t p98_luma8;
++    uint32_t p05_q4;      /* The same two percentiles with 16 per code, placed inside their histogram bin */
++    uint32_t p98_q4;
+     uint32_t sat_ratio_q10;
+     uint32_t valid_cells;
+ } QcomCamIfe780AecBeParsed;
+diff --git a/src/QcomCamFocus.c b/src/QcomCamFocus.c
+index 495d15e..ea891c5 100644
+--- a/src/QcomCamFocus.c
++++ b/src/QcomCamFocus.c
+@@ -2280,6 +2280,10 @@ static int ae_step_frame(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256],
+ 
+     const uint32_t lt = ae->line_time_ns ? ae->line_time_ns : 10000U;
+     ae->frame_seq = frame_seq;
++    const uint32_t p05_q4 = ae->p05_q4 ? ae->p05_q4 : p05_luma8 * 16U;
++    const uint32_t p98_q4 = ae->p98_q4 ? ae->p98_q4 : p98_luma8 * 16U;
++    ae->p05_q4 = 0U;
++    ae->p98_q4 = 0U;
+ 
+     /* Step 0: Realized exposure on frame N from N+2 pipeline delay ring */
+     const QcomCamAePending *app = &ae->pending[frame_seq & 3U];
+@@ -2349,10 +2353,10 @@ static int ae_step_frame(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256],
+     }
+ 
+     /* Step 4: Chromatix FrameSA target + EV bias + SatPrevSA highlight clamp + DarkPrevSA floor */
+-    uint32_t p05_eff = (uint32_t)(((uint64_t)p05_luma8 * (uint64_t)app_idg + 128ULL) >> 8);
+-    uint32_t p98_eff = (uint32_t)(((uint64_t)p98_luma8 * (uint64_t)app_idg + 128ULL) >> 8);
+-    if (p05_eff > 255U) p05_eff = 255U;
+-    if (p98_eff > 255U) p98_eff = 255U;
++    uint32_t p05_eff = (uint32_t)(((uint64_t)p05_q4 * (uint64_t)app_idg + 128ULL) >> 8);
++    uint32_t p98_eff = (uint32_t)(((uint64_t)p98_q4 * (uint64_t)app_idg + 128ULL) >> 8);
++    if (p05_eff > 4080U) p05_eff = 4080U;
++    if (p98_eff > 4080U) p98_eff = 4080U;
+     const uint32_t base_tgt = qcom_cam_chromatix_ae_target_luma8(ae->sensor_id, ae->lux_idx,
+                                                                  ae->mode_id == QCOM_CAM_MODE_STILL_2X_ISZ);
+     const uint32_t ev_mult  = qcom_cam_chromatix_ev_bias_mult_q10(ae->ev_bias_q8);
+@@ -2368,25 +2372,32 @@ static int ae_step_frame(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256],
+     if (ae->ev_bias_q8 <= 0 && p98_eff > 0U) {
+         /* Frame luma at which the highlights reach their bound (AdjRatioFrameSATarget: bound over measured highlights
+          * times measured frame luma over target). Both measurements follow the exposure, the result does not. */
+-        uint32_t sat_tgt = (y_w * sat_upper + p98_eff / 2U) / p98_eff;
+-        const uint32_t sat_min = (y_safe * qcom_cam_chromatix_ae_sat_min_q8(ae->sensor_id, ae->lux_idx) + 128U) >> 8;
+-        if (sat_tgt < sat_min) sat_tgt = sat_min;
++        uint32_t sat_q4 = (y_w * sat_upper * 256U + p98_eff / 2U) / p98_eff;
++        const uint32_t safe_q4 = y_safe * 16U;
++        const uint32_t sat_min_q4 = (safe_q4 * qcom_cam_chromatix_ae_sat_min_q8(ae->sensor_id, ae->lux_idx) + 128U) >> 8;
++        if (sat_q4 < sat_min_q4) sat_q4 = sat_min_q4;
+         uint16_t dark_floor_q4 = 104U;
+         uint8_t  dark_ceil = 70U;
+         qcom_cam_chromatix_ae_dark_floor(ae->sensor_id, ae->lux_idx, &dark_floor_q4, &dark_ceil);
+-        const uint32_t dark_floor = (uint32_t)dark_floor_q4 >> 4;
+-        if (p05_eff > 0U && y_w > 0U && dark_floor > 0U) {
+-            const uint32_t proj_dark = (p05_eff * sat_tgt) / y_w;
+-            if (proj_dark < dark_floor) {
+-                const uint32_t min_sat_tgt = (dark_floor * y_w + p05_eff - 1U) / p05_eff;
+-                if (min_sat_tgt > sat_tgt) sat_tgt = min_sat_tgt;
+-            }
++        if (p05_eff > 0U && y_w > 0U && dark_floor_q4 > 0U) {
++            const uint32_t floor_tgt_q4 = ((uint32_t)dark_floor_q4 * y_w * 16U + p05_eff - 1U) / p05_eff;
++            if (floor_tgt_q4 > sat_q4) sat_q4 = floor_tgt_q4;
+         }
+-        const uint32_t y_short = (y_safe * 256U + adrc_max - 1U) / adrc_max;
+-        if (sat_tgt < y_short) sat_tgt = y_short;
+-        if (sat_tgt < 6U) sat_tgt = 6U;
+-        if (sat_tgt < y_tgt) y_tgt = sat_tgt;
++        const uint32_t short_q4 = (safe_q4 * 256U + adrc_max - 1U) / adrc_max;
++        if (sat_q4 < short_q4) sat_q4 = short_q4;
++        if (sat_q4 < 96U) sat_q4 = 96U;
++        if (sat_q4 > safe_q4) sat_q4 = safe_q4;
++        /* The percentiles move with the noise and with the sharpness of the picture. The share of the protection follows
++         * them over about 8 frames, so the brightness does not pump while the lens searches. */
++        const uint32_t now_q12 = (sat_q4 * 4096U) / safe_q4;
++        if (ae->protect_q12 == 0U) ae->protect_q12 = now_q12;
++        else if (now_q12 > ae->protect_q12) ae->protect_q12 += (now_q12 - ae->protect_q12 + 7U) / 8U;
++        else ae->protect_q12 -= (ae->protect_q12 - now_q12 + 7U) / 8U;
++        y_tgt = (y_safe * ae->protect_q12 + 2048U) >> 12;
++        if (y_tgt < 6U) y_tgt = 6U;
+         (void)dark_ceil;
++    } else {
++        ae->protect_q12 = 0U;
+     }
+     ae->target_luma8  = y_tgt;
+     ae->adrc_q8       = (y_safe * 256U + y_tgt / 2U) / y_tgt;
+diff --git a/src/QcomCamIfe780.c b/src/QcomCamIfe780.c
+index b71b6cf..9858a4f 100644
+--- a/src/QcomCamIfe780.c
++++ b/src/QcomCamIfe780.c
+@@ -3584,17 +3584,26 @@ int qcom_cam_ife780_parse_aec_be(const void *buf, uint32_t h_num, uint32_t v_num
+ 
+     const uint32_t t05 = (total_cells * 5U) / 100U;
+     const uint32_t t98 = (total_cells * 98U) / 100U;
+-    uint32_t acc = 0U, p05 = 0U, p98 = 0U;
++    uint32_t acc = 0U, p05 = 0U, p98 = 0U, p05_q4 = 0U, p98_q4 = 0U;
+     int got05 = 0, got98 = 0;
+     for (uint32_t b = 0U; b < QCOM_CAM_HIST_BINS; b++) {
+-        acc += hist64[b];
+-        if (!got05 && acc >= t05) { p05 = b * 4U + 2U; got05 = 1; }
+-        if (!got98 && acc >= t98) { p98 = b * 4U + 2U; got98 = 1; }
++        const uint32_t before = acc, in_bin = hist64[b];
++        acc += in_bin;
++        if (!got05 && acc >= t05) {
++            p05 = b * 4U + 2U; got05 = 1;
++            p05_q4 = b * 64U + (in_bin ? ((t05 - before) * 64U) / in_bin : 0U);
++        }
++        if (!got98 && acc >= t98) {
++            p98 = b * 4U + 2U; got98 = 1;
++            p98_q4 = b * 64U + (in_bin ? ((t98 - before) * 64U) / in_bin : 0U);
++        }
+     }
+ 
+     out->avg_luma10    = (uint32_t)(total_y10 / (uint64_t)total_cells);
+     out->p05_luma8     = ife780_clamp_u32(p05, 0U, 255U);
+     out->p98_luma8     = ife780_clamp_u32(p98, 0U, 255U);
++    out->p05_q4        = p05_q4 ? p05_q4 : 1U;
++    out->p98_q4        = p98_q4 ? p98_q4 : 1U;
+     out->sat_ratio_q10 = (sat_cells * 1024U) / total_cells;
+     out->valid_cells   = total_cells;
+     out->valid         = 1U;
+diff --git a/src/QcomCamPipeline.c b/src/QcomCamPipeline.c
+index ba38bd8..d51d790 100644
+--- a/src/QcomCamPipeline.c
++++ b/src/QcomCamPipeline.c
+@@ -2958,6 +2958,8 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx, uint32_t
+         QcomCamAeDecision dec;
+         const uint32_t f = hw->stats_be_frame;
+         s->ae.pending[f & 3U] = hw->exp_hist[f % QCOM_CAM_EXP_HIST];
++        s->ae.p05_q4 = aec.p05_q4;
++        s->ae.p98_q4 = aec.p98_q4;
+         if (hw->exp_still[f % QCOM_CAM_EXP_HIST] == 0U &&
+             qcom_cam_ae_step_from_hw_be(&s->ae, aec.ae_grid_luma8, aec.p05_luma8, aec.p98_luma8,
+                                         aec.sat_ratio_q10, f, &dec) != 0) {
+@@ -3205,10 +3207,14 @@ static void pipeline_update_smart_qos(QcomCamPipeline *p)
+  * Pipeline Init, Bringup, Mode Selection
+  * ============================================================================ */
+ 
++/* LTM201 gives the shadows and middle tones back what the highlight protection takes from the exposure. */
++#define QCOM_CAM_IQ_DEFAULT QCOM_CAM_IQ_LTM_LUT
++
+ void qcom_cam_pipeline_init(QcomCamPipeline *p, const QcomCamOps *ops)
+ {
+     if (!p || !ops) return;
+     pipe_zero(p, sizeof(*p));
++    p->dbg_iq = QCOM_CAM_IQ_DEFAULT;
+     p->ops     = *ops;
+     p->smmu_cb = 0xFFFFFFFFU;
+     qcom_cam_ife780_router_init(&p->ife_router);
+diff --git a/tests/cam_fuxi_host.c b/tests/cam_fuxi_host.c
+index 4beb7f7..c6882a3 100644
+--- a/tests/cam_fuxi_host.c
++++ b/tests/cam_fuxi_host.c
+@@ -738,6 +738,35 @@ static void test_unified_single_master_ae_and_3a_pipeline(void)
+     assert(d_sat.target_luma8 < d_norm.target_luma8);  /* SatPrevSA pulls target down on clipped highlights */
+     assert(d_dark.target_luma8 > d_sat.target_luma8);  /* DarkPrevSA prevents crushing dark shadows */
+ 
++    /* 4b. Close object on the ultra wide, 2 Jan 2027: the 5th percentile went between two codes of its histogram and the
++     * target between 38 and 53. A searching lens changes the share of the darkest parts a little, 10.4 to 11.8 % of the mean
++     * here; the target may follow it, but not jump. */
++    {
++        uint32_t lo = 255U, hi = 0U;
++        qcom_cam_ae_init(&ae, QCOM_CAM_REAR_ULTRA, QCOM_CAM_MODE_VIDEO_16_9_30, QCOM_CAM_ANTIBAND_50HZ);
++        for (uint32_t f = 0U; f < 300U; f++) {
++            const QcomCamAePending *on = &ae.pending[f & 3U];
++            uint32_t y_q4 = (uint32_t)((on->shutter_ns * on->analog_gain_q8 / 256ULL * 22ULL * 16ULL) / 100000000ULL);
++            if (y_q4 < 16U) y_q4 = 16U;
++            if (y_q4 > 4080U) y_q4 = 4080U;
++            const uint32_t p05 = (y_q4 * (((f / 15U) & 1U) ? 104U : 118U)) / 1000U + 1U;
++            uint32_t p98 = (y_q4 * (530U + (f * 5U) % 11U)) / 100U;
++            if (p98 > 4080U) p98 = 4080U;
++            uint8_t g[256];
++            memset(g, (int)(y_q4 / 16U), sizeof(g));
++            ae.p05_q4 = p05;
++            ae.p98_q4 = p98;
++            QcomCamAeDecision d;
++            (void)qcom_cam_ae_step_unified(&ae, g, (p05 / 64U) * 4U + 2U, (p98 / 64U) * 4U + 2U, 60U, f, &d);
++            if (f >= 90U) {
++                if (d.target_luma8 < lo) lo = d.target_luma8;
++                if (d.target_luma8 > hi) hi = d.target_luma8;
++            }
++        }
++        printf("AE target with a percentile between two codes: %u to %u\n", lo, hi);
++        assert(hi - lo <= 6U);
++    }
++
+     /* 5. EV bias (+1.0 EV / -1.0 EV), AE Lock, Manual AE, and Custom AE Metering ROI */
+     qcom_cam_ae_init(&ae, QCOM_CAM_REAR_MAIN, QCOM_CAM_MODE_VIDEO_16_9_30, QCOM_CAM_ANTIBAND_50HZ);
+     QcomCamAeDecision d_ev0, d_evp, d_evm;

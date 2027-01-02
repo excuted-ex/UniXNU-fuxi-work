@@ -43,9 +43,8 @@ static const char always_disabled_jobs[] __attribute__((section("__DATA_CONST,__
     "com.apple.fairplayd.H2,com.apple.fairplayd.A2,com.apple.lskdd,com.apple.nearbyd,"
     "com.apple.filesystems.fskitd,com.apple.aonsensed,com.apple.centaurid,"
     // Temporary performance/reset workarounds (P-010..P-012), overridable via enable-jobs=:
-    // PosterBoard (poster extension CAMetalLayerInvalid crash loop / reset),
-    // and background analysis/indexing daemons that burn CPU+heat on every boot.
-    "com.apple.PosterBoard,com.apple.mediaanalysisd,"
+    // background analysis/indexing daemons that burn CPU+heat on every boot.
+    "com.apple.mediaanalysisd,"
     "com.apple.photoanalysisd,com.apple.momentsd,com.apple.duetexpertd,com.apple.coreduetd,"
     "com.apple.siriinferenced,com.apple.siriknowledged,com.apple.siriactionsd,com.apple.modelcatalogd,"
     "com.apple.biomesyncd,com.apple.coresymbolicationd";
