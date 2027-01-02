@@ -14,10 +14,10 @@ kit = "fuxi"
 page_size = 16384
 
 [userdata]
-# 8+128GB fuxi dual-boot: 32 GiB unixnu GPT partition carved from the tail of
-# userdata (LBA 22221568..30610175, 4096-byte LBAs). The package workflow patches
+# 8+128GB fuxi dual-boot: 40 GiB unixnu GPT partition carved from the tail of
+# userdata (LBA 20124416..30610175, 4096-byte LBAs). The package workflow patches
 # ShengUfs/RootLayout.h to match GPT name "unixnu" instead of "userdata".
-first_lba = 22221568
+first_lba = 20124416
 last_lba = 30610175
 lba_bytes = 4096
 
@@ -258,7 +258,7 @@ tool = "scripts/build-fuxi-runtime.py"
 target = "ios27"
 build = "24A446"
 gpu_backend = "native"
-data_gib = 14
+data_gib = 22
 skip_setup = true
 trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
 wifi_tool = "scripts/build-wifi-userspace.py"

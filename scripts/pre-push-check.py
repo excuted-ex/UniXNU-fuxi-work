@@ -70,11 +70,11 @@ def check_configs():
         raise CheckFailure('board.toml [payload.runtime].skip_setup must be true')
 
     ud = board.get('userdata', {})
-    # 12+256GB single-boot userdata (full LUN 0) or 8+128GB dual-boot 32 GiB unixnu
-    # partition carved from LBA 22221568..30610175 (GPT name "unixnu").
+    # 12+256GB single-boot userdata (full LUN 0) or 8+128GB dual-boot 40 GiB unixnu
+    # partition carved from LBA 20124416..30610175 (GPT name "unixnu").
     allowed_geometry = {
         (3110976, 62165000, 4096),
-        (22221568, 30610175, 4096),
+        (20124416, 30610175, 4096),
     }
     if (ud.get('first_lba'), ud.get('last_lba'), ud.get('lba_bytes')) not in allowed_geometry:
         raise CheckFailure(f'Unexpected fuxi LUN 0 userdata geometry: {ud}')

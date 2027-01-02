@@ -9,7 +9,11 @@ Xiaomi 13 (`fuxi`), Snapdragon 8 Gen 2 (SM8550), 8 GB + 128 GB, iOS 27.0.1 `24A4
 | `latch97` | `06eea23` | Ran on the phone; most measurements below are from it |
 | `latch98` | `1ae4f16` | Built and started on the phone; not measured |
 | `latch99` | `8f0438c` | Pushed; its build was cancelled, so it never ran |
-| `latch100` | `9c524ba` | New prime-core rule with frame deadlines, blurs without a barrier, `kern.fuxi_wakes`; not run yet |
+| `latch100` | this commit | New prime-core rule with frame deadlines, blurs without a barrier, `kern.fuxi_wakes`; not run yet |
+
+**New installation (2 January 2027).** The iOS partition had been deleted in between. It was created again with 40 GiB instead of 32 (LBA `20124416..30610175`); Android kept its data. `latch100` is built for it, with a new, empty Data volume of 22 GiB. Do not start images before `latch100`: they look for Data in the old place.
+
+The first start runs the iOS migration once, which installs the system apps in Data. The first attempt to build `latch100` failed because cached build files held the repository's old name in their paths; the caches are now kept per repository name.
 
 New in `latch98`: 634 shader specializations are compiled by the build instead of on the phone, and reading `kern.fuxi_system_cache` no longer resets the phone.
 

@@ -725,6 +725,9 @@ def main():
                                      addon, want_addon, trust, shared_mount, use_cache, cache_file, fingerprint)
 
 
+FIRST_START_BUILD = '24A437'
+
+
 def _build_with_mount(request, out, work, summary, pagesize, device, seed, data_gib, skip_setup,
                       addon, want_addon, trust, shared_mount, use_cache, cache_file, fingerprint):
         # 1. Data seed (195 GiB persistent APFS, --skip-setup) + NativeMetal bundle.
@@ -734,8 +737,9 @@ def _build_with_mount(request, out, work, summary, pagesize, device, seed, data_
                 if not seed.is_file():
                     if not request['init_data']:
                         raise SystemExit('refuse to generate Data without --init-data')
+                    # An older build here makes the first start run the iOS migration, which installs the system apps in Data.
                     script('make-data-seed.py', mount, seed, '--gib', str(data_gib),
-                           '--build', request['build'],
+                           '--build', FIRST_START_BUILD,
                            *(['--skip-setup'] if skip_setup else []))
                     summary['data_seed_created'] = True
                     summary['data_gib'] = data_gib

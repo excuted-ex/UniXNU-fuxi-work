@@ -58,7 +58,7 @@ Measurements and ruled-out causes: [docs/STATUS.md](docs/STATUS.md). Next steps 
 
 - Unlocking the bootloader and changing partitions can erase the phone. Back up first.
 - **Never flash `boot_a`.** iOS is started with `fastboot boot`, so a normal restart returns to Android.
-- The port needs its own `unixnu` partition of 32 GiB, taken from the end of `userdata`. The build's default full-size image **replaces Android's `userdata`**.
+- The port needs its own `unixnu` partition of 40 GiB, taken from the end of `userdata`. The build's default full-size image **replaces Android's `userdata`**.
 - Apple's and Xiaomi's system files are not part of this repository; the build fetches what it needs from their original sources.
 
 ### Build
@@ -67,7 +67,7 @@ Run [`package.yml`](.github/workflows/package.yml) in GitHub Actions:
 
 ```text
 use_github_hosted=true   macos_label=macos-26-intel   ram=8gb
-init_data=true           data_size_gib=14             unique_chip_id=<8 hex digits>
+init_data=true           data_size_gib=22             unique_chip_id=<8 hex digits>
 ios_air_cache=true       root_image=false
 ```
 
@@ -76,7 +76,7 @@ ios_air_cache=true       root_image=false
 Write the root image to the separate partition only:
 
 ```sh
-fastboot flash unixnu userdata-root-sparse-unixnu-32g.img
+fastboot flash unixnu userdata-root-sparse.img
 ```
 
 Start iOS from RAM; this writes to no partition:
@@ -89,9 +89,9 @@ An image older than `latch99` needs `staged-apps=1 owner-staged-apps=0 ls-keep=1
 
 ### Memory and storage layout
 
-- **Partition:** `unixnu`, 32 GiB, `/dev/block/sda33`, LBA `22221568..30610175`; Android keeps `sda32`.
+- **Partition:** `unixnu`, 40 GiB, `/dev/block/sda33`, LBA `20124416..30610175`; Android keeps `sda32`.
 - **RAM:** XNU sees 5.82 GiB of the 8 GB. The rest is reserved for firmware, secure world, GPU and modem.
-- **Data:** a persistent 14 GiB APFS volume inside `unixnu`.
+- **Data:** a persistent 22 GiB APFS volume inside `unixnu`.
 
 ## Repository map
 
