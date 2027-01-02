@@ -81,6 +81,7 @@ char PE_builtin_boot_args[] =
     "gpu-dcvs-boost-ms=1000 gpu-dcvs-hid-boost=1 "
     "vsync-fixed=0 kernel_stack_pages=2 acm_fastsim=1 "
     "wifi-aspm=1 native-ufs-ah8=15 armcpu-psci-idle=2 armcpu-edge=1 armcpu-spi-mask=7 edge-pe-spill=1 "
+    "edge-gpu-render-boost=2 " // prime core by demand and frame deadlines (kern.fuxi_prime_rule): 102 frames/s against 61 in use
     "phase1-obs=1 gpu-timeline=1 stall-diag=10 "
     "exec-env=iconservicesagent:CI_ENABLE_MPS=0 ci-mps=0 "
     "gpu-owned-coherent=1 disable-watchdogd=1 offline-legacy-cpu-present=1 sheng-video=1 "

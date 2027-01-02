@@ -8,7 +8,7 @@ State: `[ ]` open, `[~]` built but not measured, `[x]` done, `[-]` dropped.
 
 ## 1. Measure latch100
 
-- [~] **Prime core by frame deadlines**: `kern.fuxi_prime_rule` 1, 2, 1. Then `kern.fuxi_frame_prime` 0 and 1.
+- [~] **Prime core by frame deadlines**: rule 2 is the default since latch105 (61 to 102 frames a second in use, 2 Jan 2027). Open: its power. Then `kern.fuxi_frame_prime` 0 and 1.
 - [~] **Case temperature limit**: `kern.fuxi_skin` 0 and 2 under rule 2. It is off by default here, as in the build that reached 97 °C ([issue 128](https://github.com/UniXNU/UniXNU-fuxi/issues/128)). The chip's own limits from 90 °C are on. On `latch82` the limit saved 1 W in a scroll but raised late frames from 1.3 to 4.4 %. If rule 2 removes that cost, 2 becomes the default.
 - [~] **5 MB of system cache for the processors**: `kern.fuxi_system_cache` 0 and 1. Upstream: memory stalls 21 to 18 %, 99th percentile of a frame's main thread 15.3 to 14.7 ms. Writing it may reset the phone.
 - [~] **Stall record** (`kern.fuxi_stall=1`) and **wake counts** (`kern.fuxi_wakes`) while a person uses the phone.

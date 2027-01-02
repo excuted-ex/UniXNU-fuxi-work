@@ -1125,6 +1125,12 @@ out of the shim count; upstreaming individual fixes is optional.
   (2 January 2027) a laptop screen left -31 DAC and the next object, a calculator on a desk, was
   locked with all 25 windows asking for 37 to 59 lens steps farther. Offsets above 17 steps are
   measured again. Host test with the old code fails, with the new one passes; not run on the phone.
+  Rule 2 of `kern.fuxi_prime_rule` is the default now (`edge-gpu-render-boost=2`). Measured on
+  latch100 with the owner opening search, widgets and apps, rules 1, 2, 1 in turn: 61, 102 and
+  61 frames a second while the screen changed, 52, 14 and 45 % late, 78, 18 and 34 ms from a tap
+  to its frame. Under rule 1 SpringBoard's main thread ran 100-200 ms at a time and was seen on
+  the X3 in 3 of 64 samples. The rounds were not identical, and the case went from 38 to 42 C
+  under rule 2, so its power is still to be measured.
   A new or emptied Data partition needs one start with `data-reset=1`: without it RamBlock reports
   state 7, every write fails and the launch policy panics with error 16 (latch100, 2 January).
   latch100: `patches/xnu/fuxi-walt-demand.patch` follows UniXNU-fuxi main 9c0aa52. With
