@@ -33,7 +33,18 @@ not listed in the steps below:
 - [ ] **HDR video output as 10 bit RGB** (`CA_HDR_OUTPUT_PIXEL_FORMAT`) and an EDR headroom of 1.0 (QcomDsiDcsDisplay `1088e22`, `7584ddd`):
   otherwise HDR video is converted by the CPU and clips to white.
 - [ ] **QcomIris: 21 commits missing here**, all about photos and video (see step 7). Most were written without a run on a phone.
-- [ ] **NPU** (`cdsp=1 native-ane=1`): off there; its daemon is not in the repository.
+- [ ] **NPU as Apple Neural Engine** (Hexagon v73, `cdsp=1 native-ane=1`), after calls, camera, heat and stutter. Three parts:
+  - kernel: `package/BaldurCdsp`, `package/BaldurANE` in Kerfand-0721/UniXNU-fuxi (`7b777ee`, `d0a530c`), off by default there;
+  - the program that hands the models over: PiPiGaui/NativeHexagon (`baldur_aned.mm`, HTP modules for v73). Checked on macOS 27.3 with small models on a Xiaomi
+    Pad 6S Pro, same chip; large models and iOS are not. A second way without that program: DinnerABC/NativeANE (macOS 27.3). For Metal: NativeMetal PR 170;
+  - modem: its RMTFS window overlaps the memory of the NPU; it moves to 0x9c200000 first (`cec2f55`). Repeat the SIM test after that.
+  Look first whether iOS asks for it at all and measure power; no speed or power figures were given.
+- [ ] **Writable shader module cache** (NativeMetal `892233c`, in main): Kerfand gives 4.1-5.5 s to 97 ms for the first start of a Safari WebGL/WebGPU test.
+  May help first starts of programs that compile shaders. Missing here; comes with `ec57ce5`. Same for the CoreImage and Genshin Impact fixes.
+- [ ] **Three performance modes** that switch CPU, GPU and heat limits together, with the slider in Settings.
+- [ ] **Boot self-check** (`fuxi-selfcheck`, 13 tests at each start) and **hardware JPEG** (`cam-jpeg=1`).
+- [ ] **Boot arguments that differ**: `native-ufs-ah8=5`, `armcpu-psci-idle=5`, `gpu-dcvs-boost-ms=100`, three more background jobs off
+  (ReportMemoryException, siriactionsd, modelcatalogd). `mi-pps=1` is the 67 W charging: ask the owner first.
 - [ ] **Shader compiler fast path** (`ir3-fuxi-tight-sy-icache-fastopt.patch`) and nine CPU-saving NativeMetal commits.
 
 ## 0b. Third scan, 2 January 2027, afternoon
