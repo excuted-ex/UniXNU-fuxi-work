@@ -90,6 +90,8 @@ char PE_builtin_boot_args[] =
     "disable-jobs=com.apple.ReportMemoryException,com.apple.modelcatalogd" // modelcatalogd: Apple Intelligence models, 8 s of CPU after a start
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     " gop-timed-present=1 platform-sleep=1 thermal-level=1 board-clock=7"
+#else
+    " gop-timed-present=2" // kern.fuxi_timed_present: each frame at the refresh CoreAnimation asked for
 #endif
     ;
 

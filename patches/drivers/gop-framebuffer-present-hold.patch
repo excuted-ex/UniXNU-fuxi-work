@@ -1,8 +1,8 @@
 diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
-index 05b4cab..78110b0 100644
+index f8756b2..65f8d79 100644
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
-@@ -67,6 +67,9 @@ extern "C" void sheng_gpu_note_display_wait(void) __attribute__((weak_import));
+@@ -73,6 +73,9 @@ extern "C" bool native_legacy_canvas(uint32_t consoleWidth,uint32_t consoleHeigh
  extern "C" int sheng_dpu_vblank_register(void (*cb)(void *), void *ctx) __attribute__((weak_import));
  extern "C" void sheng_dpu_vblank_arm(bool enable) __attribute__((weak_import));
  extern "C" uint64_t sheng_dpu_vblank_last_abs(void) __attribute__((weak_import));
@@ -12,7 +12,7 @@ index 05b4cab..78110b0 100644
  // The compositor's swapped surfaces, for a display that fetches them itself: [0] distinct surfaces seen, [1] swaps checked; for the first four, at
  // [2 + 3 * k]: allocation bytes, physical segments, largest segment (KiB). The pages are wired for the count and released.
  extern "C" {volatile uint32_t native_legacy_surfaces[14];}
-@@ -1187,6 +1190,20 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -1205,6 +1208,20 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
      bool directOn=false,directBoot=true;
      IOInterruptEventSource *vblankWakeSource; // no initializer: zero-allocated by IOKit
      bool gopHwVblank;                         // no initializer: zero-allocated by IOKit
@@ -33,7 +33,7 @@ index 05b4cab..78110b0 100644
      static void hwVblankCallback(void *ctx) {
          auto *d=static_cast<NativeLegacyDisplay *>(ctx);
          if(d && d->vblankWakeSource)d->vblankWakeSource->interruptOccurred(nullptr,nullptr,0);
-@@ -1198,6 +1215,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -1216,6 +1233,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
          const uint64_t hwTs=(&sheng_dpu_vblank_last_abs)?sheng_dpu_vblank_last_abs():0;
          const uint64_t now=hwTs?hwTs:mach_absolute_time();
          if(gopVsyncPll)vsyncPllAnchor=now;
@@ -41,7 +41,7 @@ index 05b4cab..78110b0 100644
          if(latchRequest){if(latchTimer)latchTimer->cancelTimeout();latchCoarseWake=false;latchTick();}
          if(vsyncArmed && vsyncWanted() && vsyncTimer) {
              native_legacy_vsync_notify(this,now,mach_continuous_time(),vsyncInterval);
-@@ -1212,7 +1230,8 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -1230,7 +1248,8 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
              if(vsyncTimer)vsyncTimer->cancelTimeout();
              native_legacy_vsync_observed(2,vsyncHz);
          }
@@ -51,15 +51,15 @@ index 05b4cab..78110b0 100644
              sheng_dpu_vblank_arm(false);
          }
      }
-@@ -1225,6 +1244,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
-         static_cast<NativeLegacyDisplay *>(owner)->fenceTick(true);
+@@ -1252,6 +1271,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         if(&sheng_gpu_note_display_wait)sheng_gpu_note_display_wait();
      }
      bool presentNotDue(const OriginalLegacySwapRequest *request) {
 +        if(holdFrame(request))return true;
-         if(!gopTimedPresent || !request || !vsyncInterval || (!vsyncArmed && !latchRequest))return false;
- #if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
-         uint64_t requested=0;
-@@ -2352,6 +2372,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+         if(!native_legacy_timed_present || !request || !vsyncInterval)return false;
+         const bool exact=native_legacy_timed_present==2 && holdTimer;
+         if(!exact && !vsyncArmed && !latchRequest)return false;
+@@ -2392,6 +2412,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
          stat(10);note(5,shownSlot,latchRequest);
          const OriginalLegacySwapRequest *request=latchRequest;latchRequest=nullptr;
          const uint64_t confirmedTime=pending?0:latchNow;
@@ -67,7 +67,7 @@ index 05b4cab..78110b0 100644
          if(snapshotPin.active()) {
              const uint64_t seq=seqOf(request);
              const void *wouldReturn=seq?scanReturn.peekRetired(seq):nullptr;
-@@ -2444,6 +2465,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -2484,6 +2505,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
      void vsyncTick() {
          vsyncArmed=false;
          if(!vsyncTimer)return;
@@ -75,3 +75,23 @@ index 05b4cab..78110b0 100644
          if(!vsyncWanted()){native_legacy_vsync_observed(2,vsyncHz);return;}
          const uint64_t now=mach_absolute_time();
          native_legacy_vsync_notify(this,now,mach_continuous_time(),vsyncInterval);
+diff --git a/Test/check-multilayer.py b/Test/check-multilayer.py
+index 756a714..529c786 100644
+--- a/Test/check-multilayer.py
++++ b/Test/check-multilayer.py
+@@ -104,6 +104,7 @@ struct Phase1Write { Phase1Write() {} ~Phase1Write() {} };
+ static void obsInc(unsigned, uint64_t = 1) {}
+ static void obsSet(unsigned, uint64_t) {}
+ static uint64_t native_legacy_latch_stats[3];
++static uint32_t native_legacy_layer_flips[native_dpu::kMaxLayers + 1];
+ enum { GpuTraceDisplayLatch = 21 };
+ template <class... Args> static void gpuTraceEvent(unsigned, unsigned, Args...) {}
+ static unsigned native_legacy_refresh_hz() { return 120u; }
+@@ -408,6 +409,7 @@ struct Display {
+     bool primary = true, logicalPM = true, transferred = false, gpuBypass = false, shadowValid = false;
+     bool directOn = true, directBoot = false, backendActive = true, hasBackendLayout = false, gopHwVblank = false, phase1 = false, latchCoarseWake = false;
+     bool gopVsyncPll = false, gopLatch2Stage = false, vsyncArmed = false, vsyncWantedFlag = false;
++    uint64_t holdVblankAbs = 0, holdLatchAbs = 0;
+     bool timedKickDeferred = false, stagedReady = false, hasPrevConfirmedHash = false;
+     int shownSlot = -1, pendingSlot = -1, stagedSlot = -1;
+     uint32_t shownStride = 0, pendingObs5FrameId = 0, pendingFenceWaitUs = 0, lastFenceWaitUs = 0, obsContentGen = 0;

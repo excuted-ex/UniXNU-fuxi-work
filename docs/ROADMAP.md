@@ -18,10 +18,12 @@ State: `[ ]` open, `[~]` built but not measured, `[x]` done, `[-]` dropped.
 
 Upstream found three timing faults between CoreAnimation and the panel. They fit what we see: frames that are late although the GPU is not.
 
-- [ ] **Apps start a frame together with the compositor.** QuartzCore `MaxEarlyWakeupOffset` uses the 60 Hz value (4 ms), so a frame of about 4 ms makes the compositor's pass or misses it at random. UniXNU-fuxi `aa1fc76` (replaces `686fb75`): one shared cache patch in `board.toml`. Missing here. No live switch: compare with `latch100`.
-- [ ] **Tell iOS when each frame was shown.** Without it the timer of iOS runs at 120.00 Hz and the panel at 120.78 Hz; every 1.2 s a run of frames misses its refresh. GopFramebuffer `44f97d9`, UniXNU-fuxi `afabfac`. Our driver is older; check its iOS path when porting.
-- [ ] **Show each frame at the refresh it was asked for.** `gop-timed-present=2`, GopFramebuffer `e7ebc9d`, `1559b54`, `583d100`, `3b5b00c`. Here the option is on for macOS only.
-- [ ] Before these: move our four GopFramebuffer patches from `94af491` to the newer driver (`2c5dcf4` and later).
+- [~] **Apps start a frame together with the compositor.** QuartzCore `MaxEarlyWakeupOffset` uses the 60 Hz value (4 ms), so a frame of about 4 ms makes the compositor's pass or misses it at random. UniXNU-fuxi `aa1fc76` (replaces `686fb75`): one shared cache patch in `board.toml`. Missing here. No live switch: compare with `latch100`.
+- [~] **Tell iOS when each frame was shown.** Without it the timer of iOS runs at 120.00 Hz and the panel at 120.78 Hz; every 1.2 s a run of frames misses its refresh. GopFramebuffer `44f97d9`, UniXNU-fuxi `afabfac`. Our driver is older; check its iOS path when porting.
+- [~] **Show each frame at the refresh it was asked for.** `gop-timed-present=2`, GopFramebuffer `e7ebc9d`, `1559b54`, `583d100`, `3b5b00c`. Here the option is on for macOS only.
+- [x] Our GopFramebuffer patches moved from `94af491` to `3b5b00c`; one of the four was no longer needed.
+
+Written on 2 January. Measure with `kern.fuxi_timed_present` 0, 2, 0 and `kern.fuxi_frame_log`; the first two have no live switch.
 
 ## 3. latch102: fewer wakes, less heat at rest
 
@@ -53,6 +55,7 @@ Upstream found three timing faults between CoreAnimation and the panel. They fit
 
 ## 6. Display hardware blends the layers
 
+- [ ] **Colour matrix of video layers** from the surface itself instead of a guess by height (UniXNU-fuxi, `fb-attributes` in `build-fuxi-legacy-display-27.py`).
 - [ ] The panel driver takes four layers in every fuxi tree, but CoreAnimation asks for one here. Kerfand's README claims four; the code shows the same driver default and no proof. The best lead is the Redmi Note 12 Turbo on iOS 27 (shuoYun114/UniXNU-marble `0f5536b`, `72878a6`, `7d0285f`): several layers there, video converted by Metal first. Find what makes CoreAnimation ask for more, then camera preview with two layers behind a switch, counted with `kern.fuxi_layers`.
 
 ## 7. Camera

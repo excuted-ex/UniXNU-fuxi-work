@@ -171,6 +171,9 @@ text_fixups = [
   # hardcoded mov w0, #1; ret -> mov w0, #0; ret so WeatherUI uses native sRGB (Adreno 740 has no HW XR10).
   "dyld_shared_cache_arm64e.28,39663e8,20008052,00008052",
   "dyld_shared_cache_arm64e.28,39663f0,20008052,00008052",
+  # V57AP (24A446) QuartzCore CA::Display::MaxEarlyWakeupOffset() returns 0: apps wake together with the compositor and a frame has the whole
+  # refresh. Woken 4 ms earlier, a frame that takes about that long makes the compositor's pass or misses it at random (UniXNU-fuxi aa1fc76).
+  "dyld_shared_cache_arm64e.01,40b9ac0,000140f9,000080d2",
   # V57AP (24A446) CMCapture dual-camera preview stitching: with fuxi's frame metadata BWPreviewStitcherNode computes
   # a zero-height rotation rect and VideoToolbox returns -12914 (green viewfinder), so previews render each camera on
   # its own. BWPreviewStitcherNode, _multiCameraStitchingEnabled reads after configuration -> 0:

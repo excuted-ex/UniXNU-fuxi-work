@@ -173,6 +173,34 @@ SYSCTL_PROC(_kern, OID_AUTO, fuxi_present_holds,
             CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
             fuxi_sysctl_present_holds, "I", d_present_holds);
 
+// When a finished frame is shown (NativeLegacyDisplay.cpp, boot argument gop-timed-present): 0 at once, 1 at the time CoreAnimation asked for
+// unless that lies just short of one refresh later, 2 always at that time. kern.fuxi_frame_log holds the last 1024 frames.
+extern volatile uint32_t native_legacy_timed_present __attribute__((weak_import));
+extern volatile uint64_t native_legacy_frame_log[1024][3] __attribute__((weak_import));
+static int fuxi_sysctl_timed_present SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    if (!&native_legacy_timed_present) return ENOENT;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    int value = (int)native_legacy_timed_present;
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    if (value < 0 || value > 2) return EINVAL;
+    native_legacy_timed_present = (uint32_t)value;
+    return 0;
+}
+static const char d_timed_present[] BDE_DC = "Show a frame at the time CoreAnimation asked for: 0 at once, 1 mostly, 2 always";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_timed_present, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_timed_present, "I", d_timed_present);
+static int fuxi_sysctl_frame_log SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&native_legacy_frame_log) return ENOENT;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    return SYSCTL_OUT(req, (const void *)(uintptr_t)native_legacy_frame_log, sizeof(native_legacy_frame_log));
+}
+static const char d_frame_log[] BDE_DC = "The last 1024 frames: accepted, requested and shown time in 24 MHz ticks";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_frame_log, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_frame_log, "S", d_frame_log);
+
 // Speeds under a touch, for comparisons without a reboot. fuxi_cpu_ui: decimal TTAABB (SHENG_UI_FLOORS_DEFAULT in
 // ThermalPolicy.h). fuxi_gpu_touch: the lowest GPU level while a finger is down or was just now, 0 = always the top one.
 extern volatile unsigned fuxi_cpu_ui_floors __attribute__((weak_import));

@@ -963,7 +963,7 @@ above in the same change.
   `kern.fuxi_gpu_governor` = 1 selects the GPU governor of Linux's msm driver
   (UniXNU-fuxi 0c854f0): no level held for a touch, twice the frequency for 50 ms when
   the display still waits for a frame 3 ms before its refresh
-  (`patches/drivers/gop-framebuffer-fence-wait.patch` names that frame). Its authors
+  (`native_legacy_fence_wait` of GopFramebuffer names that frame). Its authors
   measured the same frame rate at 518 instead of 648 MHz in Weather. 0, the rules so far,
   stays the default until it is measured here.
   ArmCpu 3e255bb: `kern.fuxi_psci_idle` = 5 selects the idle state as the stock kernel
@@ -1104,6 +1104,14 @@ out of the shim count; upstreaming individual fixes is optional.
   swap asks to be shown at is only known in the macOS request layout. On iOS the record
   now says 0, unknown, and the governor takes the next refresh. `com.apple.modelcatalogd`
   (models of Apple Intelligence, 13 s of CPU after a start) is among the disabled services.
+  latch101: GopFramebuffer 3b5b00c (UniXNU `night/frame-log`) instead of 94af4914, three
+  faults of the frame timing. iOS is told when each frame was shown, so that its timer
+  follows the panel (120.78 Hz) instead of running at 120.00; a finished frame waits for
+  the refresh CoreAnimation asked for (`kern.fuxi_timed_present` = 2, 0 shows it at once);
+  apps start a frame together with the compositor instead of 4 ms earlier (`board.toml`).
+  `kern.fuxi_frame_log` holds the last 1024 frames. `gop-framebuffer-fence-wait.patch`
+  went, the driver has it. Not measured here; before it the authors saw 156 of 1023
+  frames of a fling a refresh early.
   latch100: `patches/xnu/fuxi-walt-demand.patch` follows UniXNU-fuxi main 9c0aa52. With
   `kern.fuxi_prime_rule` = 2 the scheduler also takes the frames that CoreAnimation
   reports for each app (start, end, deadline): a thread that builds them belongs on the
