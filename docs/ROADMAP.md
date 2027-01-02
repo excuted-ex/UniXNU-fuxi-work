@@ -35,6 +35,14 @@ Written on 2 January. Measure with `kern.fuxi_timed_present` 0, 2, 0 and `kern.f
 - [ ] **USB log and flash log threads**: 500 wakes a second from 2 ms steps on the Xiaomi 12 Pro (amethyst8118/UniXNU-zeus `0f31fea`), 320 from usbmuxd on the Xiaomi 17 Pro Max (melvincarroz/ios-hyper `3c5bee1`). Look for the same in our threads.
 - [ ] **Stock idle selection** `armcpu-psci-idle=5` by default. No gain measured here so far; try again once the wakes are fewer.
 - [ ] **No battery notification every 2 s on the charger** (justin-wg/UniXNU-fuxi `129baf4`); check whether ours has it.
+- [~] **Failing speaker loop**: the iPhone's closed-loop speaker protection fails 375 times a second while sound plays,
+  15 to 20 % of a core in `audiomxd` (Mrioosts/UniXNU-fuxi `709bc3e`). Two VirtualAudio fixups, `latch102`. UniXNU-fuxi
+  `080ebdd` turns the whole output processing off instead; take that only together with the stock speaker graph.
+- [~] **Measure on battery with the cable in**: `kern.fuxi_usb_pause` (UniXNU-fuxi `0525594`), `latch102`.
+- [ ] **Lower GPU clocks for video**: Mrioosts `972b567`, `6ef2282` report about 1 W less for 1080p video. First compare
+  our `kern.fuxi_gpu_governor=1` (the stock rule) with 0 during a video; take their thresholds only if it does not help.
+- [ ] **Jobs without hardware** (NFC, watch, accessory updates; lhdswl/UniXNU-fuxi `2136aed`): check first with
+  `kern.fuxi_wakes` which of them run at all.
 
 ## 4. latch103: bus, memory and sleep
 
@@ -43,6 +51,9 @@ Written on 2 January. Measure with `kern.fuxi_timed_present` 0, 2, 0 and `kern.f
 - [ ] **L3, system cache and memory clocks from cache misses and bus monitors** (UniXNU-fuxi `9b4f0ca`, `b501b75`). Upstream has not run it on a phone.
 - [ ] **Multimedia rails follow the display clock** once the camera is closed (UniXNU-fuxi `a8e0b1c`, `kern.unixnu_mm_idle`). Keep MXC at the camera domain's level (`47ba027`), or the camera gives no frames after a sleep.
 - [ ] **Deep sleep**: our `FuxiSleep.cpp` exists but is off on iOS and wakes for every message of the sensor processor. Take the wake filter of the Redmi K60 Pro (huoxk/UniXNU-socrates `ae7f11c`, single sleeps above 70 s) and the staged tests, the display part and the votes of UniXNU-fuxi (`2a569ea`, `13c7ff4`, `af66b82`; Wi-Fi `a578743`; pull request 131).
+- [ ] **Wake without waiting**: governor and GPU threads sleep 50 and 200 ms in fixed steps at wake
+  (`CpuFreqProbe.cpp`, `GpuPowerProbe.cpp`); lhdswl/UniXNU-fuxi `3d0891a` wakes them at once.
+- [ ] **Wake alarm and buttons** set up again when the power chip drops a command (UniXNU-fuxi `143fc6b`).
 
 ## 5. latch104: GPU
 
@@ -70,9 +81,12 @@ Written on 2 January. Measure with `kern.fuxi_timed_present` 0, 2, 0 and `kern.f
 ## 8. Sound, touch and apps
 
 - [ ] **Speakers through the stock protection DSP and graph** (QcomCs35l41Audio `0dc0678`, `810e169`, `b49c929`).
+  Now complete upstream: `8bc506d`, `080ebdd`, `a9a5920` (25-module stock graph, 24 bit); upstream has no hardware result.
 - [ ] **Haptic waveforms through the FIFO** (QcomPmicHaptics `10131a4`, NativeIOA2Audio `bb0f3af`).
 - [ ] **Touch driver**: shared locks, and recovery at run time (FuxiFtsTouch `482a3b1`, `c893318`). Failed transfers are already repeated here.
 - [ ] **Frozen videos**: hide AV1 from VideoToolbox (linggousi/UniXNU-fuxi `2ca6244`); decoder fixes for a change inside a stream (QcomIris `4fb6f54`, `f6c11ce`).
+- [ ] **Video and screen recording**: Mrioosts/UniXNU-fuxi `43a505a`, `9461477`, `622bcf8` (large key frames lost,
+  recording that stutters, wrong colours in short-video apps).
 - [ ] **Games and OpenGL apps**: UniXNU-fuxi `a313c34`, `f827331`.
 - [ ] **iCloud sign-in, push, App Store** (on hold): AppleAuthStore `5dcd67f`, `6078d22`.
 
