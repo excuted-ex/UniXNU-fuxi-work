@@ -15,8 +15,9 @@ not listed in the steps below:
   70 % busy and holds the big cores at 75 and 60 % (100 % with the GPU at 25 % or more) for 1 s after each touch. Stock asks for 1.25 times
   the load, and a touch raises only the small cores, for 100 ms; 1.0 GHz for the others while a list scrolls. Upstream gives no power
   figure. Lower floors alone were within the noise here (latch75), so this needs a switch and a measurement of power and late frames.
-- [ ] **Stock GPU speed rule**: `kern.fuxi_gpu_governor=1` is in our images, off and never measured. Upstream: Weather at rest 3.75 to 3.36 W.
-  No build needed.
+- [x] **Linux GPU speed rule**, `kern.fuxi_gpu_governor` 0, 1, 1, 0 on latch105, 2 January: no gain. Late frames, rule 0 and 1: Control Center 7.4 and 6.8 %,
+  Settings 2.2 and 2.7 %, Weather opened and closed 13.1 and 15.5 %. While scrolling 3.8 and 3.4 W against 3.5 and 3.7 W. 0 stays. The power at rest in
+  Weather varied too much (2.3 to 4.7 W) to say anything. The rule of the secure world (0b) is another one and still open.
 - [ ] **GPU held high after a touch**: `gpu-dcvs-boost-ms=100` there, 1000 here.
 - [ ] **Prime core while scrolling**: thresholds 35 and 10 % (stock scroll hint) there, fixed 95 and 85 here.
 - [ ] **Cache cleaning of large buffers by address** (`fuxi-dcache-by-address.patch`). Buffers of the size of the L3 or more are cleaned on
@@ -90,6 +91,60 @@ Later:
 - [ ] **Modem keeps its service at a cold start and a SIM change** (GIT-LINCC/nx789j-hakios-ios26 `264dbc0`, `b758948`, other modem): compare
   only if the SIM test of latch106 shows lost service.
 - [x] The Weather fault of the Xiaomi 13 Pro (`70394ec`, a lost register in jump tables): our build tool already leaves jump tables alone.
+
+## 0c. From the catalogue of every scanned change (2 January 2027)
+
+27,224 changes were collected; the titles of those on phones and tablets with this chip, and of the shared drivers, were searched by subject for pieces
+missing above. **Known by title only**: read the code and compare with ours before taking one; some may be here already. Repositories: F = UniXNU/UniXNU-fuxi,
+N = wh1stl3/UniXNU-nuwa (13 Pro), M = Mrioosts/UniXNU-fuxi, J = justin-wg/UniXNU-fuxi, K = huoxk/UniXNU-socrates (K60 Pro), Z = ZMZMB/fuxi-mrioosts,
+R = shuoYun114/UniXNU-marble, S = SadNutWall/UniXNU-fuxi, KF = Kerfand-0721/UniXNU-fuxi, L = lhdswl/UniXNU-fuxi.
+
+**Stutter**
+- [ ] Prime core for the main thread of the app, not the compositor (S `1a15eeb`), demand from frame deadlines (S `2e9811c`), scheduler tick for running
+  threads (S `0caf3da`), the thread that builds frames (S `c8d6816`): compare with our rule 2.
+- [ ] Frame released inside the refresh before its target (S `1b3bbd6`); scanout woken when the GPU fence retires (R `77521bc`); low-load frames paced (R `9d39d74`).
+- [ ] A715 cores preferred over A710 and debug checks of the scheduler off (KF `0a79daf`, N `a1c81d9`).
+- [ ] 120 Hz smoothness audit (M `9be3ca8`), render gate and AIR cache in memory (M `a162944`), frame pacing and edge filter (N `15e0eed`, `6215b91`).
+- [ ] Shared read-only shader modules and shader compiles on the large cores (Kerfand NativeMetal `9e91fd9`).
+- [ ] Prime core parked when it is not needed (N `3008bc1`).
+
+**Heat, power and sleep**
+- [ ] Stock thermal curves and governor (J `bda55cf`), stock case limits for the CPU (F `fbe785b`), board temperature sensors (K `29cef7f`).
+- [ ] Slower polling of the CPU and GPU governors when quiet or dark (KF `58178fb`), idle burn cut in six places (J `f7cf5e6`).
+- [ ] Apple's own performance controller bridged, AppleCLPC (M `656b8e0`): large, look only after the stock rules.
+- [ ] Motion service obeys the report interval (M `4177849`); log service drains the CPU (Z `f514f6a`); noisy background daemons on small cores (N `5874a7b`).
+- [ ] System sleep: wake filter and order (F `09198cd`, `70e7a95`), Wi-Fi radio off in sleep (F `b6f6506`, L `b104f9c`), sound and Bluetooth after sleep (F `8f6604f`),
+  mobile data wakes the phone (S `355c68f`), long sleep and wake resets (N `743a71e`).
+- [ ] Fault to avoid: `gpu-ifpc=1` froze a Xiaomi 13 for 20 s (M `a8e5309`), against M `2086ef7`; fix offered in J `b6c9fa1`. Bluetooth heat (N `ab1370d`).
+- [ ] UFS write booster (R `e482f53`), asynchronous UFS (N `67ea24e`): faster app starts.
+
+**Display**
+- [ ] Brightness: sunlight mode (QcomDsiDcsDisplay `7b4f3d3`), smooth ramps at wake and sleep (N `aa4748b`, `0ef5b3e`, K `6f52724`), no clash of brightness and frames (`2ee278c`).
+- [ ] **Hardware layers**: video straight to the display (`c6133dd`, J `f810c7f`, `e0605c7`), latching of several layers (`00a2ace`): read for section 6.
+- [ ] Always-on display (UniXNU-nuwa `b3d00db`, `0cb64d8`, `7e4c108`), corner radius 118 px (F `09b2093`), Dynamic Island on the camera hole and status bar (F `98386a3`, `3c0c467`).
+
+**Modem, calls and position**
+- [ ] IMS calls with sound in the handset and local ringback (R `1be2d21`, `afd843a`), signal bars with calls over 4G (S `14dea20`), hang at a lost bearer (xiaocao-chn/UniXNU-fuxi `cfef90c`).
+- [ ] GPS: positioning unlocked at the start of a session (S `71e4643`), bridge to CoreLocation (hanzi123-bilp/fuxi-camera-kerfand `f241c32`).
+
+**Wi-Fi, Bluetooth, AirDrop**
+- [ ] Joins by itself and shows the signal: RSSI bounds (Z `3aa9b0a`), event filter that ends a 60 s reconnect loop (Z `bf4b597`), 60 s icon delay (Z `c000fde`).
+- [ ] AirDrop next to Wi-Fi (M `806f9ea`, `6c600fa`, Z `f959840`), AirPods window (M `8657fcb`).
+
+**Sound, touch and sensors**
+- [ ] No stutter and drift of sound (J `16bdaf1`, `e034d62`), quiet start of the amplifier (N `c5e869c`), microphone position (J `5c29efc`), sound after wake (M `20d139b`).
+- [ ] Compass, level and motion for apps (M `17ae1ee`), automatic brightness (Z `4b13edc`, K `7952ef9`, `2205855`), no priority inversion in the sensor link (QcomQshSensors `c6d6e7a`).
+- [ ] Palm and edge filter of the stock system (N `6215b91`), double tap to wake (N `5f0848c`).
+
+**Camera and video**
+- [ ] IFE settings checked against the stock ones (FuxiCamera `5d050df`, `677cdd6`), ISO in the photo data (`9d2e032`), tone curve of linear stills (`2bc848c`).
+- [ ] Motion data for the video stabilizer, 10 bit video, HLG and P3 photos (yiteei/UniXNU-fuxi `4d19f86`, `43222c2`, `dd6af1a`).
+- [ ] Scaler: fence waits, mapped surfaces kept for 1 s, coherent target (F `9762be8`, `03b51a1`, `264c76a`): less CPU in the camera.
+
+**Security and the rest**
+- [ ] Fingerprint stored across restarts, unlocking (KF `0af978a`, `fe546c0`, L `4f9edbc`); face unlock in 2D of mjq-3/unixnu-fuxi-main `d8bfeba` is weak: not as a lock.
+- [ ] All apps use the whole screen (1952160545/fuxi-ci-safe-ttbr1-20261229 `5cca641`); restart and power off through the firmware (wansui976/UniXNU-fuxi `dc3d58e`).
+- [ ] Measuring tools: per-frame display times (S `68af1d9`), stacks of running threads (yiteei/UniXNU-fuxi `3d7cace`), counters of one thread (S `71e4643`).
 
 ## 1. Measure latch100
 
