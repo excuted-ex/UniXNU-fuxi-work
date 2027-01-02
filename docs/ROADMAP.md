@@ -243,6 +243,9 @@ Written on 2 January. Measure with `kern.fuxi_timed_present` 0, 2, 0 and `kern.f
 - [~] **Call sound and buttons** (latch108c, not run yet): own voice (TX decimators 1 and 3), volume keys, mute button, answers to Apple's AUDIO
   service for the 2.0 s wait of VirtualAudio.plugin at a speaker change. Not proven that CommCenter sends that request here; the kernel log line
   `COACHZ audio: message 0x31` of the first call shows it.
+- [ ] **"Could Not Activate Cellular Data Network"** at the first start of Safari although mobile data works: our own bearer carries the data on
+  `pdp_ip0`, while CommCenter has no context for it (`pdp=-3`, `kDataNotSupported{context is not assigned}`) and reports every start as failed.
+  CommCenter has to get our bearer as its internet context. Until then a wrong alert must not be shown while the bearer is up.
 - [ ] **Modem comes back after a crash without a restart**: after the crash of 2 Jan 2027 (`vs.c:227`) CommCenter's reset only cleared the
   crash flag and the message link; the modem firmware was not loaded again and the phone stayed at "No Service".
 - [~] **Mobile data with the card in slot 2** (latch108c, not run yet): the modem keeps the empty slot 1 for data, so the bearer never starts.
