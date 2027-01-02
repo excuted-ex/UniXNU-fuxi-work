@@ -222,6 +222,9 @@ jobs:
       - name: patch FuxiCamera focus offset of another scene
         run: git -C device/drivers/FuxiCamera apply --verbose "$PWD/device/patches/drivers/fuxi-camera-focus-reference.patch"
 
+      - name: patch QcomSdx70Baseband call sound, 5G switch and later upstream fixes
+        run: git -C device/drivers/QcomSdx70Baseband apply --verbose "$PWD/device/patches/drivers/fuxi-sdx70-calls.patch"
+
       - name: patch FuxiFtsTouch report rate switch
         run: git -C device/drivers/FuxiFtsTouch apply --verbose "$PWD/device/patches/drivers/fuxi-fts-touch-report-rate.patch"
 

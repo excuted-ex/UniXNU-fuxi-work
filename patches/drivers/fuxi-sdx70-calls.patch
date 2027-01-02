@@ -1,0 +1,746 @@
+Modem: later fixes of UniXNU/QcomSdx70Baseband, sound in calls, and the 5G switch.
+
+On top of c6750ce (upstream 2aeb17b and our call fixes), cherry-picked from upstream: 108498d, 29531ac,
+f7d03b1, 8d5cecc, e177c44, 4abb107, ab69e26. Calls connected on this phone but had no sound. The modem asks
+the service locator for "avs/audio" and the service registry notifier (QMI 0x42, instance 74) for the state
+of the audio DSP; neither was answered. Both are now, as in UniXNU-socrates 53d080b and 605106a, whose calls
+have sound. package/ShengQrtr.c tells the audio DSP about the modem. The 5G switch of iOS 27 (NAS 0x0033 with
+TLV a5) was refused; it becomes a mode preference that lasts until the next power cycle.
+Host tests: tests/test_sdx70_baseband.c in C11 and C++17.
+
+diff --git a/commcenter/MarbleNasBridge.inc b/commcenter/MarbleNasBridge.inc
+index 073bb1a..497226b 100644
+--- a/commcenter/MarbleNasBridge.inc
++++ b/commcenter/MarbleNasBridge.inc
+@@ -32,6 +32,16 @@ struct MnPresented {
+     unsigned sub;
+ };
+ #include "MarbleNasState.inc"
++// The service domain and the domains the cell offers, at the start of a system information TLV: 2 is data only, 3 voice and data.
++constexpr unsigned kNasLteSystemInfo=0x19;
++static void mnPromoteDomain(uint8_t *p,unsigned bytes,unsigned tlv) {
++    unsigned len=0;
++    const auto *info=cbd_find(p,bytes,tlv,&len);
++    if (!info || len<4) return;
++    auto *domain=p+(info-p);
++    if (domain[0]==1 && domain[1]==2) domain[1]=3;
++    if (domain[2]==1 && domain[3]==2) domain[3]=3;
++}
+ // Adapt xigua CommCenterNasState::bb_nas_promote_nr_domain on the owned
+ // host copy only. CommCenter suppresses bars on a data-only line even
+ // when the modem is carrying voice over IMS. Keep MPSS state unmodified.
+@@ -40,23 +50,22 @@ static void mnVoiceDomain(unsigned sub,uint8_t *p,unsigned bytes) {
+     const unsigned now=bb_now_ms();
+     if (!mnCurrent(sub,o) || !o.registered || o.epoch!=bb_native_control.epoch ||
+         !bb_nas_control_ready(now) || !mtCellularVoice(sub,now)) return;
+-    const unsigned status=p[0]==2?XIGUA_NAS_TLV_NR_STATUS_RESP:XIGUA_NAS_TLV_NR_STATUS_IND;
++    // A partial 0x4e can omit VoPS. Use only this owner's latest observation.
++    auto pref=o.ims_pref;
++    if (p[0]==2) pref={};
++    xigua_nas_ims_pref_observe_sysinfo(&pref,p,bytes);
+     unsigned len=0;
++    // LTE: a network that carries voice over IMS attaches the phone for data only.
++    const auto *lte=cbd_find(p,bytes,XIGUA_NAS_TLV_LTE_STATUS,&len);
++    if (lte && len==3 && lte[0]==2 && pref.lte_service && pref.lte_vops) mnPromoteDomain(p,bytes,kNasLteSystemInfo);
++    const unsigned status=p[0]==2?XIGUA_NAS_TLV_NR_STATUS_RESP:XIGUA_NAS_TLV_NR_STATUS_IND;
+     const auto *nr=cbd_find(p,bytes,status,&len);
+     // SM7475 reports 2/0 on both NR SA lines even during registered IMS
+     // service. Match xigua's service-status check, not the second byte.
+     if (!nr || len!=3 || nr[0]!=2) return;
+-    // A partial 0x4e can omit VoPS. Use only this owner's latest observation.
+-    auto pref=o.ims_pref;
+-    if (p[0]==2) pref={};
+-    xigua_nas_ims_pref_observe_sysinfo(&pref,p,bytes);
+     if (!pref.nr_service || !pref.nr_vops) return;
+     xigua_nas_ims_pref_promote_nr_vops(p,bytes);
+-    const auto *info=cbd_find(p,bytes,status+1,&len);
+-    if (!info || len<4) return;
+-    auto *domain=p+(info-p);
+-    if (domain[0]==1 && domain[1]==2) domain[1]=3;
+-    if (domain[2]==1 && domain[3]==2) domain[3]=3;
++    mnPromoteDomain(p,bytes,status+1);
+ }
+ // Both subscriptions can use QMUX1. Resolve the actual NAS client at
+ // enqueue time, before a CID is reused. Do not retain names or PLMNs.
+@@ -139,6 +148,20 @@ static void mnCancelBind(unsigned slot) {
+     bb_nas_state.waiting[slot]={};
+     --bb_nas_state.waitingCount;
+ }
++// A new bind selects another NAS owner. Requests this client sent before it
++// still need their answer, or CommCenter's ATCS timer resets the baseband.
++static void mnFinishRelays(unsigned slot) {
++    const auto &c=bb_qmux.client[slot];
++    for (auto &e:bb_nas_state.relay) {
++        if (!e.modem_txn || e.slot!=slot) continue;
++        const auto old=e;
++        e={};
++        if (!mnRelayCurrent(old)) continue;
++        const auto n=cbq_private_message(CBQ_QMI_RESPONSE,old.host_txn,old.message,kNasService,c.cid,
++                                         kNasInformationUnavailable,nullptr,0,bb_out,sizeof bb_out);
++        if (n) bb_push(c.channel?CBH_QMUX2:CBH_QMUX1,bb_out,n);
++    }
++}
+ static uint64_t mnCookie(unsigned sub) {
+     return __atomic_load_n(native_xigua_socket_cookie+sub,__ATOMIC_ACQUIRE);
+ }
+@@ -294,7 +317,7 @@ static bool marbleNasHost(const cbq_result &r,const uint8_t *sdu) {
+         const bool missing=!bb_nas_control_ready(bb_now_ms()) || !bb_nas_owner_available(sub,r) ||
+                            !bb_nas_state.owners[sub].registered;
+         if (missing || host.sub!=sub) {
+-            for (auto &e:bb_nas_state.relay) if (e.modem_txn && e.slot==slot) e={};
++            mnFinishRelays(slot);
+             host={};host.sub=uint8_t(sub);
+         }
+         auto &interest=mnInterest[slot];
+diff --git a/commcenter/MarbleNasState.inc b/commcenter/MarbleNasState.inc
+index 8b3bee6..1836b7e 100644
+--- a/commcenter/MarbleNasState.inc
++++ b/commcenter/MarbleNasState.inc
+@@ -327,7 +327,16 @@ bool bb_nas_relay_request(const cbq_result &r, const uint8_t *sdu)
+     }
+     // The SM7475 owns IMS and UAC. Do not claim that a request to change
+     // modem policy succeeded, or originate an iOS 27 preference change.
++    uint8_t rat[16];
++    const uint8_t *relay = sdu;
++    unsigned relay_len = r.len;
+     switch (message) {
++    case XIGUA_NAS_SET_SYS_SEL_PREF:
++        relay_len = xigua_nas_host_rat_request(sdu, r.len, rat, sizeof rat);
++        if (!relay_len) { bb_nas_relay_answer(r, sdu, CBQ_ERR_NOT_SUPPORTED); return true; }
++        relay = rat;
++        printf("[sdx70] network mode sub=%u mode=%#x\n", sub, cbd_rd16(rat + 10));
++        break;
+     case XIGUA_NAS_IMS_CALL_STATE: {
+         // As in Hakios NAS 00a1, relay the host notification to the
+         // bound owner. Keep the real modem response and access decision.
+@@ -347,16 +356,16 @@ bool bb_nas_relay_request(const cbq_result &r, const uint8_t *sdu)
+     }
+     if (bb_nas_answer_signal(r, sdu)) return true;
+     uint8_t request[512];
+-    if (!available || !txn || r.len > sizeof request || state.relay_serial == UINT16_MAX) {
++    if (!available || !txn || relay_len > sizeof request || state.relay_serial == UINT16_MAX) {
+         bb_nas_relay_answer(r, sdu, kNasInformationUnavailable);
+         return true;
+     }
+     for (auto &entry : state.relay) {
+         if (entry.modem_txn) continue;
+         const uint16_t modem_txn = ++state.relay_serial;
+-        memcpy(request, sdu, r.len);
++        memcpy(request, relay, relay_len);
+         cbq_wr16(request + 1, modem_txn);
+-        if (bb_queue_tx(owner.client.local_port, owner.client.node, owner.client.port, request, r.len)) {
++        if (bb_queue_tx(owner.client.local_port, owner.client.node, owner.client.port, request, relay_len)) {
+             entry = {modem_txn, uint16_t(txn), uint16_t(message), uint16_t(slot), bb_qmux.generation[slot], uint8_t(sub), bb_now_ms()};
+             return true;
+         }
+diff --git a/commcenter/XiguaNasImsPref.h b/commcenter/XiguaNasImsPref.h
+index e822497..2c7b117 100644
+--- a/commcenter/XiguaNasImsPref.h
++++ b/commcenter/XiguaNasImsPref.h
+@@ -603,4 +603,35 @@ static inline uint32_t xigua_nas_build_uac_call_ind(uint32_t response, uint64_t
+ }
+ #endif
+ 
++/*
++ * iOS 27 sends the 5G switch as Set System Selection Preference with TLVs of its own (UniXNU-socrates
++ * docs/voice-call-audio-fixes.md): a5 = 0 for 4G, 1 for 5G Auto and 5G On. The modem gets a mode preference
++ * that lasts until the next power cycle; nothing reaches its NV. Returns the 16 bytes written, or 0.
++ */
++static inline uint32_t xigua_nas_host_rat_request(const uint8_t *in, uint32_t length, uint8_t *out, uint32_t cap)
++{
++    if (!in || !out || length < 7u || cap < 16u || in[0] != 0u || cbd_rd16(in + 3) != XIGUA_NAS_SET_SYS_SEL_PREF)
++        return 0;
++    int mode = -1;
++    for (uint32_t at = 7u; at < length;) {
++        if (length - at < 3u) return 0;
++        const uint32_t size = cbd_rd16(in + at + 1u);
++        if (size > length - at - 3u) return 0;
++        if (in[at] == 0xa5u) {
++            if (!size || size > 4u || mode >= 0) return 0;
++            uint32_t value = 0;
++            for (uint32_t i = 0; i < size; ++i) value |= (uint32_t)in[at + 3u + i] << (8u * i);
++            if (value > 1u) return 0;
++            mode = (int)value;
++        }
++        at += 3u + size;
++    }
++    if (mode < 0) return 0;
++    for (uint32_t i = 0; i < 7u; ++i) out[i] = in[i];
++    cbd_wr16(out + 5, 9u);
++    out[7] = 0x11u; cbd_wr16(out + 8, 2u); cbd_wr16(out + 10, mode ? 0x0054u : 0x0010u);   /* 5G, 4G, 3G or 4G alone */
++    out[12] = XIGUA_NAS_TLV_CHANGE_DURATION; cbd_wr16(out + 13, 1u); out[15] = XIGUA_NAS_CHANGE_POWER_CYCLE;
++    return 16u;
++}
++
+ #endif /* XIGUA_NAS_IMS_PREF_H */
+diff --git a/commcenter/coachz_baseband.cpp b/commcenter/coachz_baseband.cpp
+index be4d889..9bda728 100644
+--- a/commcenter/coachz_baseband.cpp
++++ b/commcenter/coachz_baseband.cpp
+@@ -1743,6 +1743,21 @@ extern "C" void coachz_baseband_new_server(uint32_t service, uint32_t version_in
+   IOLockUnlock(bb_lock);
+ }
+ 
++/* The QMI services the modem announced, as service:instance in hex. */
++extern "C" int coachz_baseband_services_text(char *out, size_t capacity)
++{
++  int at = 0;
++  if (!bb_lock) return 0;
++  IOLockLock(bb_lock);
++  for (unsigned i = 0; i < CBQ_MAX_SERVERS; i++) {
++    const auto &server = bb_qmux.server[i];
++    if (server.present && at < (int)capacity)
++      at += snprintf(out + at, capacity - (size_t)at, "%s%x:%x", at ? " " : "", server.service, server.instance);
++  }
++  IOLockUnlock(bb_lock);
++  return at;
++}
++
+ extern "C" void coachz_baseband_del_server(uint32_t service, uint32_t node, uint32_t port)
+ {
+   if (!bb_lock) return;
+diff --git a/ims/XiguaImsDcmBearer.inc b/ims/XiguaImsDcmBearer.inc
+index 232c9bf..0fe7872 100644
+--- a/ims/XiguaImsDcmBearer.inc
++++ b/ims/XiguaImsDcmBearer.inc
+@@ -21,6 +21,7 @@ struct ImsDcmPdp {
+     uint8_t ip_family, profile, slot_index;
+     uint16_t failure;
+     bool accepted, closing, completed, indicated;
++    bool up, deactivated; /* the modem was given an address / the modem asked for the end */
+ };
+ static ImsDcmPdp imsdcm_pdp[kImsDcmSlots];
+ 
+@@ -78,14 +79,14 @@ static int imsdcm_reply(QmQrtr *q, uint32_t local, uint32_t node, uint32_t port,
+     return qm_router_qrtr_send_data(q, local, node, port, reply, used);
+ }
+ 
+-static bool imsdcm_indicate(ImsDcmPdp &p)
++static bool imsdcm_indicate(const ImsDcmPdp &p, uint16_t error)
+ {
+     const uint8_t pdp_id = uint8_t(p.slot_index + 1);
+     uint8_t packet[80];
+-    unsigned used = imsdcm_result(packet, QM_ROUTER_QMI_INDICATION, uint16_t(pdp_id), kImsDcmActivate, p.failure);
++    unsigned used = imsdcm_result(packet, QM_ROUTER_QMI_INDICATION, uint16_t(pdp_id), kImsDcmActivate, error);
+     imsdcm_tlv(packet, used, 1, pdp_id, 1);
+     imsdcm_tlv(packet, used, 0x10, p.sequence, 4);
+-    if (!p.failure) {
++    if (!error) {
+         const auto &s = p.wds.settings;
+         char address[40];
+         int len;
+@@ -116,7 +117,23 @@ static bool imsdcm_indicate(ImsDcmPdp &p)
+     if (qm_router_qrtr_send_data(&router, p.dcm_port, p.requester_node, p.requester_port, packet, used))
+         return false;
+     printf("XIGUA IMSDCM PDP: slot=%u activate indication error=%u family=%u\n",
+-           p.slot_index + 1u, p.failure, p.ip_family);
++           p.slot_index + 1u, error, p.ip_family);
++    return true;
++}
++
++/* The modem's IMS stack learns about this PDN only from the DCM service. A PDN that ends without a
++ * deactivate request is reported with the activate indication, QMI_ERR_NO_NETWORK and no address, as
++ * ImsQmiDcmServiceImpl::onServiceStatusChange does on PDP_DISCONNECTED (SM8550 lib-imscommon.so).
++ * Until then the modem stays registered over the dead PDN, and an SMS waits for SIP timer F (128 s).
++ * Returns false while the indication still has to be sent. */
++static bool imsdcm_end_reported(ImsDcmPdp &p)
++{
++    if (p.up && !p.deactivated && p.wds.epoch == xiguaEpoch) {
++        if (!imsdcm_indicate(p, kImsErrNoNetwork))
++            return false;
++        IOLog("[sdx70] IMS bearer %u end reported to the modem\n", p.slot_index + 1u);
++    }
++    p.up = false;
+     return true;
+ }
+ 
+@@ -132,9 +149,15 @@ static void imsdcm_wds_receive(void *ctx, QmQrtr *, uint32_t local, uint32_t nod
+         return;
+     if (bytes >= QM_ROUTER_QMI_HEADER && data[0] == QM_ROUTER_QMI_INDICATION) {
+         QmWdsPacketStatus status{};
+-        if (s.ready && !qm_wds_packet_status_decode(0, data, bytes, &status) &&
+-            (status.state != 2 || status.reconfigure))
++        if (s.ready && !p.closing && !qm_wds_packet_status_decode(0, data, bytes, &status) &&
++            (status.state != 2 || status.reconfigure)) {
++            const auto *end = mwds_field(data, bytes, 0x10, 2);
++            const auto *verbose = mwds_field(data, bytes, 0x11, 4);
++            IOLog("[sdx70] IMS bearer %u lost: state=%u reconfigure=%u end=%u verbose=%u/%d\n",
++                  p.slot_index + 1u, status.state, status.reconfigure, end ? cbd_rd16(end) : 0u,
++                  verbose ? cbd_rd16(verbose) : 0u, verbose ? int(int16_t(cbd_rd16(verbose + 2))) : 0);
+             p.closing = true;
++        }
+         return;
+     }
+     const uint64_t epoch = imsdcm_packet_epoch();
+@@ -182,7 +205,7 @@ static bool imsdcm_pdp_request(QmQrtr *q, uint32_t local, uint32_t node, uint32_
+             }
+         }
+         if (!imsdcm_reply(q, local, node, from, m, 0, *id, p.instance))
+-            p.closing = true;
++            p.closing = p.deactivated = true;
+         return true;
+     }
+     if (m.message != kImsDcmActivate)
+@@ -251,7 +274,8 @@ static void imsdcm_pdp_poll_one(unsigned slot)
+     if (!p.accepted)
+         return;
+     if (p.completed && p.indicated) {
+-        imsdcm_release_slot(p);
++        if (imsdcm_end_reported(p))
++            imsdcm_release_slot(p);
+         return;
+     }
+     const uint64_t now = ms(), epoch = imsdcm_packet_epoch();
+@@ -323,9 +347,10 @@ static void imsdcm_pdp_poll_one(unsigned slot)
+     if (!p.indicated && (s.ready || p.failure || p.completed)) {
+         if (!s.ready && !p.failure)
+             p.failure = kImsErrAborted;
+-        p.indicated = imsdcm_indicate(p);
++        p.indicated = imsdcm_indicate(p, p.failure);
++        p.up = p.indicated && !p.failure;
+     }
+-    if (p.completed && p.indicated)
++    if (p.completed && p.indicated && imsdcm_end_reported(p))
+         imsdcm_release_slot(p);
+ }
+ 
+diff --git a/include/QcomSdx70Baseband.h b/include/QcomSdx70Baseband.h
+index 604727f..8746c41 100644
+--- a/include/QcomSdx70Baseband.h
++++ b/include/QcomSdx70Baseband.h
+@@ -42,6 +42,7 @@ extern "C" {
+ #define QCOM_SDX70_PORT_IMS_DCM        0x4006u
+ #define QCOM_SDX70_PORT_IPA_CLIENT     0x4007u
+ #define QCOM_SDX70_PORT_GNSS_LOC       0x4008u
++#define QCOM_SDX70_PORT_SERVREG_NOTIF  0x4009u
+ 
+ /* Board-provided RMTFS storage operations (preloaded GPT modemst1/2/fsc/fsg).
+  * Writes stay in RAM by default so flash IMEI/EFS partitions are never corrupted. */
+diff --git a/ipa/QcomIpaV55.h b/ipa/QcomIpaV55.h
+index 762ef6e..76d95c0 100644
+--- a/ipa/QcomIpaV55.h
++++ b/ipa/QcomIpaV55.h
+@@ -42,6 +42,7 @@ extern "C" {
+ /* GIC SPIs (SM8550) */
+ #define QCOM_IPA_V55_SPI_IPA         654u
+ #define QCOM_IPA_V55_SPI_GSI         432u
++#define QCOM_IPA_V55_GSI_INTID       (32u + QCOM_IPA_V55_SPI_GSI)
+ 
+ /* IPA v5.5 routing / endpoint parameters */
+ #define QCOM_IPA_V55_MODEM_ROUTE_COUNT  11u
+@@ -243,6 +244,11 @@ enum {
+     QcomGsiEvIrq      = 0x2509c,
+     QcomGsiEvIrqMsk   = 0x250a0,
+     QcomGsiEvClear    = 0x250a4,
++    QcomGsiIeobIrq    = 0x250a8,
++    QcomGsiIeobIrqMsk = 0x250ac,
++    QcomGsiIeobClear  = 0x250b0,
++    QcomGsiTypeIeob   = 1u << 3,         /* gsi_reg.h enum gsi_irq_type_id GSI_IEOB */
++    QcomGsiEvModt     = 32,              /* gsi.c GSI_EVT_RING_INT_MODT: 1 ms of the 32 kHz clock */
+     QcomGsiGlobIrq    = 0x25200,
+     QcomGsiErrorLog   = 0x25240
+ };
+diff --git a/ipa/QcomIpaWan.h b/ipa/QcomIpaWan.h
+index 01bffc2..459030a 100644
+--- a/ipa/QcomIpaWan.h
++++ b/ipa/QcomIpaWan.h
+@@ -24,6 +24,7 @@ enum {
+     MwRxStride = 65536,
+     MwRxBytes = 65535,
+     MwGuard = 0xa5,
++    MwRxFlags = (2 << 16) | (1 << 9),   /* gsi_trans.c gsi_tre_flags: a transfer, the last of its packet (IEOT) */
+     MwArena = MwRxBase + MwRxCount * MwRxStride,
+     MwIova = 0x20000000,
+     MwMtu = 1500
+diff --git a/ipa/QcomIpaWan.inc b/ipa/QcomIpaWan.inc
+index 20388ca..7cff293 100644
+--- a/ipa/QcomIpaWan.inc
++++ b/ipa/QcomIpaWan.inc
+@@ -133,7 +133,7 @@ static void mwPostRx() {
+         auto *tre = reinterpret_cast<uint32_t *>(mwBuffer(mwRing(r.transfer[2] - MwIova, p.produced)));
+         slot[MwRxBytes] = MwGuard;
+         cleanToPoc(slot, MwRxStride);
+-        tre[0] = MwIova + off; tre[1] = 0; tre[2] = MwRxBytes; tre[3] = 0x20700;
++        tre[0] = MwIova + off; tre[1] = 0; tre[2] = MwRxBytes; tre[3] = MwRxFlags;
+         cleanToPoc(tre, 16);
+         ++p.produced;
+     }
+@@ -216,6 +216,49 @@ static int mwDrain(bool tx) {
+     return 0;
+ }
+ 
++/*
++ * The GSI interrupt, as drivers/net/ipa/gsi.c: an event ring's interrupt (IEOB) is masked and cleared when it comes, the worker reads the
++ * rings until they are empty, and then turns it on again. The descriptors follow gsi_trans.c: a received packet interrupts at once, a
++ * sent one (BEI) within the moderation time.
++ */
++static constexpr uint32_t kMwRings = (1u << 2) | (1u << 3);
++static volatile uint32_t mwIrqOn, mwIrqArmed, mwIrqEmpty;
++
++static void mwIsr(void *) {
++    const uint32_t events = rd(ipaGsi, QcomGsiIeobIrq) & kMwRings;
++    wr(ipaGsi, QcomGsiTypeIrqMsk, 0);
++    wr(ipaGsi, QcomGsiIeobIrqMsk, 0);
++    wr(ipaGsi, QcomGsiIeobClear, events);
++    native_xigua_wan_irq[events ? 0 : 1] = native_xigua_wan_irq[events ? 0 : 1] + 1;
++    mwIrqEmpty = events ? 0 : mwIrqEmpty + 1;
++    if (mwIrqEmpty > 100u) {   /* a line that stays up without an event: back to polling */
++        if (armcpu_spi_mask) (void)armcpu_spi_mask(QCOM_IPA_V55_GSI_INTID, true);
++        __atomic_store_n(&mwIrqOn, 0u, __ATOMIC_RELEASE);
++    }
++    __atomic_store_n(&mwIrqArmed, 0u, __ATOMIC_RELEASE);
++    wake(kEvRx);
++}
++
++static bool mwInterrupts() { return __atomic_load_n(&mwIrqOn, __ATOMIC_ACQUIRE) != 0u; }
++
++static void mwIrqAttach() {
++    if (mwIrqOn || !armcpu_spi_attach || !armcpu_spi_mask || !sdx70BoolFlag("sdx70-wan-irq", true)) return;
++    wr(ipaGsi, QcomGsiTypeIrqMsk, 0);
++    wr(ipaGsi, QcomGsiIeobIrqMsk, 0);
++    const int rc = armcpu_spi_attach(QCOM_IPA_V55_GSI_INTID, false, mwIsr, nullptr, nullptr, nullptr);
++    native_xigua_wan_irq[2] = uint32_t(rc);
++    IOLog("[sdx70] IPA GSI interrupt %u attach rc=%d\n", QCOM_IPA_V55_GSI_INTID, rc);
++    if (!rc) __atomic_store_n(&mwIrqOn, 1u, __ATOMIC_RELEASE);
++}
++
++/* Both rings are read: the next event interrupts. One that came meanwhile is latched and interrupts at once. */
++static void mwIrqArm() {
++    if (!mwInterrupts() || __atomic_load_n(&mwIrqArmed, __ATOMIC_ACQUIRE)) return;
++    __atomic_store_n(&mwIrqArmed, 1u, __ATOMIC_RELEASE);
++    wr(ipaGsi, QcomGsiIeobIrqMsk, kMwRings);
++    wr(ipaGsi, QcomGsiTypeIrqMsk, QcomGsiTypeIeob);
++}
++
+ static void mwPoll() {
+     auto *v = native_xigua_wan;
+     if (!v[0] || v[2]) return;
+@@ -225,6 +268,7 @@ static void mwPoll() {
+             !msSecondaryOnly(ms.sockets, ms.cards, native_xigua_uim, native_xigua_nas2[0]))
+             return;
+         baseband.error = mwOpen();
++        if (!baseband.error) mwIrqAttach();
+     }
+     const unsigned now = mft_ms();
+     if (!baseband.error) baseband.error = baseband_admit(1);
+@@ -233,7 +277,10 @@ static void mwPoll() {
+     if (!baseband.error && baseband.tx.produced != baseband.tx.reclaimed &&
+         (int32_t)(now - baseband.deadline) >= 0)
+         baseband.error = ETIMEDOUT;
+-    if (!baseband.error) mwPostRx();
++    if (!baseband.error) {
++        mwPostRx();
++        mwIrqArm();
++    }
+     if (now - baseband.lastCheck >= 1000 || baseband.error) {
+         baseband.lastCheck = now;
+         v[9] = rd(ipaGsi, ipaRings[3].ch_context + 0x10);
+diff --git a/tests/test_sdx70_baseband.c b/tests/test_sdx70_baseband.c
+index 7c1318e..6dfe56d 100644
+--- a/tests/test_sdx70_baseband.c
++++ b/tests/test_sdx70_baseband.c
+@@ -1163,6 +1163,34 @@ static void test_sm8550_transport(void)
+     CHECK(qcom_servreg_serve(sr_req, 25u, sr_rsp, sizeof(sr_rsp), &sr_len, &sr_found) == 1);
+     CHECK(sr_found == 1u && sr_len > 20u);
+ 
++    /* avs/audio leads the modem to the audio DSP */
++    uint8_t au_req[19] = { 0, 2, 0, 0x21, 0, 12, 0, 1, 9, 0 };
++    memcpy(au_req + 10, "avs/audio", 9);
++    CHECK(qcom_servreg_serve(au_req, sizeof(au_req), sr_rsp, sizeof(sr_rsp), &sr_len, &sr_found) == 1);
++    CHECK(sr_found == 1u);
++    /* and the notifier says that it is up */
++    uint8_t up_req[11] = { 0, 9, 0, 0x20, 0, 4, 0, 1, 1, 0, 1 };
++    CHECK(qcom_servreg_notif_serve(up_req, sizeof(up_req), sr_rsp, sizeof(sr_rsp)) == 21u);
++    CHECK(sr_rsp[0] == 2u && sr_rsp[1] == 9u && sr_rsp[3] == 0x20u && sr_rsp[5] == 14u && sr_rsp[10] == 0u);
++    CHECK(sr_rsp[14] == 0x10u && sr_rsp[17] == 0xffu && sr_rsp[20] == 0x1fu);
++    up_req[3] = 0x24;
++    CHECK(qcom_servreg_notif_serve(up_req, sizeof(up_req), sr_rsp, sizeof(sr_rsp)) == 14u && sr_rsp[10] == 1u);
++    CHECK(qcom_servreg_notif_serve(up_req, 6u, sr_rsp, sizeof(sr_rsp)) == 0u);
++    up_req[5] = 5;
++    CHECK(qcom_servreg_notif_serve(up_req, sizeof(up_req), sr_rsp, sizeof(sr_rsp)) == 0u);
++
++    /* the 5G switch of iOS 27 */
++    uint8_t rat_req[15] = { 0, 7, 0, 0x33, 0, 8, 0, 0xa5, 1, 0, 0, 0xa4, 1, 0, 1 }, rat_out[16];
++    const uint8_t want4[16] = { 0, 7, 0, 0x33, 0, 9, 0, 0x11, 2, 0, 0x10, 0, 0x17, 1, 0, 0 };
++    CHECK(xigua_nas_host_rat_request(rat_req, sizeof(rat_req), rat_out, sizeof(rat_out)) == 16u);
++    CHECK(memcmp(rat_out, want4, sizeof(want4)) == 0);
++    rat_req[10] = 1;
++    CHECK(xigua_nas_host_rat_request(rat_req, sizeof(rat_req), rat_out, sizeof(rat_out)) == 16u && rat_out[10] == 0x54u);
++    rat_req[10] = 2;
++    CHECK(xigua_nas_host_rat_request(rat_req, sizeof(rat_req), rat_out, sizeof(rat_out)) == 0u);
++    rat_req[10] = 1; rat_req[12] = 9;
++    CHECK(xigua_nas_host_rat_request(rat_req, sizeof(rat_req), rat_out, sizeof(rat_out)) == 0u);
++
+     /* RMTFS OPEN + ALLOC_BUFF */
+     struct FakeRmtfsCtx rctx;
+     memset(&rctx, 0, sizeof(rctx));
+@@ -2598,6 +2626,7 @@ namespace wan_test_harness {
+ #include "../commcenter/XiguaBasebandTx.h"
+ static constexpr uint32_t kFatal = 1u << 31;
+ static constexpr uint32_t kEvSend = 1u;
++static constexpr uint32_t kEvRx = 2u;
+ 
+ struct FakeMmio {
+     uint32_t words[0x26000 / 4u];
+@@ -2616,6 +2645,11 @@ static uint64_t xiguaEpoch = 1ull;
+ static uint32_t gSlave = 0u, gTxCount = 0u;
+ static volatile uint32_t native_xigua_wan[32] = {};
+ static volatile uint32_t native_xigua_timers[16] = {};
++static volatile uint32_t native_xigua_wan_irq[4] = {};
++static int (*armcpu_spi_attach)(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) = nullptr; /* polled here */
++static int (*armcpu_spi_mask)(uint32_t, bool) = nullptr;
++static inline bool sdx70BoolFlag(const char *, bool value) { return value; }
++#define IOLog(...) do {} while (0)
+ static volatile uint32_t native_xigua_data[24] = {};
+ static volatile int32_t native_xigua_uim[12] = {};
+ static volatile int32_t native_xigua_nas2[4] = {};
+@@ -2685,6 +2719,7 @@ static inline void wr(FakeMmio &m, uint32_t off, uint32_t val)
+ #pragma clang diagnostic ignored "-Wunused-function"
+ #include "../ipa/QcomIpaWan.inc"
+ #pragma clang diagnostic pop
++#undef IOLog
+ 
+ static void init_env(uint8_t *arena_buf, FakeDmaOwner &dma_owner, bool timers_enabled)
+ {
+diff --git a/transport/QcomSdx70Mpss.cpp b/transport/QcomSdx70Mpss.cpp
+index 76b99cf..8c45a48 100644
+--- a/transport/QcomSdx70Mpss.cpp
++++ b/transport/QcomSdx70Mpss.cpp
+@@ -90,6 +90,8 @@ void marble_carrier_slot(uint64_t epoch, unsigned sub, unsigned route,
+                          uint64_t cookie, const uint8_t *ef, bool inserted) __attribute__((weak));
+ int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
+ int armcpu_spi_mask(uint32_t, bool) __attribute__((weak_import));
++struct fuxi_icc_path *fuxi_icc_get(const char *client, uint16_t src, uint16_t dst, uint32_t tag) __attribute__((weak_import));
++int fuxi_icc_set_bw(struct fuxi_icc_path *path, uint32_t avg_kbps, uint32_t peak_kbps) __attribute__((weak_import));
+ 
+ /* Shared C-linkage telemetry and runtime state arrays exported for coachz_baseband.cpp & diagnostics */
+ volatile uint32_t native_xigua_abp[24] = { 1 };
+@@ -113,6 +115,7 @@ volatile int32_t native_xigua_voice2[40] = { 1 };
+ volatile uint32_t native_xigua_voice_events[12];
+ volatile uint32_t native_xigua_voice_events2[12];
+ volatile uint32_t native_xigua_wan[32] = { 1 };
++volatile uint32_t native_xigua_wan_irq[4];   /* data interrupts, interrupts without an event, attach result */
+ volatile int32_t native_xigua_wds[32] = { 1 };
+ volatile int32_t native_xigua_dcm[20] = { 1 };
+ volatile int32_t native_xigua_sim_slots[48] = { 1 };
+@@ -212,6 +215,7 @@ constexpr uint32_t kIpaHostPort     = QCOM_SDX70_PORT_IPA_HOST;
+ constexpr uint32_t kImsDcmPort      = QCOM_SDX70_PORT_IMS_DCM;
+ constexpr uint32_t kIpaClientPort   = QCOM_SDX70_PORT_IPA_CLIENT;
+ constexpr uint32_t kGnssLocPort     = QCOM_SDX70_PORT_GNSS_LOC;
++constexpr uint32_t kServregNotifPort = QCOM_SDX70_PORT_SERVREG_NOTIF;
+ constexpr uint32_t kRadioPort       = 0x4200u;
+ 
+ constexpr uint32_t kEvSend          = 1u << 0;
+@@ -620,6 +624,31 @@ static bool sendRscActive(const QcomRscLayout *layout, const uint32_t *addrs,
+     return done;
+ }
+ 
++/* Bandwidth votes through the board's interconnect framework (UniXNU-fuxi FuxiIcc.h), node ids of qcom,kalama.h.
++ * mss-ddr is the PAS driver's rproc_ddr path, at UINT_MAX from the start of the boot to the handover (qcom_q6v5_pas.c
++ * do_bus_scaling). The other two are IPA's paths at the svs2 row of its bus table (stock DTB of OS2.0.203.0.VMCCNXM,
++ * qcom,ipa@3e00000 qcom,svs2, which has 0 for ipa_to_llcc). */
++struct ModemBandwidth { char name[10]; uint16_t src, dst; uint32_t avg, peak; };
++enum { kBwMssDdr, kBwIpaDdr, kBwIpaCfg, kBwCount };
++static const ModemBandwidth kModemBandwidth[kBwCount] = {
++    { "mss-ddr", 3u, 512u, UINT32_MAX, UINT32_MAX },
++    { "ipa-ddr", 3u, 512u, 0u, 1300000u },
++    { "ipa-cfg", 2u, 530u, 0u, 76800u },
++};
++static struct fuxi_icc_path *gModemPath[kBwCount];
++
++/* False when the framework is not there; the caller then writes the bus clock managers itself. */
++static bool modemBandwidth(unsigned i, bool on)
++{
++    if (!&fuxi_icc_get || !&fuxi_icc_set_bw) return false;
++    const ModemBandwidth &b = kModemBandwidth[i];
++    if (!gModemPath[i]) gModemPath[i] = fuxi_icc_get(b.name, b.src, b.dst, 0u);
++    if (!gModemPath[i]) return false;
++    const int rc = fuxi_icc_set_bw(gModemPath[i], on ? b.avg : 0u, on ? b.peak : 0u);
++    if (rc) IOLog("[sdx70] %s bandwidth rc=%d\n", b.name, rc);
++    return true;
++}
++
+ static void publishProxyPowerStats(bool lastRscOk)
+ {
+     native_sdx70_power_stats[0] = gProxyVotes.held ? 1 : 0;
+@@ -636,6 +665,7 @@ static bool assertModemProxyVotes()
+     unsigned count = 0;
+     if (!qcom_sdx70_proxy_prepare_assert(&gProxyVotes, addrs, vals, &count))
+         return false;
++    (void)modemBandwidth(kBwMssDdr, true);
+     bool issued = false;
+     const bool ok = sendRscActive(&gRscLayout, addrs, vals, count, &issued);
+     if (issued) {
+@@ -652,6 +682,7 @@ static bool releaseModemProxyVotes(bool isHandover, const char *reason)
+     unsigned count = 0;
+     if (!qcom_sdx70_proxy_prepare_release(&gProxyVotes, addrs, vals, &count))
+         return false;
++    (void)modemBandwidth(kBwMssDdr, false);
+     bool issued = false;
+     const bool ok = sendRscActive(&gRscLayout, addrs, vals, count, &issued);
+     if (issued) {
+@@ -694,7 +725,14 @@ static int voteModemRailsAndIpa()
+         (void)assertModemProxyVotes();
+         if (!gProxyVotes.held) rc = -EBUSY;
+     }
+-    if (!rc &&
++    /* IP0 is IPA's core clock (clk-rpmh.c ipa), so no bandwidth path votes it. */
++    if (!rc && modemBandwidth(kBwIpaCfg, true)) {
++        (void)modemBandwidth(kBwIpaDdr, true);
++        const uint32_t ip0Vote = QCOM_SDX70_BCM_IP0_VOTE;
++        if (!qcom_cmd_db_find(copy, QCOM_SDX70_CMD_DB_SIZE, "IP0", &ip0) &&
++            !sendRscActive(&gRscLayout, &ip0.address, &ip0Vote, 1u))
++            IOLog("[sdx70] IPA clock vote timed out\n");
++    } else if (!rc &&
+         !qcom_cmd_db_find(copy, QCOM_SDX70_CMD_DB_SIZE, "CN0", &cn0) &&
+         !qcom_cmd_db_find(copy, QCOM_SDX70_CMD_DB_SIZE, "MC0", &mc0) &&
+         !qcom_cmd_db_find(copy, QCOM_SDX70_CMD_DB_SIZE, "IP0", &ip0)) {
+@@ -1776,7 +1814,7 @@ static int ipaCommandTest(uint32_t *out_flavor, uint32_t *out_shared)
+ 
+     for (const auto &ring : ipaRings) {
+         wr(ipaGsi, ring.ch_context + 0x48u, qcom_gsi_qos(&ring));
+-        wr(ipaGsi, ring.ev_context + 0x20u, 1u << 16);
++        wr(ipaGsi, ring.ev_context + 0x20u, (1u << 16) | QcomGsiEvModt);
+         for (unsigned o = 0x24u; o <= 0x34u; o += 4u) wr(ipaGsi, ring.ev_context + o, 0u);
+         wr(ipaGsi, ring.ev_db + 4u, 0u);
+         wr(ipaGsi, ring.ev_db, qcom_gsi_event_prime(&ring));
+@@ -2901,6 +2939,17 @@ static void onQrtrData(void *, uint32_t dst_port, uint32_t src_node, uint32_t sr
+             (void)qrtrEmit(QCOM_QRTR_DATA, kLocatorPort, src_node, src_port, out, out_len);
+         return;
+     }
++    if (dst_port == kServregNotifPort) {
++        uint8_t out[32];
++        const uint32_t out_len = qcom_servreg_notif_serve(body, len, out, sizeof(out));
++        if (out_len) {
++            const int rc = qrtrEmit(QCOM_QRTR_DATA, kServregNotifPort, src_node, src_port, out, out_len);
++            static unsigned logs;
++            if (logs++ < 8u)
++                IOLog("[sdx70] audio domain state asked msg=%#x rc=%d\n", unsigned(body[3]) | unsigned(body[4]) << 8, rc);
++        }
++        return;
++    }
+     if (dst_port == kRmtfsPort) {
+         uint8_t out[128];
+         const uint32_t out_len = qcom_rmtfs_serve(&gRmtfs, body, len, out, sizeof(out));
+@@ -2998,6 +3047,9 @@ static void onQrtrLookup(void *, uint32_t svc, uint32_t, uint32_t node)
+ {
+     if (!svc || svc == QCOM_SERVREG_SERVICE)
+         (void)qrtr_send_new_server(&gQrtr, node, QCOM_SERVREG_SERVICE, QCOM_SERVREG_VERSION, QCOM_SERVREG_INSTANCE, kLocatorPort);
++    if (!svc || svc == QCOM_SERVREG_NOTIF_SERVICE)
++        (void)qrtr_send_new_server(&gQrtr, node, QCOM_SERVREG_NOTIF_SERVICE, QCOM_SERVREG_NOTIF_VERSION,
++                                   QCOM_SERVREG_NOTIF_AUDIO_INSTANCE, kServregNotifPort);
+     if (!svc || svc == QCOM_RMTFS_SERVICE)
+         (void)qrtr_send_new_server(&gQrtr, node, QCOM_RMTFS_SERVICE, QCOM_RMTFS_VERSION, QCOM_RMTFS_INSTANCE, kRmtfsPort);
+     if (!svc || svc == QCOM_TFTP_SERVICE) {
+@@ -3397,7 +3449,9 @@ static void mpssWorkerMain(void *, wait_result_t)
+                (native_ipa_config[10] && native_ipa_config[10] != native_ipa_publish[10]))));
+         const bool wanOpen =
+             native_xigua_wan[1] == 5u && !native_xigua_wan[2] && baseband.published;
+-        const bool wanTxInflight = baseband.tx.produced != baseband.tx.reclaimed;
++        /* The data engine's interrupt wakes the worker for received packets and completed ones. */
++        const bool wanPolled = !mwInterrupts();
++        const bool wanTxInflight = wanPolled && baseband.tx.produced != baseband.tx.reclaimed;
+         const bool simFastScan = ms.recovery.fastUntil != 0u || ms.recovery.inflight != 0u;
+ 
+         const QcomSdx70WorkerState ws = {
+@@ -3406,9 +3460,9 @@ static void mpssWorkerMain(void *, wait_result_t)
+             hasRunnableTx ? uint8_t(1u) : uint8_t(0u),
+             ipaBootPending ? uint8_t(1u) : uint8_t(0u),
+             simFastScan ? uint8_t(1u) : uint8_t(0u),
+-            wanOpen ? uint8_t(1u) : uint8_t(0u),
++            wanPolled && wanOpen ? uint8_t(1u) : uint8_t(0u),
+             wanTxInflight ? uint8_t(1u) : uint8_t(0u),
+-            qcom_sdx70_wan_burst_active(nowMs, wanLastActivityMs),
++            wanPolled ? qcom_sdx70_wan_burst_active(nowMs, wanLastActivityMs) : uint8_t(0u),
+             mpssFatal ? uint8_t(1u) : uint8_t(0u),
+         };
+         (void)waitForWake(qcom_sdx70_worker_timeout_ms(&ws));
+diff --git a/transport/QcomServReg.h b/transport/QcomServReg.h
+index ecf095e..d41365a 100644
+--- a/transport/QcomServReg.h
++++ b/transport/QcomServReg.h
+@@ -29,6 +29,7 @@ static const struct qcom_servreg_entry qcom_servreg_table[] = {
+     { "tms/servreg",     "msm/modem/root_pd", 180u },
+     { "gps/gps_service", "msm/modem/root_pd", 180u },
+     { "avtimer/avtimer", "msm/adsp/audio_pd",  74u },
++    { "avs/audio",       "msm/adsp/audio_pd",  74u },
+ };
+ 
+ static inline const uint8_t *qcom_servreg_tlv(const uint8_t *m, uint32_t length,
+@@ -127,6 +128,38 @@ static inline int qcom_servreg_serve(const uint8_t *req, uint32_t req_length,
+     return 1;
+ }
+ 
++/*
++ * Service registry notifier (service 0x42, Linux drivers/soc/qcom/pdr_internal.h). The modem registers
++ * with the instance of the ADSP audio domain to learn that the audio DSP is up before it sends voice
++ * packets to it. The host runs no registry of its own, so it reports the domain up (UniXNU-socrates
++ * 605106a, where calls have sound in both directions).
++ */
++#define QCOM_SERVREG_NOTIF_SERVICE        0x42u
++#define QCOM_SERVREG_NOTIF_VERSION        1u
++#define QCOM_SERVREG_NOTIF_AUDIO_INSTANCE 74u
++#define QCOM_SERVREG_REGISTER_LISTENER    0x0020u
++#define QCOM_SERVREG_QUERY_STATE          0x0021u
++#define QCOM_SERVREG_STATE_UP             0x1fffffffu
++
++/* Returns the length of the answer, 0 for anything that is not a request. */
++static inline uint32_t qcom_servreg_notif_serve(const uint8_t *req, uint32_t req_length, uint8_t *out, uint32_t cap)
++{
++    if (!req || !out || req_length < 7u || cap < 21u || req[0] != 0x00u ||
++        ((uint32_t)req[5] | ((uint32_t)req[6] << 8)) != req_length - 7u) return 0;
++    const uint32_t msg = (uint32_t)req[3] | ((uint32_t)req[4] << 8);
++    const int known = msg == QCOM_SERVREG_REGISTER_LISTENER || msg == QCOM_SERVREG_QUERY_STATE;
++    const uint8_t result[4] = { (uint8_t)(known ? 0u : 1u), 0u, (uint8_t)(known ? 0u : 57u), 0u };
++    const uint8_t up[4] = { 0xffu, 0xffu, 0xffu, 0x1fu };   /* QCOM_SERVREG_STATE_UP */
++    uint32_t at = 7u;
++    memcpy(out, req, 7u);
++    out[0] = 0x02u;
++    (void)qcom_servreg_tlv_put(out, cap, &at, 0x02u, result, 4u);
++    if (known) (void)qcom_servreg_tlv_put(out, cap, &at, 0x10u, up, 4u);
++    out[5] = (uint8_t)(at - 7u);
++    out[6] = 0u;
++    return at;
++}
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/userspace/QcomCellularAgent.mm b/userspace/QcomCellularAgent.mm
+index b367a8a..7569f2e 100644
+--- a/userspace/QcomCellularAgent.mm
++++ b/userspace/QcomCellularAgent.mm
+@@ -367,7 +367,8 @@ static int radioReport(bool asStatus = false, bool countSubscribers = false) {
+ 
+ static void observeRadio(const MarbleCellConfig &c, MarbleCellReport &r, const char *selfPath) {
+     static pid_t child = 0;
+-    static uint32_t wake = 0, generation = 0;
++    static uint32_t wake = 0, generation = 0, rat = 0;
++    static bool sampled = false;
+     static int next = 10;
+     if (child) {
+         int status = 0;
+@@ -381,6 +382,7 @@ static void observeRadio(const MarbleCellConfig &c, MarbleCellReport &r, const c
+             if (code >= 128 && code < 208) {
+                 r.ct_services = code & 7; r.ct_selected = (code >> 3) & 1; r.ct_rat = (code >> 4) & 7;
+                 r.ct_status = 0;
++                sampled = true;
+             }
+             ++r.ct_samples;
+             r.ct_at_read = r.reads; r.ct_wake = int(wake); r.ct_generation = int(generation);
+@@ -390,11 +392,14 @@ static void observeRadio(const MarbleCellConfig &c, MarbleCellReport &r, const c
+         }
+     }
+     if (r.config_error || r.reads < next) return;
++    // Each sample launches a CoreTelephony client, so take one per wake, configuration and radio technology.
++    if (sampled && wake == c.wake && generation == c.generation && rat == c.rat) return;
+     char path[256];
+     strlcpy(path, (selfPath && selfPath[0]) ? selfPath : QCOM_CELLULAR_AGENT_PATH, sizeof path);
+     char arg[] = "--radio-status";
+     char *args[] = { path, arg, nullptr }, *env[] = { nullptr };
+-    wake = c.wake; generation = c.generation;
++    wake = c.wake; generation = c.generation; rat = c.rat;
++    sampled = false;
+     pid_t pid = 0;
+     const int error = posix_spawn(&pid, path, nullptr, nullptr, args, env);
+     if (!error) child = pid;

@@ -18,7 +18,7 @@ volatile int32_t native_qrtr_stats[16];
 /* the services the DSP announced, as service:instance in hex */
 char native_qrtr_text[256];
 
-enum {kLocalNode = 1, kLocatorPort = 1, kClientPortBase = 0x100, kMaxClients = 12, kMaxWatchers = 4};
+enum {kLocalNode = 1, kLocatorPort = 1, kNotifierPort = 2, kClientPortBase = 0x100, kMaxClients = 12, kMaxWatchers = 4};
 
 static const char *const kAudio[] = {"avs/audio", NULL};
 static const char *const kGps[] = {"gps/gps_service", NULL};
@@ -125,6 +125,26 @@ static void locator(void *context, QcomQrtr *q, uint32_t port, uint32_t node, ui
     }
     const uint32_t n = qcom_servloc_answer(kDomains, sizeof kDomains / sizeof kDomains[0], data, length, answer, sizeof answer);
     if (n && !qcom_qrtr_send_data(q, port, node, from, answer, n)) native_qrtr_stats[7]++;
+}
+
+/* Service registry notifier (QMI service 0x42, Linux drivers/soc/qcom/pdr_internal.h), announced with the instance of the modem's root
+ * domain (180): the audio DSP learns from it that the modem is up and then exchanges voice packets with it. The modem is told the same
+ * about the audio domain by QcomServReg.h (UniXNU-socrates 605106a). Answers to 0x20 register listener and 0x21 query: state UP. */
+enum {kNotifierService = 0x42, kNotifierInstance = 180 << 8 | 1};
+volatile uint32_t fuxi_servreg_stats[3];   /* requests, answers, the last message */
+
+static void notifier(void *context, QcomQrtr *q, uint32_t port, uint32_t node, uint32_t from, const uint8_t *data, uint32_t length)
+{
+    (void)context;
+    QcomQmiMessage m;
+    if (qcom_qmi_parse(data, length, &m) || m.type != QCOM_QMI_REQUEST) return;
+    const int known = m.message == 0x20 || m.message == 0x21;
+    const uint8_t answer[21] = {QCOM_QMI_RESPONSE, (uint8_t)m.transaction, (uint8_t)(m.transaction >> 8), (uint8_t)m.message,
+                                (uint8_t)(m.message >> 8), known ? 14 : 7, 0, 0x02, 4, 0, known ? 0 : 1, 0, known ? 0 : 57, 0,
+                                0x10, 4, 0, 0xff, 0xff, 0xff, 0x1f};
+    fuxi_servreg_stats[0]++;
+    fuxi_servreg_stats[2] = m.message;
+    if (!qcom_qrtr_send_data(q, port, node, from, answer, known ? 21 : 14)) fuxi_servreg_stats[1]++;
 }
 
 static void linkState(void *context, int up)
@@ -243,6 +263,7 @@ void sheng_qrtr_start(void)
     lck_mtx_lock(&gQrtrLock);
     qcom_qrtr_init(&gQrtr, kLocalNode, send, NULL);
     qcom_qrtr_add_service(&gQrtr, QCOM_SERVLOC_SERVICE, QCOM_SERVLOC_INSTANCE, kLocatorPort, locator, NULL);
+    qcom_qrtr_add_service(&gQrtr, kNotifierService, kNotifierInstance, kNotifierPort, notifier, NULL);
     qcom_qrtr_set_server_notify(&gQrtr, onServerChange, NULL);
     gChannel = sheng_adsp_channel("IPCRTR", 2048, 12, 0, &client, NULL);
     gQrtrReady = gChannel != NULL;
