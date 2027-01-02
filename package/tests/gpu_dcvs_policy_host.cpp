@@ -295,9 +295,40 @@ static void test_linux_governor() {
     assert(dec.want == SHENG_GPU_TOP && dec.reason == 6u);
 }
 
+// The secure world's governor: when it is asked, and what is decided without it.
+void test_secure_governor() {
+    ShengGpuTz tz = {};
+    int steps = 9;
+    assert(!sheng_gpu_tz_sample(&tz, 4u, true, 0, 4 * kMs, 2 * kMs, &steps) && steps == 0);    // less than 10 ms
+    assert(sheng_gpu_tz_sample(&tz, 4u, true, 0, 6 * kMs, 3 * kMs, &steps));
+    assert(tz.total_us == 10000u && tz.busy_us == 5000u);
+    tz.total_us = tz.busy_us = 0;
+    assert(!sheng_gpu_tz_sample(&tz, 4u, true, 0, 10 * kMs, kMs / 2, &steps));                  // below 1 ms of work: summed on
+    assert(sheng_gpu_tz_sample(&tz, 4u, true, 0, 10 * kMs, kMs, &steps) && tz.total_us == 20000u);
+    tz.total_us = tz.busy_us = 0;
+    assert(!sheng_gpu_tz_sample(&tz, 4u, true, 0, 60 * kMs, 60 * kMs, &steps));                 // over 50 ms of work: the top, unasked
+    assert(sheng_gpu_tz_level(4u, steps) == SHENG_GPU_TOP);
+    assert(!sheng_gpu_tz_sample(&tz, 6u, false, 79 * kMs, 10 * kMs, 0, &steps) && steps == 0 && !tz.asleep);
+    assert(!sheng_gpu_tz_sample(&tz, 6u, false, 80 * kMs, 10 * kMs, 0, &steps) && tz.asleep);
+    assert(sheng_gpu_tz_level(6u, steps) == 1u);
+    assert(!sheng_gpu_tz_sample(&tz, 1u, false, 200 * kMs, 100 * kMs, 0, &steps) && tz.asleep);
+    assert(!sheng_gpu_tz_sample(&tz, 1u, true, 0, 100 * kMs, 5 * kMs, &steps) && !tz.asleep && tz.ns == 0u);
+    assert(sheng_gpu_tz_level(2u, 5) == 1u && sheng_gpu_tz_level(7u, -5) == SHENG_GPU_TOP && sheng_gpu_tz_level(5u, 1) == 4u);
+    // No boost for a touch, and the heat limit still holds above its answer.
+    ShengGpuDcvsConfig cfg = sheng_gpu_dcvs_make_config(1, 1, 80, true, 95, 5);
+    cfg.allow_boost = false;
+    ShengGpuDcvsState st = {};
+    ShengGpuDcvsInput in = {3u, 0u, 1u, true, true, 3 * kMs, 16 * kMs, 130ull, 130ull, 0ull, 0ull, 0ull, true, true, 45000, 2u, 0u};
+    assert(sheng_gpu_dcvs_decide(&cfg, &in, &st).want == 2u);
+    in.stock_want = SHENG_GPU_TOP;
+    in.gpu_mc = 96000;
+    assert(sheng_gpu_dcvs_decide(&cfg, &in, &st).want == 1u);
+}
+
 } // namespace
 
 int main() {
+    test_secure_governor();
     test_linux_governor();
     test_fx_t13_floor_span_anti_dilution();
     test_slow_to_early_wake_transition();

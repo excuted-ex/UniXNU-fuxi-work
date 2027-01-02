@@ -11,7 +11,7 @@ State: `[ ]` open, `[~]` built but not measured, `[x]` done, `[-]` dropped.
 Every file, patch, boot argument, driver pin and side branch of its `main` (`596ca63`) was compared with ours. The pieces that are
 not listed in the steps below:
 
-- [ ] **Stock CPU speed rules** (`49a733b`, `61e4a4f`, `a2651a1`, `FuxiCpuDcvs.h`). Ours asks for 1.5 times the load, goes to the top from
+- [~] **Stock CPU speed rules** (latch109, `kern.fuxi_cpu_rule=1`, not measured; ours from CameraClock.h, already used with the camera) (`49a733b`, `61e4a4f`, `a2651a1`, `FuxiCpuDcvs.h`). Ours asks for 1.5 times the load, goes to the top from
   70 % busy and holds the big cores at 75 and 60 % (100 % with the GPU at 25 % or more) for 1 s after each touch. Stock asks for 1.25 times
   the load, and a touch raises only the small cores, for 100 ms; 1.0 GHz for the others while a list scrolls. Upstream gives no power
   figure. Lower floors alone were within the noise here (latch75), so this needs a switch and a measurement of power and late frames.
@@ -55,7 +55,7 @@ were read for the repositories of this chip, the code for the pieces marked (cod
 
 For the next image, by expected use:
 
-- [ ] **Stock GPU speed rule of the secure world**, `msm-adreno-tz` (UniXNU-fuxi `c204971`, `6f3882c`) (code): asked every 10 ms while
+- [~] **Stock GPU speed rule of the secure world** (latch109, `kern.fuxi_gpu_governor=2`, not measured), `msm-adreno-tz` (UniXNU-fuxi `c204971`, `6f3882c`) (code): asked every 10 ms while
   there is work, more than 50 ms busy goes to the top, 80 ms without work to the bottom. It is upstream's default since today; no figures
   given. A third choice next to `kern.fuxi_gpu_governor` 0 and 1.
   Kerfand-0721/UniXNU-fuxi took it on 2 January (`3b81fc1`, switch `kern.unixnu_gpu_governor`, state `kern.unixnu_gpu_tz`). `5e0b0f5` is needed with it:

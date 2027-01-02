@@ -348,6 +348,25 @@ static int fuxi_sysctl_cpu_camera SYSCTL_HANDLER_ARGS {
 static const char d_cpu_camera[] BDE_DC = "Stock CPU speeds while the camera is on";
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_cpu_camera, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_cpu_camera, "I", d_cpu_camera);
 
+// The stock CPU speeds for the whole system (CpuFreqProbe.cpp): 1.25 times the demand, no frequency held high for a touch or a frame.
+extern volatile unsigned fuxi_cpu_rule __attribute__((weak_import));
+static int fuxi_sysctl_cpu_rule SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    if (!&fuxi_cpu_rule) return ENOENT;
+    int value = (int)fuxi_cpu_rule;
+    if (req->newptr) {
+        const int auth = unixnu_require_root(req);
+        if (auth) return auth;
+    }
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    if (value < 0 || value > 1) return EINVAL;
+    fuxi_cpu_rule = (unsigned)value;
+    return 0;
+}
+static const char d_cpu_rule[] BDE_DC = "Stock CPU speeds all the time";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_cpu_rule, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_cpu_rule, "I", d_cpu_rule);
+
 // The GPU driver's cache cleaning of the surfaces it imports (Adreno740 NativeAdrenoVm.h). fuxi_cache_skip = 1 leaves it out for surfaces
 // that only a device wrote since the last one (the camera's); 0 cleans them and counts. fuxi_cache_stat: all cleaning (time base ticks, MiB,
 // longest, passes), then cleanings:MiB of imports by reason: no tag, first, changed by the CPU, same content, changed by a device.
@@ -554,7 +573,8 @@ static const char d_system_cache[] BDE_DC = "Shared system cache: 0 as the boot 
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_system_cache, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_system_cache, "A", d_system_cache);
 
 // kern.fuxi_gpu_governor (GpuPowerProbe.cpp): 0 = the rules of GpuDcvsPolicy.h with the top level under a touch, 1 = the governor of Linux's
-// msm driver with a boost only for a frame that is late. The string counts those boosts.
+// msm driver with a boost only for a frame that is late (kern.fuxi_gpu_late counts those), 2 = the secure world's governor of the stock
+// software. kern.fuxi_gpu_tz is its state; with ready other than 1 the rules of 0 stay in force.
 extern volatile uint32_t fuxi_gpu_governor __attribute__((weak_import));
 extern volatile uint32_t fuxi_gpu_deadline_boosts __attribute__((weak_import));
 static int fuxi_sysctl_gpu_governor SYSCTL_HANDLER_ARGS {
@@ -567,13 +587,24 @@ static int fuxi_sysctl_gpu_governor SYSCTL_HANDLER_ARGS {
     }
     const int error = sysctl_handle_int(oidp, &value, 0, req);
     if (error || !req->newptr) return error;
-    if (value < 0 || value > 1) return EINVAL;
+    if (value < 0 || value > 2) return EINVAL;
     fuxi_gpu_governor = (uint32_t)value;
     return 0;
 }
-static const char d_gpu_governor[] BDE_DC = "GPU speed: 0 load rules and the top level under a touch, 1 the governor of the Linux msm driver";
+static const char d_gpu_governor[] BDE_DC = "GPU speed: 0 load rules and the top level under a touch, 1 the governor of the Linux msm driver, 2 the secure world's (msm-adreno-tz)";
 static const char d_gpu_late[] BDE_DC = "GPU boosts because a frame was late";
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_gpu_governor, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_gpu_governor, "I", d_gpu_governor);
+extern volatile uint32_t native_gpu_tz[6] __attribute__((weak_import));
+static int fuxi_sysctl_gpu_tz SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&native_gpu_tz) return ENOENT;
+    char out[128];
+    const int n = snprintf(out, sizeof out, "ready=%#x version=%u answers=%u last=%d failures=%u max_us=%u", native_gpu_tz[0], native_gpu_tz[1],
+                           native_gpu_tz[2], (int)native_gpu_tz[3], native_gpu_tz[4], native_gpu_tz[5]);
+    return SYSCTL_OUT(req, out, (size_t)n + 1);
+}
+static const char d_gpu_tz[] BDE_DC = "The secure world's GPU governor: state, version, answers and the last one, failures, longest call";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_gpu_tz, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_gpu_tz, "A", d_gpu_tz);
 static int fuxi_sysctl_gpu_late SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
     const uint32_t n = &fuxi_gpu_deadline_boosts ? fuxi_gpu_deadline_boosts : 0u;

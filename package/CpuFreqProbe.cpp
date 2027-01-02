@@ -88,6 +88,7 @@ volatile unsigned fuxi_power_budget_mw;       // kern.fuxi_power_budget: PowerBu
 volatile unsigned fuxi_power_mw[3];           // kern.fuxi_power_stat: the estimate by domain, averaged
 volatile unsigned fuxi_power_effort = FUXI_PB_ONE;
 volatile unsigned fuxi_cpu_camera = 2;        // kern.fuxi_cpu_camera: the stock CPU speeds while the camera is on (CameraClock.h), 2 = also its bursts
+volatile unsigned fuxi_cpu_rule = 0;          // kern.fuxi_cpu_rule: 1 = the stock CPU speeds all the time, not only with the camera
 static volatile uint32_t gLensEvents;
 extern "C" void fuxi_camera_lens_event(void);
 extern "C" void fuxi_camera_lens_event(void) { __atomic_add_fetch(&gLensEvents, 1u, __ATOMIC_RELAXED); }   // FuxiCamera, fuxi-camera-lens-event.patch
@@ -1311,6 +1312,10 @@ void governorThread(void *, wait_result_t) {
         uint32_t camBusy[FUXI_CAMCLK_CPUS];
         for (unsigned c = 0; c < FUXI_CAMCLK_CPUS; ++c) camBusy[c] = c < kCpus ? (uint32_t)cpuBusy[c] : 0u;
         const bool camStock = fuxi_camclk_step(&camClk, fuxi_cpu_camera != 0, cameraOn && !panelOff ? 1 : 0, ns, camRan, camBusy) != 0;
+        // The same rule for the whole system. For 3 s after the display comes on the old one applies, as at a camera start.
+        static struct fuxi_camclk sysClk;
+        const bool sysStock = fuxi_camclk_step(&sysClk, fuxi_cpu_rule != 0, !panelOff ? 1 : 0, ns, camRan, camBusy) != 0 && !camStock;
+        const bool stockRule = camStock || sysStock;
         const bool lensChange = fuxi_camclk_lens(&camClk, __atomic_load_n(&gLensEvents, __ATOMIC_RELAXED), ns) != 0;
         lensReport(lensChange, ns, camRan, camBusy, gpuBusyPm);
         static struct fuxi_power_budget budget = {0, FUXI_PB_ONE};
@@ -1376,7 +1381,7 @@ void governorThread(void *, wait_result_t) {
             const unsigned effMax = sheng_cpufreq_effective_max_index(l.khz, l.count, d, policy.max_khz[d], effPolicyThermPct, effEFloorKHz);
             const uint32_t curKHz = levelKHz(l, cur[d]);
             const uint32_t stateKHz = (rd32(w.va, kRegDomainState) & 0xff) * kXoKHz;
-            unsigned want = effMax;
+            unsigned want = effMax, taskWant = 0;
             uint32_t limitKHz = l.khz[effMax];   // for waltRaise
             const auto limitTo = [&limitKHz](uint64_t khz) {if (khz < limitKHz) limitKHz = (uint32_t)khz;};
             if (busy[d] < 700) {
@@ -1409,7 +1414,8 @@ void governorThread(void *, wait_result_t) {
                     const uint32_t task = sheng_walt_cpu_task_demand(kDomainFirstCpu[d] + c);
                     if (task > demand) demand = task;
                 }
-                while (want < effMax && (uint64_t)l.khz[want] * kDomainCapacity[d] < (uint64_t)l.khz[nonTurboMax] * demand) ++want;
+                while (taskWant < effMax && (uint64_t)l.khz[taskWant] * kDomainCapacity[d] < (uint64_t)l.khz[nonTurboMax] * demand) ++taskWant;
+                if (want < taskWant) want = taskWant;
             }
             if (heavyFraming && (d > 0 || gThermalLegacy)) {
                 const unsigned framePct = sheng_ui_frame_floor_pct_ex(d, policy.frame_pct[d], uiEff ? 1 : 0, gpuBusyPm, uiFloors);
@@ -1440,10 +1446,11 @@ void governorThread(void *, wait_result_t) {
                     while (want < effMax && (uint64_t)l.khz[want] * 100ull < (uint64_t)l.khz[effMax] * 75ull) ++want;
                 }
             }
-            if (camStock) {
-                const uint32_t khz = fuxi_camclk_khz(&camClk, d, camBusy, boost ? 1 : 0);
+            if (stockRule) {
+                const uint32_t khz = fuxi_camclk_khz(camStock ? &camClk : &sysClk, d, camBusy, boost ? 1 : 0);
                 want = 0;
                 while (want < effMax && l.khz[want] < khz) ++want;
+                if (sysStock && want < taskWant) want = taskWant;
             }
             const uint32_t burstKHz = fuxi_camclk_burst_khz(&camClk, fuxi_cpu_camera, d);
             while (want < effMax && l.khz[want] < burstKHz) ++want;
@@ -1462,7 +1469,7 @@ void governorThread(void *, wait_result_t) {
                               &sheng_thermal_boost_snapshot ? &tsnap : nullptr, tsnapHave) &&
                 !d2MultiGoldRailBlock && !((gameKneeActive || antiLmhActive) && d > 0u);
             const uint64_t boostBusyMin = (!gThermalLegacy && d == 2) ? 750ull : 900ull;
-            if (boostAllowed && busy[d] >= boostBusyMin && !camStock)
+            if (boostAllowed && busy[d] >= boostBusyMin && !stockRule)
                 want = l.count;
             // Monotonic active thermal ceiling applied AFTER boostAllowed (verified via fresh snapshot).
             bool thermalUrgent = false;
@@ -1562,7 +1569,7 @@ void governorThread(void *, wait_result_t) {
                 cur[d] = want; downNs[d] = 0; setLevel(d, want); ++changes[d];
             } else if (want < cur[d]) {
                 downNs[d] += ns;
-                const uint64_t downHoldNs = camStock ? FUXI_CAMCLK_DOWN_NS :
+                const uint64_t downHoldNs = stockRule ? FUXI_CAMCLK_DOWN_NS :
                     (!gThermalLegacy && heavyFraming && d == 2) ? 160000000ull : 64000000ull;
                 const bool forceDrop = (cur[d] == l.count && !boostAllowed) ||
                                        thermalUrgent ||

@@ -1969,6 +1969,45 @@ void openCpAperture() {
     const ScmRes r = scmCall(0x42000c1bu, 4, 0xffff0000u | (0u << 8) | 0u, 0xffffffffu, 0xffffffffu, 0xffffffffu);
     native_adreno_cp_aperture[1] = uint32_t(r.a0);
 }
+// The secure world's part of msm-adreno-tz (qcom_scm.c qcom_scm_dcvs_init_v2, _update_v2, _reset; service 0x0d), from UniXNU-fuxi 3b81fc1.
+// native_gpu_tz: [0] 1 ready, 0x80000000 | step on failure; [1] version; [2] answers; [3] the last answer; [4] failures; [5] longest (us).
+extern "C" { volatile uint32_t native_gpu_tz[6]; }
+constexpr uint64_t kScmDcvs(uint32_t cmd) {return 0x42000000u | (0x0du << 8) | cmd;}
+enum {kDcvsReset = 0x07, kDcvsUpdateV2 = 0x0a, kDcvsInitV2 = 0x0b};
+NativeAdrenoMemory gTzLevels;
+void gpuTzInit() {
+    for (const uint32_t cmd : {uint32_t(kDcvsInitV2), uint32_t(kDcvsUpdateV2)}) {
+        const ScmRes avail = scmCall(0x42000601u, 1, 0x02000000u | (0x0du << 8) | cmd, 0, 0);
+        if (avail.a0 || !avail.a1) {native_gpu_tz[0] = 0x80000000u | cmd; return;}
+    }
+    // tz_pwrlevels: the number of levels, then their frequencies in Hz from the highest down. The whole page is published (5e0b0f5).
+    constexpr uint32_t kWords = 17;     // MSM_ADRENO_MAX_PWRLEVELS + 1
+    if (gTzLevels.allocate(PAGE_SIZE, 40, true, PAGE_SIZE) || gTzLevels.spanCount() != 1) {native_gpu_tz[0] = 0x80000001u; return;}
+    uint32_t *w = static_cast<uint32_t *>(gTzLevels.mapping());
+    for (unsigned i = 0; i < kWords; ++i) w[i] = 0;
+    w[0] = SHENG_GPU_TOP;
+    for (unsigned i = 0; i < SHENG_GPU_TOP; ++i) w[1 + i] = sheng_gpu_mhz[SHENG_GPU_TOP - i] * 1000000u;
+    if (gTzLevels.publishForDevice(0, PAGE_SIZE, true)) {native_gpu_tz[0] = 0x80000002u; return;}
+    // ARGS(2, RW, VAL)
+    const ScmRes r = scmCall(kScmDcvs(kDcvsInitV2), 2 | (2u << 4), gTzLevels.spans()[0].physical, kWords * 4, 0);
+    native_gpu_tz[1] = uint32_t(r.a1);
+    native_gpu_tz[0] = r.a0 ? 0x80000003u : r.a1 ? 0x80000004u : 1u;     // MAX_TZ_VERSION 0
+}
+void gpuTzReset() {
+    if (native_gpu_tz[0] == 1u) (void)scmCall(kScmDcvs(kDcvsReset), 0, 0, 0, 0);
+}
+// How many power levels to go down (negative: up) after busyUs of work in totalUs at a level counted from the highest.
+int gpuTzUpdate(unsigned level, uint64_t totalUs, uint64_t busyUs) {
+    const uint64_t t0 = mach_absolute_time();
+    const ScmRes r = scmCall(kScmDcvs(kDcvsUpdateV2), 3, level, totalUs, busyUs);
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+    if (ns / 1000 > native_gpu_tz[5]) native_gpu_tz[5] = uint32_t(ns / 1000);
+    if (r.a0) {native_gpu_tz[4] = native_gpu_tz[4] + 1; return 0;}
+    native_gpu_tz[2] = native_gpu_tz[2] + 1;
+    native_gpu_tz[3] = uint32_t(r.a1);
+    return int32_t(uint32_t(r.a1));
+}
 void publishAndWrapperTest(bool rounds) {
     char row[64];
     if (!native_adreno_publish || !native_adreno_published_service || !native_adreno_publish_stats) {setRow(5, "P nolink"); return;}
@@ -2797,6 +2836,8 @@ uint64_t gDcvsLastDisplayWait = 0, gDcvsPendingDisplayWait = 0;
 // kern.fuxi_gpu_governor = 1: the governor of Linux's msm driver (GpuDcvsPolicy.h ShengGpuDevfreq, from UniXNU-fuxi 0c854f0). No level is
 // held for a touch; a frame that the display still waits for 3 ms before its refresh doubles the frequency for 50 ms (msm_fence.c
 // deadline_work, msm_devfreq_boost).
+// 2: the governor of the stock software, whose level comes from the secure world (GpuDcvsPolicy.h ShengGpuTz). No boosts at all. It is set
+// up when it is first chosen; if that fails the rules of 0 stay in force and kern.fuxi_gpu_tz says why.
 extern "C" {
 volatile uint32_t fuxi_gpu_governor = 0;
 volatile uint32_t fuxi_gpu_deadline_boosts;
@@ -2826,7 +2867,7 @@ extern "C" void sheng_gpu_note_display_wait(void) {
         if (__atomic_load_n(&gDcvsArmed, __ATOMIC_SEQ_CST))
             thread_wakeup(event_t(&gDcvsArmed));
     }
-    if (fuxi_gpu_governor == 0u || !&native_legacy_fence_wait || !&sheng_dpu_vblank_last_abs) return;
+    if (fuxi_gpu_governor != 1u || !&native_legacy_fence_wait || !&sheng_dpu_vblank_last_abs) return;
     // msm_fence_set_deadline: the refresh the swap asked for, the next one without such a time.
     const uint64_t frame = __atomic_load_n(&native_legacy_fence_wait[0], __ATOMIC_ACQUIRE);
     const uint64_t last = sheng_dpu_vblank_last_abs();
@@ -2845,7 +2886,7 @@ extern "C" void sheng_gpu_note_display_wait(void) {
 }
 void gpuDeadline(thread_call_param_t, thread_call_param_t) {
     const uint64_t frame = __atomic_load_n(&gDeadlineFrame, __ATOMIC_ACQUIRE);
-    if (fuxi_gpu_governor == 0u || !frame || __atomic_load_n(&native_legacy_fence_wait[0], __ATOMIC_ACQUIRE) != frame) return;
+    if (fuxi_gpu_governor != 1u || !frame || __atomic_load_n(&native_legacy_fence_wait[0], __ATOMIC_ACQUIRE) != frame) return;
     const uint64_t now = mach_absolute_time();
     gpuBoost(native_gpu_dcvs[1], now);
     fuxi_gpu_deadline_boosts = fuxi_gpu_deadline_boosts + 1u;
@@ -3061,6 +3102,8 @@ void gpuDcvsThread(void *, wait_result_t) {
     uint64_t floorIdleSince = lastT;
     uint64_t lightNs = 0;
     ShengGpuDevfreq devfreq = {};
+    ShengGpuTz tz = {};
+    bool tzWas = false;
     ShengGpuDcvsConfig stockCfg = baseCfg;
     stockCfg.floor = stockCfg.active_floor = 1u;
     stockCfg.idle_ns = 80000000ull;
@@ -3088,6 +3131,7 @@ void gpuDcvsThread(void *, wait_result_t) {
             floorIdleSince = lastT;
             lightNs = 0;
             lastSubmits = gpuSubmits();
+            tzWas = false;
         }
         (void)waitForGpuDemand(eligible, sleepMs, lastT);
         (void)__atomic_exchange_n(&gDcvsPendingDisplayWait, uint64_t(0), __ATOMIC_ACQ_REL);
@@ -3156,12 +3200,21 @@ void gpuDcvsThread(void *, wait_result_t) {
             ? __atomic_load_n(&sheng_thermal_pressure_level, __ATOMIC_ACQUIRE) : 0u;
         const bool activeGpuRender = (&sheng_sched_has_active_gpu_render != nullptr) &&
             sheng_sched_has_active_gpu_render();
-        const bool stock = __atomic_load_n(&fuxi_gpu_governor, __ATOMIC_ACQUIRE) != 0u;
+        const uint32_t governor = __atomic_load_n(&fuxi_gpu_governor, __ATOMIC_ACQUIRE);
+        if (governor == 2u && !native_gpu_tz[0]) gpuTzInit();
+        const bool secure = governor == 2u && native_gpu_tz[0] == 1u;
+        if (secure && !tzWas) {
+            tz = {};
+            gpuTzReset();
+        }
+        tzWas = secure;
+        const bool stock = governor == 1u || secure;
         cfg = sheng_gpu_dcvs_effective_config_ex(stock ? &stockCfg : &baseCfg, powerMode, panelOff, thermLevel, activeGpuRender);
         const bool brightSaveOn = (&sheng_bright_save != nullptr &&
             __atomic_load_n(&sheng_bright_save, __ATOMIC_ACQUIRE) != 0u);
         sheng_gpu_dcvs_apply_bright_save(&cfg, powerMode, panelOff, activeGpuRender, brightSaveOn);
         cfg.touch_level = fuxi_gpu_touch_level;
+        if (secure) cfg.allow_boost = false;
         gDcvsDisplayWake = cfg.display_wake;
         if (active) {
             uint64_t idleNs = 0;
@@ -3207,12 +3260,26 @@ void gpuDcvsThread(void *, wait_result_t) {
         } else if (&native_thermal_info && native_thermal_info[0] == 2 && &native_thermal_now) {
             gpuMc = native_thermal_now[SHENG_GPU_THERMAL_GROUP_GPU];
         }
+        unsigned tzWant = 0;
+        if (secure) {
+            uint64_t tzQuietNs = 0;
+            if (!active && t > idleSince) absolutetime_to_nanoseconds(t - idleSince, &tzQuietNs);
+            const bool slept = tz.asleep;
+            int steps = 0;
+            if (sheng_gpu_tz_sample(&tz, cur, active, tzQuietNs, ns, busyNs, &steps)) {
+                steps = gpuTzUpdate(kGpuTop - cur, tz.total_us, tz.busy_us);
+                tz.total_us = tz.busy_us = 0;
+            } else if (tz.asleep && !slept) {
+                gpuTzReset();
+            }
+            tzWant = sheng_gpu_tz_level(cur, steps);
+        }
         const ShengGpuDcvsInput dcvsIn = {
             cur, hold, spanActive, active, busyActive,
             sumBusy, sumNs, need, peak, runNs, quietNs, dispAgeNs,
             t < touchEnd, t < wakeEnd, gpuMc,
-            stock ? sheng_gpu_devfreq_update(&devfreq, cur, ns, busyNs) : 0u,
-            stock && t < __atomic_load_n(&gBoostEnd, __ATOMIC_ACQUIRE) ? __atomic_load_n(&gBoostMHz, __ATOMIC_ACQUIRE) : 0u
+            secure ? tzWant : stock ? sheng_gpu_devfreq_update(&devfreq, cur, ns, busyNs) : 0u,
+            stock && !secure && t < __atomic_load_n(&gBoostEnd, __ATOMIC_ACQUIRE) ? __atomic_load_n(&gBoostMHz, __ATOMIC_ACQUIRE) : 0u
         };
         const ShengGpuDcvsDecision dec = sheng_gpu_dcvs_decide(&cfg, &dcvsIn, &dcvsState);
         if (dec.display_boosted) __atomic_fetch_add(&native_gpu_dcvs_extra[2], 1u, __ATOMIC_RELAXED);
@@ -3270,6 +3337,7 @@ void gpuDcvsThread(void *, wait_result_t) {
             // The display's next wait for the GPU ends this sleep.
             if (stock && eligible && sleepMs == 8u) sleepMs = 100u;
         }
+        if (secure && !panelOff && !tz.asleep) sleepMs = (unsigned)(SHENG_GPU_TZ_INTERVAL_NS / 1000000ull);
         if (winNs >= 10000000000ull) {
             native_gpu_dcvs[4] = (uint32_t)(winBusy * 100 / winNs);
             for (unsigned l = 1; l <= kGpuTop; ++l) {native_gpu_dcvs[4 + l] = (uint32_t)(atLevel[l] * 100 / winNs); atLevel[l] = 0;}

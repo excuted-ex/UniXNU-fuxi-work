@@ -101,6 +101,57 @@ static inline unsigned sheng_gpu_level_for(uint64_t mhz)
     return l;
 }
 
+/* The governor of the stock software, msm-adreno-tz (kgsl governor_msm_adreno_tz.c, kgsl_pwrscale.c, adreno_gen7_gmu.c): the driver sums
+ * the time and the GPU's busy time, and the secure world of the phone answers how many power levels to go. It is asked while work goes
+ * on, at most every 10 ms, once the sums reach 5 ms and 1 ms busy; more than 50 ms busy since the last answer selects the highest
+ * level without asking. After 80 ms without work the GPU goes to the lowest level (qcom,initial-pwrlevel) and the sums start anew.
+ * Level 0 is the highest here. */
+#define SHENG_GPU_TZ_INTERVAL_NS 10000000ull    /* KGSL_GOVERNOR_CALL_INTERVAL */
+#define SHENG_GPU_TZ_IDLE_NS 80000000ull        /* CONFIG_QCOM_KGSL_IDLE_TIMEOUT */
+enum { SHENG_GPU_TZ_FLOOR_US = 5000, SHENG_GPU_TZ_MIN_BUSY_US = 1000, SHENG_GPU_TZ_CEILING_US = 50000 };
+typedef struct {
+    uint64_t total_us, busy_us; /* since the last answer */
+    uint64_t ns, busy_ns;       /* since the last call */
+    bool asleep;
+} ShengGpuTz;
+
+/* A window of `ns` with `busy_ns` of work. Returns whether the secure world is to be asked; `steps` holds the answer when it is not. */
+static inline bool sheng_gpu_tz_sample(ShengGpuTz *tz, unsigned cur, bool active, uint64_t quiet_ns, uint64_t ns, uint64_t busy_ns, int *steps)
+{
+    *steps = 0;
+    if (tz->asleep) {
+        if (!active) return false;
+        tz->asleep = false;     /* kgsl_pwrscale_wake: the time before does not count */
+        return false;
+    }
+    if (!active && quiet_ns >= SHENG_GPU_TZ_IDLE_NS) {
+        tz->total_us = tz->busy_us = tz->ns = tz->busy_ns = 0u;
+        tz->asleep = true;
+        *steps = (int)(cur - 1u);
+        return false;
+    }
+    tz->ns += ns;
+    tz->busy_ns += busy_ns;
+    if (!active || tz->ns < SHENG_GPU_TZ_INTERVAL_NS) return false;
+    tz->total_us += tz->ns / 1000u;
+    tz->busy_us += tz->busy_ns / 1000u;
+    tz->ns = tz->busy_ns = 0u;
+    if (tz->total_us < SHENG_GPU_TZ_FLOOR_US || tz->busy_us < SHENG_GPU_TZ_MIN_BUSY_US) return false;
+    if (tz->busy_us > SHENG_GPU_TZ_CEILING_US) {
+        *steps = -(int)(SHENG_GPU_TOP - cur);
+        tz->total_us = tz->busy_us = 0u;
+        return false;
+    }
+    return true;
+}
+
+/* The level `steps` power levels below `cur` (negative: above). */
+static inline unsigned sheng_gpu_tz_level(unsigned cur, int steps)
+{
+    const int level = (int)cur - steps;
+    return level < 1 ? 1u : level > (int)SHENG_GPU_TOP ? (unsigned)SHENG_GPU_TOP : (unsigned)level;
+}
+
 static inline ShengGpuDcvsConfig sheng_gpu_dcvs_make_config(
     unsigned floor,
     unsigned active_floor,
