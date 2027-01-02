@@ -33,6 +33,7 @@ yet), `Retired`.
 | P-004 | GPU / display sync | `board.toml` same launchd env: `NM_DISABLE_PRE_VSC_FB_GUARD=1` | Disables the pre-VSC framebuffer guard in NativeMetal emission (reinstated in latch24). | Guard previously caused display timing stalls on fuxi; remains disabled while GPU-DPU sync is stabilized. | Fix GPU-DPU fence/scanout timing so the guard can stay enabled, then remove. |
 | P-005 | CoreAnimation / compositor | `board.toml` `backboardd` env `CA_DISABLE_DETACHED=1` | Disables CoreAnimation detached rendering in backboardd (reinstated in latch24). | Host-verified backboardd compositing workaround; latch23 app-launch drops suggest keeping it while compositor timing is tuned. | Verify detached rendering with NativeMetal/display sync, fix root cause, then remove. |
 | P-008 | Apple shared-cache binary fixups | `board.toml` `[payload] text_fixups` (see table below) | Static dyld shared cache byte patches for V57AP `24A446`. | Binary patches are OS-build-specific and bypass Apple API/driver contracts; some may be replaceable by drivers, profiles, or runtime configuration. | Review each fixup below; replace with driver/device-tree/profile behavior where feasible, otherwise keep only with a per-build rebase test. |
+| P-013 | AppleAuthStore / Anisette resync | `patches/drivers/fuxi-apple-auth-store-resync-throttle.patch` applied to `drivers/AppleAuthStore` (`6078d22`) | The four `syncWithSIMData:` hooks report a successful resync at most once per 10 minutes and otherwise return `NO` instead of falling back to the original method. | `6078d22` dropped the guard of `d2f55f1`; without it `akd` signs in again at once after a resync that succeeded and loops (one TLS sign-in per second, 8 % of a core, measured on `d2f55f1`). | Remove when `UniXNU/AppleAuthStore` main carries the resync throttle again (or a resync no longer loops); then drop the workflow patch step. |
 
 ### P-008 shared-cache `text_fixups` detail
 
@@ -1055,7 +1056,8 @@ out of the shim count; upstreaming individual fixes is optional.
   `ShengUfs`, `FuxiFtsTouch`, `QcomPmicHaptics`, `Ath12kWifi`, `QcaBluetooth`,
   `QcomDwc3`, `ShengHidInput`, `GopFramebuffer`.
 - `AppleAuthStore` compatibility stack (`apple_auth_compat=true`,
-  `ios-auth-compat=1`, `ios-store-compat=1`) for non-Apple-SEP hardware. It is
+  `ios-auth-compat=1`, `ios-store-compat=1`; `libunixnu_apple_auth_store.dylib`,
+  `unixnu-anisetted`, `unixnu-nacd`, optional `unixnu-sapd`) for non-Apple-SEP hardware. It is
   an architectural compatibility component, not a quick shim; revisit only if
   a cleaner native auth path becomes feasible.
 - Board definitions in `board.toml` / `dts/fuxi.dts` (memory map, 16 KiB/4 KiB
@@ -1159,3 +1161,8 @@ out of the shim count; upstreaming individual fixes is optional.
   render thread, SpringBoard and the application in front run, wait for a core or are blocked,
   and what the cores run. Host test: `scripts/test-stall-recorder.py`. 13 more recorded
   shader specializations are compiled by the build.
+  iCloud (`fuxi/icloud`, not run yet): AppleAuthStore `6078d22` (zero-VM iCloud NAC/APNs,
+  self-2FA, store GUID alignment), `unixnu-nacd` on `127.0.0.1:19836` with a launchd job
+  (first start downloads the pinned macOS 27.0.1 AppleAccount/apsd slices from Apple's CDN),
+  the 8 iCloud sync/mail/Find My daemons in the XNU auth allowlist, and P-013. Test iCloud
+  sign-in and account creation with a data connection.

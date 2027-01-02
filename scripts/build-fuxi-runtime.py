@@ -6,7 +6,7 @@ for Xiaomi 13 (fuxi) on V57AP iOS 27.0.1 (24A446).
 Invoked by unixnu.runtime with --request <request.json>:
   - Persistent 195 GiB APFS Data seed (DBRDISK1) with --skip-setup (skips OOBE/Setup Assistant)
   - NativeAdrenoMetal.bundle from UniXNU/NativeMetal (--target ios27 --pagesize 16384, opt-in --ios-air-cache)
-  - AppleAuthStore (libunixnu_apple_auth_store.dylib + unixnu-anisetted + optional unixnu-sapd)
+  - AppleAuthStore (libunixnu_apple_auth_store.dylib + unixnu-anisetted + unixnu-nacd + optional unixnu-sapd)
   - QcomCellularAgent (fuxi-cellular LaunchDaemon for SDX70 CommCenter pdp_ip0 networking)
   - Debug SSH (Dropbear SSH server + fuxi-sh diagnostic/live-log shell)
   - Ath12kWifi userspace (unixnu-wpa_supplicant + fuxi-logdump + WCN7850 firmware)
@@ -316,7 +316,17 @@ def build_apple_auth_store(device, work, pagesize):
     shutil.copy2(auth_dir / 'anisetted/org.unixnu.anisetted.plist',
                  daemons_dir / 'org.unixnu.anisetted.plist')
 
-    built_bins = ['unixnu-anisetted']
+    nacd_bin = bin_dir / 'unixnu-nacd'
+    run(sys.executable, auth_dir / 'nacd/scripts/build-nacd.py',
+        '--cache-dir', deps_cache / 'nacd',
+        '--unicorn-cache-dir', deps_cache / 'unicorn-ios',
+        '--output', nacd_bin,
+        '--pagesize', str(pagesize),
+        '--sign')
+    shutil.copy2(auth_dir / 'nacd/org.unixnu.nacd.plist',
+                 daemons_dir / 'org.unixnu.nacd.plist')
+
+    built_bins = ['unixnu-anisetted', 'unixnu-nacd']
     if os.environ.get('UNIXNU_ENABLE_SAPD', '1') == '1':
         sapd_bin = bin_dir / 'unixnu-sapd'
         fp_engines_dir = bin_dir / 'unixnu-fp-engines'
@@ -778,7 +788,7 @@ def _build_with_mount(request, out, work, summary, pagesize, device, seed, data_
             (out / 'bluetooth-service.json').write_bytes((bluetooth / 'report.json').read_bytes())
             summary['bluetooth'] = bluetooth_report
 
-        # 3. AppleAuthStore (libunixnu_apple_auth_store.dylib + unixnu-anisetted + optional unixnu-sapd).
+        # 3. AppleAuthStore (libunixnu_apple_auth_store.dylib + unixnu-anisetted + unixnu-nacd + optional unixnu-sapd).
         owner_daemon_dirs = []
         if request.get('apple_auth_compat', True) and addon is not None:
             auth_res = build_apple_auth_store(device, work, pagesize)

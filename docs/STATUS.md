@@ -69,4 +69,6 @@ The ordered list with sources is in [ROADMAP.md](ROADMAP.md). First: measure `la
 
 To read `kern.fuxi_stall`: `R` is the render thread of backboardd, `S` SpringBoard's main thread, `A` the main thread of the app in front. `r` means running, `q` waiting for a core, `w` blocked. Many `q` point to load and scheduling, `w` to a service that answers late, `r` to the thread's own work.
 
+iCloud sign-in and account creation wait for the `fuxi/icloud` build (AppleAuthStore `6078d22` + `unixnu-nacd`; see [ROADMAP.md](ROADMAP.md) section 8).
+
 Also open: animations with the phone held sideways, USB charging with the screen on, camera colours, focus and flash, 3x on far objects, in-call voice, 5G, frozen video on some Safari pages, iCloud sign-in.

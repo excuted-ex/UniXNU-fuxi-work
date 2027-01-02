@@ -233,7 +233,7 @@ Written on 2 January. Measure with `kern.fuxi_timed_present` 0, 2, 0 and `kern.f
 - [ ] **Video and screen recording**: Mrioosts/UniXNU-fuxi `43a505a`, `9461477`, `622bcf8` (large key frames lost,
   recording that stutters, wrong colours in short-video apps).
 - [ ] **Games and OpenGL apps**: UniXNU-fuxi `a313c34`, `f827331`.
-- [ ] **iCloud sign-in, push, App Store** (on hold): AppleAuthStore `5dcd67f`, `6078d22`.
+- [~] **iCloud sign-in, push, App Store** (`fuxi/icloud`, not run yet): AppleAuthStore `6078d22` (zero-VM iCloud NAC/APNs, self-2FA, store GUID alignment), `unixnu-nacd` on `127.0.0.1:19836` (first start downloads the pinned macOS 27.0.1 AppleAccount/apsd slices from Apple's CDN), the 8 iCloud sync/mail/Find My daemons in the XNU auth allowlist, and `patches/drivers/fuxi-apple-auth-store-resync-throttle.patch` (P-013) so `akd` does not loop. Test sign-in and account creation with a data connection.
 
 ## 9. New hardware
 

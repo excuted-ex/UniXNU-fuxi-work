@@ -246,6 +246,9 @@ jobs:
       - name: patch FuxiFtsTouch with shared locks and repeated transfers
         run: git -C device/drivers/FuxiFtsTouch apply --verbose "$PWD/device/patches/drivers/fuxi-fts-touch-bus-retry.patch"
 
+      - name: patch AppleAuthStore Anisette resync throttle
+        run: git -C device/drivers/AppleAuthStore apply --verbose "$PWD/device/patches/drivers/fuxi-apple-auth-store-resync-throttle.patch"
+
       - name: select Xcode
         run: |
           XCODE_DEV=""
@@ -455,8 +458,9 @@ jobs:
         if: runner.environment != 'self-hosted'
         with:
           path: UniXNU/.cache/apple-auth-deps
-          key: fuxi-apple-auth-deps-v2-${{ hashFiles('device/drivers/AppleAuthStore/anisetted/apple-auth-store-v1-md.patch', 'device/drivers/AppleAuthStore/scripts/build-anisetted.py', 'device/drivers/AppleAuthStore/sapd/scripts/build-sapd.py', 'device/drivers/AppleAuthStore/sapd/scripts/fetch-fp-engines.py', 'device/drivers/AppleAuthStore/sapd/scripts/fetch-aoskit.py') }}
+          key: fuxi-apple-auth-deps-v3-${{ hashFiles('device/drivers/AppleAuthStore/anisetted/apple-auth-store-v1-md.patch', 'device/drivers/AppleAuthStore/scripts/build-anisetted.py', 'device/drivers/AppleAuthStore/nacd/scripts/build-nacd.py', 'device/drivers/AppleAuthStore/nacd/redwood_nacd.mm', 'device/drivers/AppleAuthStore/nacd/rw_apns_crypto.h', 'device/drivers/AppleAuthStore/nacd/entitlements.plist', 'device/drivers/AppleAuthStore/sapd/scripts/build-sapd.py', 'device/drivers/AppleAuthStore/sapd/scripts/fetch-fp-engines.py', 'device/drivers/AppleAuthStore/sapd/scripts/fetch-aoskit.py') }}
           restore-keys: |
+            fuxi-apple-auth-deps-v3-
             fuxi-apple-auth-deps-v2-
             fuxi-apple-auth-deps-v1-
 
@@ -665,7 +669,7 @@ jobs:
         run: |
           {
             [ -f "device/.cache/firmware/fuxi/a740_zap.mbn" ] && [ -f "device/.cache/firmware/fuxi/CAMERA_ICP.mbn" ] && echo "firmware=true" || echo "firmware=false"
-            [ -f "UniXNU/.cache/apple-auth-deps/libmbedcrypto.a" ] && [ -f "UniXNU/.cache/apple-auth-deps/unicorn-ios/libunicorn_all.a" ] && [ -f "UniXNU/.cache/apple-auth-deps/fp-engines/libstoreapi.so" ] && echo "apple_auth=true" || echo "apple_auth=false"
+            [ -f "UniXNU/.cache/apple-auth-deps/libmbedcrypto.a" ] && [ -f "UniXNU/.cache/apple-auth-deps/unicorn-ios/libunicorn_all.a" ] && [ -f "UniXNU/.cache/apple-auth-deps/nacd/libipa_nac_ios.a" ] && [ -f "UniXNU/.cache/apple-auth-deps/fp-engines/libstoreapi.so" ] && echo "apple_auth=true" || echo "apple_auth=false"
             [ -f "$WORK_DIR/tree/build/mesa-compiler-ios27/build.ninja" ] && [ -f "$WORK_DIR/tree/build/mesa-compiler-ios27.cross" ] && echo "runtime_deps=true" || echo "runtime_deps=false"
             [ -f "$WORK_DIR/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json" ] && echo "xnu=true" || echo "xnu=false"
             [ -f "uefi-fuxi/Build/fuxiPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd" ] && echo "uefi=true" || echo "uefi=false"
@@ -701,7 +705,7 @@ jobs:
         if: always() && runner.environment != 'self-hosted' && steps.apple-auth-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.apple_auth == 'true'
         with:
           path: UniXNU/.cache/apple-auth-deps
-          key: fuxi-apple-auth-deps-v2-${{ hashFiles('device/drivers/AppleAuthStore/anisetted/apple-auth-store-v1-md.patch', 'device/drivers/AppleAuthStore/scripts/build-anisetted.py', 'device/drivers/AppleAuthStore/sapd/scripts/build-sapd.py', 'device/drivers/AppleAuthStore/sapd/scripts/fetch-fp-engines.py', 'device/drivers/AppleAuthStore/sapd/scripts/fetch-aoskit.py') }}
+          key: fuxi-apple-auth-deps-v3-${{ hashFiles('device/drivers/AppleAuthStore/anisetted/apple-auth-store-v1-md.patch', 'device/drivers/AppleAuthStore/scripts/build-anisetted.py', 'device/drivers/AppleAuthStore/nacd/scripts/build-nacd.py', 'device/drivers/AppleAuthStore/nacd/redwood_nacd.mm', 'device/drivers/AppleAuthStore/nacd/rw_apns_crypto.h', 'device/drivers/AppleAuthStore/nacd/entitlements.plist', 'device/drivers/AppleAuthStore/sapd/scripts/build-sapd.py', 'device/drivers/AppleAuthStore/sapd/scripts/fetch-fp-engines.py', 'device/drivers/AppleAuthStore/sapd/scripts/fetch-aoskit.py') }}
 
       - uses: actions/cache/save@v4
         if: always() && runner.environment != 'self-hosted' && steps.runtime-deps-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.runtime_deps == 'true'

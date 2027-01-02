@@ -5,7 +5,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 index f8cb56a..298eaa6 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -6955,6 +6955,258 @@ exec_extract_strings(struct image_params *imgp)
+@@ -6955,6 +6955,266 @@ exec_extract_strings(struct image_params *imgp)
  		imgp->ip_envc++;
  	}
  
@@ -86,6 +86,14 @@ index f8cb56a..298eaa6 100644
 +			"ckdiscretionaryd",
 +			"fileproviderd",
 +			"identityservicesd",
++			"syncdefaultsd",
++			"gamed",
++			"icloudmailagent",
++			"mstreamd",
++			"fmflocatord",
++			"findmydeviced",
++			"findmylocated",
++			"maild",
 +			"apsd",
 +		};
 +		static const char *const kIosStoreNames[] = {
@@ -277,7 +285,7 @@ index 9f90247..0382f60 100644
  
  /*
   * define MB_DEBUG to display run-time debugging information
-@@ -1614,6 +1616,161 @@ __mac_syscall(proc_t p, struct __mac_syscall_args *uap, int *retv __unused)
+@@ -1614,6 +1616,169 @@ __mac_syscall(proc_t p, struct __mac_syscall_args *uap, int *retv __unused)
  	}
  
  done:
@@ -342,6 +350,14 @@ index 9f90247..0382f60 100644
 +			"com.apple.ckdiscretionaryd",
 +			"com.apple.fileproviderd",
 +			"com.apple.identityservicesd",
++			"com.apple.syncdefaultsd",
++			"com.apple.gamed",
++			"com.apple.icloudmailagent",
++			"com.apple.mediastream.mstreamd",
++			"com.apple.icloud.fmflocatord",
++			"com.apple.icloud.findmydeviced",
++			"com.apple.findmy.findmylocated",
++			"com.apple.email.maild",
 +			"com.apple.apsd",
 +		};
 +		static const char *const kIosStoreCsids[] = {

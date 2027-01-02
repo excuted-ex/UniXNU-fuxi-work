@@ -1,6 +1,6 @@
 Mount AppleAuthStore and cellular addon lib/ and bin/ directories over /usr/lib and
 /usr/libexec when present so libunixnu_apple_auth_store.dylib, unixnu-anisetted,
-unixnu-sapd, and fuxi-cellular are visible at standard system paths.
+unixnu-nacd, unixnu-sapd, and fuxi-cellular are visible at standard system paths.
 
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
