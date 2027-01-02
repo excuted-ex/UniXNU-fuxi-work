@@ -29,6 +29,7 @@ extern unsigned fuxi_late_row(unsigned window_ms, char *out, unsigned cap) __att
 extern unsigned fuxi_touch_lag_row(char *out, unsigned cap) __attribute__((weak_import));
 extern unsigned fuxi_stall_row(char *out, unsigned cap) __attribute__((weak_import));
 extern int fuxi_stall_set(int on) __attribute__((weak_import));
+extern unsigned fuxi_wakes_row(char *out, unsigned cap) __attribute__((weak_import));
 extern volatile int native_touch_play[5] __attribute__((weak_import));
 extern volatile uint32_t native_touch_play_seq __attribute__((weak_import));
 /* TMP_CAMDBG */
@@ -540,6 +541,27 @@ static int fuxi_sysctl_prime_rule SYSCTL_HANDLER_ARGS {
     __atomic_store_n(&sheng_edge_gpu_render_boost, value, __ATOMIC_RELEASE);
     return 0;
 }
+// Rule 2 only: threads that build an app's frames belong on the prime core from their first frame (1) or by their demand (0).
+extern uint32_t sheng_walt_frame_prime __attribute__((weak_import));
+static int fuxi_sysctl_frame_prime SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    if (!&sheng_walt_frame_prime) return ENOENT;
+    int value = (int)sheng_walt_frame_prime;
+    if (req->newptr) {
+        const int auth = unixnu_require_root(req);
+        if (auth) return auth;
+    }
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    if (value < 0 || value > 1) return EINVAL;
+    __atomic_store_n(&sheng_walt_frame_prime, (uint32_t)value, __ATOMIC_RELEASE);
+    return 0;
+}
+static const char d_frame_prime[] BDE_DC = "Rule 2: threads that build frames always get the prime core";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_frame_prime, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_frame_prime, "I", d_frame_prime);
+extern volatile unsigned fuxi_walt_raises;
+static const char d_walt_raises[] BDE_DC = "Speed steps taken by the scheduler between two windows";
+SYSCTL_UINT(_kern, OID_AUTO, fuxi_walt_raises, CTLFLAG_RD | CTLFLAG_LOCKED, (unsigned *)(uintptr_t)&fuxi_walt_raises, 0, d_walt_raises);
 static const char d_prime_rule[] BDE_DC = "Threads that get the prime core: 0 foreground, 1 GPU clients, 2 by demand";
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_prime_rule, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_prime_rule, "I", d_prime_rule);
 
@@ -618,6 +640,26 @@ static int fuxi_sysctl_stall SYSCTL_HANDLER_ARGS {
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_stall,
             CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
             fuxi_sysctl_stall, "A", "Thread states during missing frames");
+
+// How often each kernel thread ran (BootProcessProbe.c).
+static int fuxi_sysctl_wakes SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    const unsigned size = 49152;
+    if (!&fuxi_wakes_row) return ENOENT;
+    if (!req->oldptr) return SYSCTL_OUT(req, NULL, size);
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    char *row = (char *)IOMallocData(size);
+    if (!row) return ENOMEM;
+    row[0] = 0;
+    (void)fuxi_wakes_row(row, size);
+    const int error = SYSCTL_OUT(req, row, strlen(row) + 1);
+    IOFreeData(row, size);
+    return error;
+}
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_wakes,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            fuxi_sysctl_wakes, "A", "Times each kernel thread ran");
 
 // Touch report to frame times of the last 1024 reports (LegacyDisplayProbe.cpp), computed on read.
 static int fuxi_sysctl_touch_lag SYSCTL_HANDLER_ARGS {

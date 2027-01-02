@@ -95,6 +95,9 @@ extern "C" void fuxi_camera_lens_event(void) { __atomic_add_fetch(&gLensEvents, 
 extern int sheng_edge_gpu_render_boost __attribute__((weak_import));
 extern uint32_t sheng_walt_cpu_scale[8] __attribute__((weak_import));
 uint32_t sheng_walt_cpu_task_demand(unsigned int cpu) __attribute__((weak_import));
+extern uint32_t sheng_walt_gold_overloaded __attribute__((weak_import));
+extern void (*sheng_walt_raise_hook)(unsigned int cpu, uint32_t demand) __attribute__((weak_import));
+volatile unsigned fuxi_walt_raises;           // kern.fuxi_walt_raises: speed steps taken by the scheduler between two windows
 void sheng_small_tick(void) __attribute__((weak_import));   // osfmk/kern/thread_group.c, fuxi-small-cores.patch
 extern volatile int32_t native_keyboard_hid_stats[6] __attribute__((weak_import));
 extern volatile uint32_t native_thermal_info[9] __attribute__((weak_import));
@@ -866,6 +869,25 @@ void setLevel(unsigned d, unsigned at) {
     }
 }
 
+// Rule 2, between two windows: a CPU got a thread that needs more than its domain runs at (stock cpufreq_walt.c waltgov_fast_switch). Only
+// upwards and within the limits of the last window; the next window decides anew from the same demand. Runs in the scheduler, so no
+// lock: gRaised tells the loop to read the vote again.
+volatile uint32_t gLimitAt[3];   // the last window's highest level, plus one; 0 = the loop decides alone
+volatile uint32_t gRaised[3];    // a level was written here since the last window
+void waltRaise(unsigned int cpu, uint32_t demand) {
+    if (cpu >= kCpus) return;
+    const unsigned d = (unsigned)kCpuDomain[cpu];
+    const uint32_t limit = __atomic_load_n(&gLimitAt[d], __ATOMIC_ACQUIRE);
+    if (!limit || !gDomain[d].va) return;
+    const Levels &l = gLevels[d];
+    unsigned want = 0;
+    while (want + 1u < limit && (uint64_t)l.khz[want] * kDomainCapacity[d] < (uint64_t)l.khz[l.count - 1] * demand) ++want;
+    if (l.khz[want] <= gDomain[d].votedKHz) return;
+    setLevel(d, want);
+    __atomic_store_n(&gRaised[d], 1u, __ATOMIC_RELEASE);
+    fuxi_walt_raises = fuxi_walt_raises + 1;
+}
+
 unsigned findLevelAtForVoted(const Levels &l, int voted) {
     if (voted < 0 || !l.count) return 0;
     if (l.hasBoost && voted == (int)l.boostIndex) return l.count;
@@ -890,6 +912,7 @@ sheng_cpufreq_policy currentPolicy(uint32_t thermalLevelOverride = UINT32_MAX) {
 }
 
 void quiesceForSleep() {
+    for (unsigned d = 0; d < 3; ++d) __atomic_store_n(&gLimitAt[d], 0u, __ATOMIC_RELEASE);
     if (!gMode || !gLock) return;
     IOLockLock(gLock);
     for (unsigned d = 0; d < 3; ++d) {
@@ -1003,6 +1026,7 @@ void governorThread(void *, wait_result_t) {
     uint64_t downNs[3] = {}, quietNs[3] = {};
     bool ready[3] = {};
     unsigned l3Cur = 0;
+    if (&sheng_walt_raise_hook && &sheng_walt_cpu_scale) sheng_walt_raise_hook = waltRaise;
     uint64_t l3DownNs = 0;
     sheng_cpufreq_l3_idle_state l3IdleSt = {};
     bool l3Ready = false;
@@ -1199,6 +1223,18 @@ void governorThread(void *, wait_result_t) {
         rec.abs = t;
         rec.flags = (boost ? 1 : 0) | (heavyFraming ? 2 : 0);
         IOLockLock(gLock);
+        for (unsigned d = 0; d < 3; ++d) {
+            if (!__atomic_exchange_n(&gRaised[d], 0u, __ATOMIC_ACQ_REL) || !ready[d]) continue;
+            const unsigned at = findLevelAtForVoted(gLevels[d], gDomain[d].voted);   // not the raised one: this loop may have lowered it since
+            if (at != cur[d]) {cur[d] = at; downNs[d] = 0; ++changes[d];}
+        }
+        // Above 80 % of what the gold cores can do, other threads may use the prime core too (stock walt_lb.c).
+        if (&sheng_walt_gold_overloaded && ready[1]) {
+            uint32_t gold = 0;
+            for (unsigned c = 3; c <= 6; ++c) gold += cpuBusy[c];
+            __atomic_store_n(&sheng_walt_gold_overloaded,
+                (uint64_t)levelKHz(gLevels[1], cur[1]) * gold > (uint64_t)gLevels[1].khz[gLevels[1].count - 1] * 3200u ? 1u : 0u, __ATOMIC_RELAXED);
+        }
         snapshotBegin(t, ns, cpuBusy, rec.flags);
         ShengThermalBoostSnapshot tsnap = {};
         const bool tsnapHave = (&sheng_thermal_boost_snapshot) && sheng_thermal_boost_snapshot(&tsnap);
@@ -1341,6 +1377,8 @@ void governorThread(void *, wait_result_t) {
             const uint32_t curKHz = levelKHz(l, cur[d]);
             const uint32_t stateKHz = (rd32(w.va, kRegDomainState) & 0xff) * kXoKHz;
             unsigned want = effMax;
+            uint32_t limitKHz = l.khz[effMax];   // for waltRaise
+            const auto limitTo = [&limitKHz](uint64_t khz) {if (khz < limitKHz) limitKHz = (uint32_t)khz;};
             if (busy[d] < 700) {
                 const uint64_t need = (uint64_t)curKHz * busy[d] * 150 / 100000;
                 want = 0;
@@ -1433,6 +1471,7 @@ void governorThread(void *, wait_result_t) {
                     const uint32_t pct = thermalCapPercent(capSnap->cpu_mc[d], capSnap->over_any != 0);
                     if (pct < 100u) {
                         const uint64_t capKHz = (uint64_t)l.khz[nonTurboMax] * pct / 100ull;
+                        limitTo(capKHz);
                         const unsigned minSafe = sheng_cpufreq_min_safe_index(l.khz, l.count, d, effEFloorKHz);
                         if (want > nonTurboMax) want = nonTurboMax;
                         while (want > minSafe && l.khz[want] > capKHz) --want;
@@ -1442,6 +1481,7 @@ void governorThread(void *, wait_result_t) {
                         d, l.khz[nonTurboMax], effEFloorKHz, capSnap->cpu_mc[d], pHotMc,
                         effPressure, pLmhActive ? 1 : 0, gEShedEnabled ? 1 : 0, gMemThermalActive);
                     if (capKHz < l.khz[nonTurboMax]) {
+                        limitTo(capKHz);
                         if (want > nonTurboMax) want = nonTurboMax;
                         while (want > 0 && l.khz[want] > capKHz) --want;
                         if (d == 0 && effEFloorKHz && l.khz[nonTurboMax] >= 1500000) {
@@ -1456,6 +1496,7 @@ void governorThread(void *, wait_result_t) {
                     l.khz[nonTurboMax], effEFloorKHz, 1, renderFraming ? 1 : 0,
                     d1EffD2Busy, d2Clipped ? 1 : 0, d2SevereClip ? 1 : 0, pLmhActive ? 1 : 0, goldShedSt.active);
                 if (d0Cap < l.khz[nonTurboMax]) {
+                    limitTo(d0Cap);
                     const uint32_t prevWant = want;
                     if (want > nonTurboMax) want = nonTurboMax;
                     while (want > 0 && l.khz[want] > d0Cap && (!effEFloorKHz || l.khz[want - 1] >= effEFloorKHz)) --want;
@@ -1469,6 +1510,7 @@ void governorThread(void *, wait_result_t) {
                     l.khz[nonTurboMax], gD1LmhCapKHz, 1, renderFraming ? 1 : 0,
                     d1EffD2Busy, d2Clipped ? 1 : 0, d1HotCores, pHotMc, goldShedSt.active);
                 if (d1Cap < l.khz[nonTurboMax]) {
+                    limitTo(d1Cap);
                     const uint32_t d1Floor = (goldShedSt.active >= 1u && d2Clipped) ? 2054400u : 2188800u;
                     const uint32_t prevWant = want;
                     if (want > nonTurboMax) want = nonTurboMax;
@@ -1481,6 +1523,7 @@ void governorThread(void *, wait_result_t) {
                 const uint32_t gkCap = sheng_game_knee_cap_khz(
                     d, l.khz[nonTurboMax], domMc, pHotMc, gGameKneeEnabled ? 1 : 0, 1);
                 if (gkCap < l.khz[nonTurboMax]) {
+                    limitTo(gkCap);
                     const uint32_t prevWant = want;
                     if (want > nonTurboMax) want = nonTurboMax;
                     while (want > 0 && l.khz[want] > gkCap) --want;
@@ -1490,6 +1533,7 @@ void governorThread(void *, wait_result_t) {
             if (uiEff && d > 0u) {
                 const uint32_t uiCap = sheng_ui_heat_cap_khz(d, l.khz[nonTurboMax], pHotMc, 1, gpuBusyPm);
                 if (uiCap < l.khz[nonTurboMax]) {
+                    limitTo(uiCap);
                     const uint32_t prevWant = want;
                     if (want > nonTurboMax) want = nonTurboMax;
                     while (want > 0 && l.khz[want] > uiCap) --want;
@@ -1500,15 +1544,18 @@ void governorThread(void *, wait_result_t) {
                 const uint32_t antiCap = sheng_anti_lmh_cap_khz(
                     d, l.khz[nonTurboMax], pHotMc, gAntiLmhEnabled ? 1 : 0, 1, gpuBusyPm);
                 if (antiCap < l.khz[nonTurboMax]) {
+                    limitTo(antiCap);
                     const uint32_t prevWant = want;
                     if (want > nonTurboMax) want = nonTurboMax;
                     while (want > 0 && l.khz[want] > antiCap) --want;
                     if (want < prevWant || (want < cur[d] && curKHz > antiCap)) thermalUrgent = true;
                 }
             }
+            if (skinKHz[d]) limitTo(skinKHz[d]);
             if (skinKHz[d] && want > nonTurboMax) want = nonTurboMax;
             while (skinKHz[d] && want > 0 && l.khz[want] > skinKHz[d]) --want;
             const uint32_t budgetKHz = fuxi_pb_cap_khz(d, l.khz[nonTurboMax], powerEffort);
+            if (budgetKHz) limitTo(budgetKHz);
             if (budgetKHz && want > nonTurboMax) want = nonTurboMax;
             while (budgetKHz && want > 0 && l.khz[want] > budgetKHz) --want;
             if (want > cur[d]) {
@@ -1526,6 +1573,9 @@ void governorThread(void *, wait_result_t) {
             } else {
                 downNs[d] = 0;
             }
+            unsigned limitAt = effMax;
+            while (limitAt > 0 && l.khz[limitAt] > limitKHz) --limitAt;
+            __atomic_store_n(&gLimitAt[d], camStock || panelOff ? 0u : limitAt + 1u, __ATOMIC_RELEASE);
             khzNs[d] += (uint64_t)levelKHz(l, cur[d]) / 1000 * ns;
             busyNs[d] += busy[d] * ns / 10;
             snapshotDomain(d, true, ready[d], (uint32_t)busy[d]);

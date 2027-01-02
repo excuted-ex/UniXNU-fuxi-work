@@ -795,3 +795,34 @@ fuxi_stall_row(char *out, unsigned cap)
 	}
 	return (unsigned)at;
 }
+
+// ---- kern.fuxi_wakes: how often each kernel thread was put on a core since the start ("id switches milliseconds code name") ----
+// Two reads some seconds apart tell who keeps the cores awake. "code" is where the thread goes on, without the slide, for the nameless.
+unsigned fuxi_wakes_row(char *out, unsigned cap);
+unsigned
+fuxi_wakes_row(char *out, unsigned cap)
+{
+	unsigned at = 0;
+	thread_t thread;
+	task_lock(kernel_task);
+	queue_iterate(&kernel_task->threads, thread, thread_t, task_threads) {
+		char name[FUXI_THREAD_NAME_MAX] = "";
+		void *uth = get_bsdthread_info(thread);
+		const thread_continue_t code = thread->continuation;
+		if (thread->c_switch < 64) {
+			continue;
+		}
+		if (uth) {
+			bsd_getthreadname(uth, name);
+		}
+		if (cap - at < 72 + sizeof(name)) {
+			break;
+		}
+		uint64_t ns = 0;
+		absolutetime_to_nanoseconds(recount_thread_time_mach(thread), &ns);
+		at += (unsigned)snprintf(out + at, cap - at, "%llu %u %llu %llx %s\n", (unsigned long long)thread->thread_id, thread->c_switch, ns / 1000000ull,
+		    code ? (unsigned long long)VM_KERNEL_UNSLIDE((uintptr_t)ptrauth_strip((void *)(uintptr_t)code, ptrauth_key_function_pointer)) : 0ull, name);
+	}
+	task_unlock(kernel_task);
+	return at;
+}

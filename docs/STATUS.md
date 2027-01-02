@@ -1,4 +1,4 @@
-# State of the port when it was paused (31 December 2026)
+# State of the port (31 December 2026, work resumed on 2 January 2027)
 
 Xiaomi 13 (`fuxi`), Snapdragon 8 Gen 2 (SM8550), 8 GB + 128 GB, iOS 27.0.1 `24A446`. Details for each build are in [PATCHES.md](../PATCHES.md), for each subsystem in [porting.toml](../porting.toml).
 
@@ -9,6 +9,7 @@ Xiaomi 13 (`fuxi`), Snapdragon 8 Gen 2 (SM8550), 8 GB + 128 GB, iOS 27.0.1 `24A4
 | `latch97` | `06eea23` | Ran on the phone; most measurements below are from it |
 | `latch98` | `1ae4f16` | Built and started on the phone; not measured |
 | `latch99` | `8f0438c` | Pushed; its build was cancelled, so it never ran |
+| `latch100` | this commit | New prime-core rule with frame deadlines, blurs without a barrier, `kern.fuxi_wakes`; not run yet |
 
 New in `latch98`: 634 shader specializations are compiled by the build instead of on the phone, and reading `kern.fuxi_system_cache` no longer resets the phone.
 
@@ -60,7 +61,7 @@ GPU governor of Linux msm, deeper PSCI idle state, lower memory votes, a small-c
 
 ## Next steps
 
-1. Build `latch99`, start it, and turn the recorder on with `sysctl -w kern.fuxi_stall=1`.
+1. Build `latch100`, start it, and turn the recorder on with `sysctl -w kern.fuxi_stall=1`.
 2. Use the phone by hand for five minutes, then read `kern.fuxi_stall`. `R` is the render thread of backboardd, `S` SpringBoard's main thread, `A` the main thread of the app in front. `r` means running, `q` waiting for a core, `w` blocked.
 3. Fix what the record shows: many `q` point to load and scheduling, `w` to a service that answers late, `r` to the thread's own work.
 4. Camera power: MMCX and MXC stay at the nominal level whenever the camera is open, while the image processor runs at a lower step. Let the level follow the clocks; never set it to 0 while the display runs.

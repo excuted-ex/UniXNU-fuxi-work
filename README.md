@@ -4,7 +4,7 @@ An experimental native port of iOS 27.0.1 (`24A446`, V57AP) to the **Xiaomi 13**
 
 It is built on [UniXNU](https://github.com/UniXNU/UniXNU). This repository holds the board part: device tree, drivers' wiring, patches, build and packaging.
 
-> **Paused on 31 December 2026.** The system starts and most hardware works, but it is not fit for daily use: it stutters in real use, gets warm and drains the battery. The last build that ran on the phone is `latch98`; `latch99` is in `main` but was never built to the end. Where to go on: [docs/STATUS.md](docs/STATUS.md).
+> **Work resumed on 2 January 2027.** The system starts and most hardware works, but it is not fit for daily use: it stutters in real use, gets warm and drains the battery. The last build that ran on the phone is `latch98`; `latch99` is in `main` but was never built to the end. Where to go on: [docs/STATUS.md](docs/STATUS.md).
 
 *Türkçe özet: [aşağıda](#türkçe-özet).*
 

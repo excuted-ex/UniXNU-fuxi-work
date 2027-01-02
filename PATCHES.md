@@ -1104,6 +1104,19 @@ out of the shim count; upstreaming individual fixes is optional.
   swap asks to be shown at is only known in the macOS request layout. On iOS the record
   now says 0, unknown, and the governor takes the next refresh. `com.apple.modelcatalogd`
   (models of Apple Intelligence, 13 s of CPU after a start) is among the disabled services.
+  latch100: `patches/xnu/fuxi-walt-demand.patch` follows UniXNU-fuxi main 9c0aa52. With
+  `kern.fuxi_prime_rule` = 2 the scheduler also takes the frames that CoreAnimation
+  reports for each app (start, end, deadline): a thread that builds them belongs on the
+  X3 (`kern.fuxi_frame_prime`), a tick every 4 ms moves a thread that a gold core cannot
+  carry, and a CPU that gets such a thread has its speed raised at once
+  (`waltRaise` in `package/CpuFreqProbe.cpp`, within the limits of the last window;
+  `kern.fuxi_walt_raises` counts them). Left out: the launch boost and the performance
+  counters. Under rules 0 and 1 no report is read, no tick runs and no speed is raised.
+  Not measured here yet; the authors saw frames above 16.6 ms fall from 3.2 to 0.2 %.
+  Host test: `scripts/test-walt-frames.py`.
+  NativeMetal: compute blurs without a barrier (UniXNU/NativeMetal pull request 191),
+  14 to 23 ms of a frame became 3 to 4 on Adreno 690; not measured on Adreno 740.
+  `kern.fuxi_wakes` lists how often each kernel thread ran.
   latch99: `kern.fuxi_stall` (`package/BootProcessProbe.c`, off until root writes 1) samples
   the threads while a frame is missing. A recording of the owner's own use of latch97 (30 Dec)
   had late frames that were mostly requested late, up to 56 ms, with four to six cores busy;
