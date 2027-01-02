@@ -1050,6 +1050,7 @@ void closeMicGraphs();
 bool ensureMicGraphs();
 bool graphs(uint32_t opcode);
 bool micBringUp();
+bool voiceMics(bool on);
 
 int rtPcmQuiesce(void *, bool stopPlay, bool stopCap) {
     if (stopPlay && gAudio.running) {
@@ -1066,11 +1067,14 @@ int rtPcmQuiesce(void *, bool stopPlay, bool stopCap) {
     return 0;
 }
 
-int wcdMicSetPath(void *, bool enabled, uint32_t /*channelMask*/) {
+int wcdMicSetPath(void *, bool enabled, uint32_t channelMask) {
     if (enabled && !gAudio.micReady) {
         if (!micBringUp()) return -1;
     }
     if (!gAudio.micReady || !gAudio.txMacro.va) return enabled ? -1 : 0;
+    // A call reads TX decimators 1 and 3 (CODEC_DMA mask 0x0a), everything else decimator 0. Without this the other side hears silence.
+    const bool call = enabled && (channelMask & QCOM_FUXI_MIC_MASK_ENDFIRE) != 0;
+    if (!voiceMics(call)) IOLog("[fuxi-voice] call microphones %s failed\n", call ? "on" : "off");
     const uint32_t cur = rd32(gAudio.txMacro.va, 0x400);
     wr32(gAudio.txMacro.va, 0x400, enabled ? (cur & ~0x10u) : (cur | 0x10u));
     __atomic_store_n(&sheng_audio_mic_active, enabled ? 1u : 0u, __ATOMIC_RELEASE);
@@ -1751,6 +1755,69 @@ bool micStream(uint8_t dev, uintptr_t tx, uintptr_t m) {
     return true;
 }
 
+// The two microphones of a call, as the stock path handset-dmic-endfire sets them: AMIC1 -> ADC1 -> TX decimator 1, and AMIC5 (bias 4) ->
+// ADC4 -> TX decimator 3, both with ADC volume 8 and the decimators at 0 dB. ADC1 is already on master port 2 channel 1 (SWR input 0).
+// ADC4 is slave data port 2 channel 2; it gets master port 3 channel 2 (SWR input 5) on lane 1, because ADC1 uses lane 2 with the same
+// offset. The codec sequence is the one of wcd938x.c and of UniXNU-marble MarbleVoiceMic.h (same codec, calls work there).
+bool voiceMics(bool on) {
+    static uint8_t dev = 0;
+    static bool active = false, ported = false;
+    if (on == active) return true;
+    const uintptr_t tx = gAudio.txMacro.va, m = gSwr.r.va;
+    if (!tx || !m) return !on;
+    constexpr uint32_t kDec[] = {0x480, 0x580};
+    if (!on) {
+        for (uint32_t d : kDec) {
+            wr32(tx, d, rd32(tx, d) | 0x10);
+            wr32(tx, d, rd32(tx, d) & ~0x20u);
+        }
+        active = false;
+        return swrUpdate(dev, 0x3411, 0xf0, 0) && swrUpdate(dev, 0x3026, 0xc0, 0) && swrUpdate(dev, 0x300e, 0x1f, 16);
+    }
+    if (!dev) {
+        const uint32_t slaves = rd32(m, 0x1090);
+        for (unsigned i = 1; i < 11 && !dev; ++i) if ((slaves >> (2 * i)) & 3) dev = (uint8_t)i;
+        if (!dev) return false;
+    }
+    bool ok = true;
+    if (!ported) {
+        for (uint16_t bank = 0; bank <= 0x10 && ok; bank += 0x10)
+            ok = swrWrite(dev, (uint16_t)(0x222 + bank), 1) && swrWrite(dev, (uint16_t)(0x223 + bank), 0) &&
+                 swrWrite(dev, (uint16_t)(0x224 + bank), 0) && swrWrite(dev, (uint16_t)(0x225 + bank), 0) &&
+                 swrWrite(dev, (uint16_t)(0x226 + bank), 0xff) && swrWrite(dev, (uint16_t)(0x228 + bank), 1);
+        ok = ok && swrWrite(dev, 0x202, 0) && swrWrite(dev, 0x203, 0) && swrWrite(dev, 0x205, 0x02);
+        for (uint16_t bank = 0; bank <= 0x10 && ok; bank += 0x10) ok = swrWrite(dev, (uint16_t)(0x220 + bank), 0x02);
+        for (uint32_t bank = 0; bank < 2 && ok; ++bank) {
+            wr32(m, 0x1324 + 0x40 * bank, 0x01u | (0x02u << 24));
+            wr32(m, 0x1328 + 0x40 * bank, 0x01);
+            wr32(m, 0x1334 + 0x40 * bank, 0xf0);
+        }
+        if (ok) wr32(m, 0x132c, 0);
+        ported = ok;
+    }
+    ok = ok && swrUpdate(dev, 0x3026, 0x3f, 0x23) && swrUpdate(dev, 0x3127, 0x20, 0) && swrUpdate(dev, 0x345a, 0x08, 0x08) &&
+         swrUpdate(dev, 0x3409, 0xf0, 0xf0) && swrUpdate(dev, 0x3026, 0xc0, 0x40) && swrUpdate(dev, 0x3011, 0x20, 0x20) &&
+         swrUpdate(dev, 0x3411, 0xf0, 0x30) && swrUpdate(dev, 0x3011, 0x20, 0) && swrUpdate(dev, 0x3011, 0x1f, 8) &&
+         swrUpdate(dev, 0x300e, 0x1f, 8);
+    // The first microphone alone still carries the call when the second one does not answer.
+    const uint32_t input[] = {1, 6};
+    for (unsigned i = 0; i < 2; ++i) {
+        const uint32_t d = kDec[i], mux = 0x100 + 8 * (i ? 3u : 1u);
+        wr32(tx, mux, (rd32(tx, mux) & ~0xfu) | input[i]);
+        wr32(tx, mux + 4, (rd32(tx, mux + 4) & ~3u) | 1);
+        wr32(tx, d + 4, (rd32(tx, d + 4) & ~((3u << 5) | (3u << 1))) | (2u << 5));
+        wr32(tx, d, (rd32(tx, d) & ~0x3fu) | 4 | 0x10);
+        wr32(tx, d, rd32(tx, d) | 0x20);
+        wr32(tx, d + 0xc, rd32(tx, d + 0xc));
+    }
+    IOSleep(60);
+    for (uint32_t d : kDec) wr32(tx, d, rd32(tx, d) & ~0x10u);
+    active = true;
+    IOLog("[fuxi-voice] call microphones dev=%u second=%d dec1=%#x/%#x dec3=%#x/%#x swr=%#x\n", dev, ok ? 1 : 0, rd32(tx, 0x480), rd32(tx, 0x108),
+          rd32(tx, 0x580), rd32(tx, 0x118), rd32(m, 0x200));
+    return true;
+}
+
 bool micBringUp() {
     const uint64_t t0 = nowMs();
     micStage(1);
@@ -1993,6 +2060,16 @@ void serve() {
                 lastRoute = (uint32_t)plan.voice_route;
             }
             gAudio.wantOutput = plan.want_pcm_output;
+            if (plan.voice_vcpm_active) {
+                // iOS keeps 0..100 per endpoint; the DSP's call calibration has the six steps 0..5 of the stock phone.
+                const bool ear = plan.voice_route == QCOM_VOICE_ROUTE_HANDSET;
+                const uint32_t v = ear ? __atomic_load_n(&gAudio.ioa2->receiver_volume, __ATOMIC_ACQUIRE)
+                                       : __atomic_load_n(&gAudio.ioa2->speaker_volume, __ATOMIC_ACQUIRE);
+                const uint32_t level = (v > 100u ? 500u : v * 5u) / 100u + ((v < 100u && (v * 5u) % 100u >= 50u) ? 1u : 0u);
+                const int rc = qcom_fuxi_audio_voice_set_volume(&gAudio.rt, level);
+                if (rc) IOLog("[fuxi-voice] volume route=%u ios=%u level=%u %s rc=%d\n", (unsigned)plan.voice_route, v, level,
+                              rc > 0 ? "set" : "failed", rc);
+            }
             static uint64_t nextVoiceAmpDiag = 0;
             if (plan.voice_vcpm_active) {
                 const uint64_t tnow = nowMs();
@@ -2048,7 +2125,9 @@ void serve() {
         }
         ArAnswer a;
         uint64_t rxHost = 0;
-        if (nextAnswer(a, (gAudio.running || gAudio.capturing) ? 10 : 1000, &seenWake, &rxHost)) {
+        // 50 ms during a call: the volume keys have no wake-up of their own.
+        const bool inCall = qcom_fuxi_audio_get_voice_phase(&gAudio.rt) >= VOICE_PHASE_EARLY_MEDIA;
+        if (nextAnswer(a, (gAudio.running || gAudio.capturing) ? 10 : inCall ? 50 : 1000, &seenWake, &rxHost)) {
             handle(a, rxHost);
             while (nextAnswer(a, 0, &seenWake, &rxHost)) handle(a, rxHost);
         }
