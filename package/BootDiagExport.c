@@ -199,6 +199,39 @@ static int fuxi_sysctl_call_mute SYSCTL_HANDLER_ARGS {
 static const char d_call_mute[] BDE_DC = "microphone of a phone call muted";
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_call_mute, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_call_mute, "I", d_call_mute);
 
+// kern.fuxi_call_mics: 0 leaves the microphones of a call unconnected from the next call on (AudioProbe.cpp).
+extern volatile unsigned fuxi_call_mics __attribute__((weak_import));
+static int fuxi_sysctl_call_mics SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    if (!&fuxi_call_mics) return ENOENT;
+    int v = (int)fuxi_call_mics;
+    if (req->newptr) {
+        const int auth = unixnu_require_root(req);
+        if (auth) return auth;
+    }
+    const int error = sysctl_handle_int(oidp, &v, 0, req);
+    if (error || !req->newptr) return error;
+    if (v < 0 || v > 1) return EINVAL;
+    fuxi_call_mics = (unsigned)v;
+    return 0;
+}
+static const char d_call_mics[] BDE_DC = "microphones of a phone call connected";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_call_mics, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_call_mics, "I", d_call_mics);
+
+// kern.fuxi_adsp: the state of the sound processor and the reason of its crash (AdspProbe.cpp).
+extern volatile int32_t native_adsp_stats[16] __attribute__((weak_import));
+extern char native_adsp_text[96] __attribute__((weak_import));
+static int fuxi_sysctl_adsp SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&native_adsp_stats || !&native_adsp_text) return ENOENT;
+    char out[192];
+    const int n = snprintf(out, sizeof out, "stage=%d error=%d smp2p=%#x/%d messages=%d/%d text=%.95s", native_adsp_stats[0], native_adsp_stats[1],
+                           (unsigned)native_adsp_stats[4], native_adsp_stats[3], native_adsp_stats[9], native_adsp_stats[10], native_adsp_text);
+    return SYSCTL_OUT(req, out, (size_t)n + 1);
+}
+static const char d_adsp[] BDE_DC = "sound processor: stage, error, state bits, messages in and out, crash reason";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_adsp, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_adsp, "A", d_adsp);
+
 static int fuxi_sysctl_present_hold SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
     if (!&fuxi_present_hold_on) return ENOENT;

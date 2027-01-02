@@ -241,6 +241,9 @@ jobs:
       - name: patch QcomCs35l41Audio to keep the mute button through a call
         run: git -C device/drivers/QcomCs35l41Audio apply --verbose "$PWD/device/patches/drivers/qcom-cs35l41-call-mute.patch"
 
+      - name: patch QcomCs35l41Audio to set the call volume in the amplifiers
+        run: git -C device/drivers/QcomCs35l41Audio apply --verbose "$PWD/device/patches/drivers/qcom-cs35l41-amp-volume.patch"
+
       - name: patch FuxiFtsTouch report rate switch
         run: git -C device/drivers/FuxiFtsTouch apply --verbose "$PWD/device/patches/drivers/fuxi-fts-touch-report-rate.patch"
 

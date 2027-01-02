@@ -430,7 +430,10 @@ void serviceSmp2p() {
     if (qcom_smp2p_service(&gP2p, "slave-kernel", &value, &changed)) kickSmp2p();
     gSlave = value;
     native_adsp_stats[3] = (int32_t)value;
-    if ((changed & value & kFatal)) readCrashReason();
+    if ((changed & value & kFatal)) {
+        readCrashReason();
+        IOLog("[fuxi-adsp] the sound processor stopped, bits=%#x %s\n", value, native_adsp_text);
+    }
     if ((value & kHandover) && !gHandedOver) {
         gHandedOver = true;
         vote(0, 0);  // the DSP holds its own votes now

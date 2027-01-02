@@ -55,6 +55,8 @@ volatile int32_t native_mic_capture[8];
 volatile uint64_t native_audio_pa;
 volatile uint32_t sheng_audio_mic_active;
 volatile uint32_t sheng_audio_muted;
+extern char native_adsp_text[96];
+volatile unsigned fuxi_call_mics = 1;     // kern.fuxi_call_mics: 0 leaves the microphones of a call unconnected, from the next call on
 extern unsigned long gPhysBase, gPhysSize;
 extern uint64_t kvtophys(uint64_t va);
 extern int native_ram_block_gpu_addon(const uint8_t **, uint64_t *) __attribute__((weak_import));
@@ -1073,7 +1075,7 @@ int wcdMicSetPath(void *, bool enabled, uint32_t channelMask) {
     }
     if (!gAudio.micReady || !gAudio.txMacro.va) return enabled ? -1 : 0;
     // A call reads TX decimators 1 and 3 (CODEC_DMA mask 0x0a), everything else decimator 0. Without this the other side hears silence.
-    const bool call = enabled && (channelMask & QCOM_FUXI_MIC_MASK_ENDFIRE) != 0;
+    const bool call = enabled && fuxi_call_mics && (channelMask & QCOM_FUXI_MIC_MASK_ENDFIRE) != 0;
     if (!voiceMics(call)) IOLog("[fuxi-voice] call microphones %s failed\n", call ? "on" : "off");
     const uint32_t cur = rd32(gAudio.txMacro.va, 0x400);
     wr32(gAudio.txMacro.va, 0x400, enabled ? (cur & ~0x10u) : (cur | 0x10u));
@@ -2060,26 +2062,33 @@ void serve() {
                 lastRoute = (uint32_t)plan.voice_route;
             }
             gAudio.wantOutput = plan.want_pcm_output;
+            // The volume of a call is set in the amplifiers: on latch108c the sound processor never answered the level sent
+            // while the call ran (token 78), nor anything after it, and the call was silent. The microphones are the other suspect.
+            // iOS keeps 0..100 per endpoint: 0.3 dB for each step below 100. Everything else plays without attenuation.
+            uint32_t attenuation = 0;
             if (plan.voice_vcpm_active) {
-                // iOS keeps 0..100 per endpoint; the DSP's call calibration has the six steps 0..5 of the stock phone.
-                const bool ear = plan.voice_route == QCOM_VOICE_ROUTE_HANDSET;
-                const uint32_t v = ear ? __atomic_load_n(&gAudio.ioa2->receiver_volume, __ATOMIC_ACQUIRE)
-                                       : __atomic_load_n(&gAudio.ioa2->speaker_volume, __ATOMIC_ACQUIRE);
-                const uint32_t level = (v > 100u ? 500u : v * 5u) / 100u + ((v < 100u && (v * 5u) % 100u >= 50u) ? 1u : 0u);
-                const int rc = qcom_fuxi_audio_voice_set_volume(&gAudio.rt, level);
-                if (rc) IOLog("[fuxi-voice] volume route=%u ios=%u level=%u %s rc=%d\n", (unsigned)plan.voice_route, v, level,
-                              rc > 0 ? "set" : "failed", rc);
+                const uint32_t v = plan.voice_route == QCOM_VOICE_ROUTE_HANDSET
+                                   ? __atomic_load_n(&gAudio.ioa2->receiver_volume, __ATOMIC_ACQUIRE)
+                                   : __atomic_load_n(&gAudio.ioa2->speaker_volume, __ATOMIC_ACQUIRE);
+                attenuation = v >= 100u ? 0u : (100u - v) * 12u / 5u;
+            }
+            static uint32_t lastAttenuation = 0, loggedAttenuation = 0;
+            if (attenuation != lastAttenuation) {
+                const int rc = qcom_cs35l41_set_attenuation(&gAudio.amps, attenuation);
+                if (rc == 0 || attenuation != loggedAttenuation) IOLog("[fuxi-voice] amplifier volume route=%u -%u/8 dB rc=%d\n", (unsigned)plan.voice_route, attenuation, rc);
+                loggedAttenuation = attenuation;
+                if (rc == 0) lastAttenuation = attenuation;
             }
             static uint64_t nextVoiceAmpDiag = 0;
             if (plan.voice_vcpm_active) {
                 const uint64_t tnow = nowMs();
                 if (tnow >= nextVoiceAmpDiag) {
                     readAmpStatus();
-                    IOLog("[fuxi-voice] ampdiag phase=%u route=%u lk=%d errs=%d irq1=%#x/%#x irq3=%#x/%#x\n",
+                    IOLog("[fuxi-voice] ampdiag phase=%u route=%u lk=%d errs=%d irq1=%#x/%#x irq3=%#x/%#x adsp=%s\n",
                           (unsigned)plan.voice_phase, (unsigned)plan.voice_route,
                           (int)native_audio_stats[7], (int)native_audio_stats[8],
                           (unsigned)native_audio_amps[0][2], (unsigned)native_audio_amps[1][2],
-                          (unsigned)native_audio_amps[0][3], (unsigned)native_audio_amps[1][3]);
+                          (unsigned)native_audio_amps[0][3], (unsigned)native_audio_amps[1][3], native_adsp_text);
                     nextVoiceAmpDiag = tnow + 2000u;
                 }
             } else {

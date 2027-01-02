@@ -1,0 +1,142 @@
+diff --git a/include/QcomCs35l41.h b/include/QcomCs35l41.h
+index ae34543..3a7ba73 100644
+--- a/include/QcomCs35l41.h
++++ b/include/QcomCs35l41.h
+@@ -183,6 +183,7 @@ typedef struct {
+     QcomCs35l41DaiMode dai_mode;
+     bool amp_powered[QCOM_CS35L41_AMP_COUNT];
+     uint32_t amp_gain[QCOM_CS35L41_AMP_COUNT];
++    uint32_t amp_attenuation[QCOM_CS35L41_AMP_COUNT];
+     uint32_t devid[QCOM_CS35L41_AMP_COUNT];
+     uint32_t revid[QCOM_CS35L41_AMP_COUNT];
+     uint32_t last_irq1[QCOM_CS35L41_AMP_COUNT];
+@@ -219,6 +220,8 @@ void qcom_cs35l41_run_result(QcomCs35l41Run *r, uint32_t value);
+ int qcom_cs35l41_init(QcomCs35l41Controller *ctrl, const QcomCs35l41BusOps *ops, void *ctx);
+ int qcom_cs35l41_set_dai_mode(QcomCs35l41Controller *ctrl, QcomCs35l41DaiMode mode);
+ int qcom_cs35l41_set_route(QcomCs35l41Controller *ctrl, QcomCs35l41Route route);
++/* Digital attenuation of both amplifiers in steps of 0.125 dB (0 = none, at most 816 = 102 dB). Writes only what changed. */
++int qcom_cs35l41_set_attenuation(QcomCs35l41Controller *ctrl, uint32_t steps);
+ int qcom_cs35l41_read_status(QcomCs35l41Controller *ctrl, unsigned amp,
+                              uint32_t *out_irq1, uint32_t *out_irq3);
+ 
+diff --git a/include/QcomFuxiAudioRt.h b/include/QcomFuxiAudioRt.h
+index 396eb34..c6e4a98 100644
+--- a/include/QcomFuxiAudioRt.h
++++ b/include/QcomFuxiAudioRt.h
+@@ -316,7 +316,6 @@ typedef struct {
+     bool voice_tx_started;
+     bool voice_mic_muted;
+     bool voice_user_muted;            /* mute button, kept from ringing until the call ends */
+-    uint8_t voice_volume_plus1;       /* call volume level 0..5 plus one; 0 = not set, default level */
+ 
+     /* Deduplicated WCD9385 hardware mic state */
+     bool mic_hw_enabled;
+@@ -406,8 +405,6 @@ int qcom_fuxi_audio_voice_set_phase(QcomFuxiAudioRt *rt, QcomVoicePhase phase,
+                                     uint32_t sim_slot, QcomVoiceRoute route);
+ int qcom_fuxi_audio_voice_set_route(QcomFuxiAudioRt *rt, QcomVoiceRoute route);
+ int qcom_fuxi_audio_voice_set_mic_mute(QcomFuxiAudioRt *rt, bool muted);
+-/* Call volume level 0..5 (audio worker only). Returns 1 when sent or kept for the next call, 0 when unchanged, negative on error. */
+-int qcom_fuxi_audio_voice_set_volume(QcomFuxiAudioRt *rt, uint32_t level);
+ 
+ /* Lock-free atomic state queries (safe from any thread) */
+ QcomVoicePhase qcom_fuxi_audio_get_voice_phase(const QcomFuxiAudioRt *rt);
+diff --git a/src/QcomCs35l41.c b/src/QcomCs35l41.c
+index 9c7ee69..c2c1c4d 100644
+--- a/src/QcomCs35l41.c
++++ b/src/QcomCs35l41.c
+@@ -440,6 +440,23 @@ int qcom_cs35l41_set_route(QcomCs35l41Controller *ctrl, QcomCs35l41Route route)
+     return 0;
+ }
+ 
++int qcom_cs35l41_set_attenuation(QcomCs35l41Controller *ctrl, uint32_t steps) {
++    if (!ctrl || !ctrl->initialized) return -1;
++    const uint32_t want = steps > 816u ? 816u : steps;
++    int result = 0;
++    for (unsigned amp = 0u; amp < QCOM_CS35L41_AMP_COUNT; ++amp) {
++        if (ctrl->amp_attenuation[amp] == want) continue;
++        QcomCs35l41Step prog[QCOM_CS35L41_MAX_STEPS];
++        Prog p = { prog, 0u };
++        /* AMP_VOL_PCM, bits 13:3: two's complement, 0.125 dB */
++        p_update(&p, CS35L41_REG_AMP_DIG_VOL_CTRL, 0x7FFu << 3, ((0x800u - want) & 0x7FFu) << 3);
++        const int rc = exec_program(ctrl, amp, prog, p.count, NULL);
++        if (rc == 0) ctrl->amp_attenuation[amp] = want;
++        else result = rc;
++    }
++    return result;
++}
++
+ int qcom_cs35l41_read_status(QcomCs35l41Controller *ctrl, unsigned amp,
+                              uint32_t *out_irq1, uint32_t *out_irq3) {
+     if (!ctrl || !ctrl->initialized || amp >= QCOM_CS35L41_AMP_COUNT) return -1;
+diff --git a/src/QcomFuxiAudioRt.c b/src/QcomFuxiAudioRt.c
+index fbf8e4b..4cf0c49 100644
+--- a/src/QcomFuxiAudioRt.c
++++ b/src/QcomFuxiAudioRt.c
+@@ -1124,7 +1124,7 @@ int qcom_fuxi_audio_voice_set_phase(QcomFuxiAudioRt *rt, QcomVoicePhase phase,
+                                    QCOM_TUTU_HW_EP_FMT_FIXED_POINT);
+             VOICE_PHASE_FAIL(rc);
+         }
+-        rc = send_vcpm_cal_keys(rt, vsid, rt->voice_volume_plus1 ? rt->voice_volume_plus1 - 1u : 3u);
++        rc = send_vcpm_cal_keys(rt, vsid, 3u /* default voice volume level; the amplifier sets the volume */);
+         VOICE_PHASE_FAIL(rc);
+         if (use_tdm) {
+             rc = send_tdm_intf_cfg(rt, rt->voice_rx_sink_iid, tdm_slot_mask_for_voice_route(route));
+@@ -1225,20 +1225,6 @@ int qcom_fuxi_audio_voice_set_mic_mute(QcomFuxiAudioRt *rt, bool muted) {
+     return set_mic_hw(rt, !muted, muted ? 0u : mic_mask_for_voice_route(rt->voice_route));
+ }
+ 
+-int qcom_fuxi_audio_voice_set_volume(QcomFuxiAudioRt *rt, uint32_t level) {
+-    if (!rt) return QCOM_FUXI_ERR_INVALID;
+-    const uint8_t want = (uint8_t)((level > 5u ? 5u : level) + 1u);
+-    if (rt->voice_volume_plus1 == want) return 0;
+-    rt->voice_volume_plus1 = want;
+-    /* The modem's voice graph only exists in these two phases; otherwise the next call start sends the level. */
+-    if (rt->voice_phase == VOICE_PHASE_EARLY_MEDIA || rt->voice_phase == VOICE_PHASE_DUPLEX) {
+-        const int rc = send_vcpm_cal_keys(rt, rt->voice_vsid, want - 1u);
+-        if (rc < 0) return rc;
+-        if (rc > 0) return -rc;
+-    }
+-    return 1;
+-}
+-
+ static bool has_pending_voice_upgrade_locked(const QcomFuxiAudioRt *rt, uint32_t sim_slot) {
+     for (uint32_t i = 0u; i < rt->cmd_count; ++i) {
+         const QcomFuxiAudioCmd *c = &rt->cmd_ring[(rt->cmd_head + i) % QCOM_FUXI_CMD_QUEUE_CAP];
+diff --git a/tests/test_cs35l41_audio.c b/tests/test_cs35l41_audio.c
+index 3cef628..fa2c998 100644
+--- a/tests/test_cs35l41_audio.c
++++ b/tests/test_cs35l41_audio.c
+@@ -425,6 +425,17 @@ static void test_cs35l41_init_routes_and_dai(void) {
+     assert(qcom_cs35l41_read_status(&ctrl, QCOM_CS35L41_AMP_TOP, &irq1, &irq3) == 0);
+     assert((irq3 & CS35L41_IRQ3_PLL_LOCK) != 0u);
+ 
++    /* Attenuation in both amplifiers: -30 dB = 240 steps, kept through a route change, limited, and taken back */
++    assert(qcom_cs35l41_set_attenuation(&ctrl, 240u) == 0);
++    for (unsigned i = 0u; i < 2u; ++i)
++        assert(((mock_reg_get(&hw.amp[i], CS35L41_REG_AMP_DIG_VOL_CTRL) >> 3) & 0x7FFu) == 0x800u - 240u);
++    assert(qcom_cs35l41_set_route(&ctrl, QCOM_CS35L41_ROUTE_EARPIECE_HANDSET) == 0);
++    assert(((mock_reg_get(&hw.amp[0], CS35L41_REG_AMP_DIG_VOL_CTRL) >> 3) & 0x7FFu) == 0x800u - 240u);
++    assert(qcom_cs35l41_set_attenuation(&ctrl, 5000u) == 0 && ctrl.amp_attenuation[0] == 816u);
++    assert(qcom_cs35l41_set_attenuation(&ctrl, 0u) == 0);
++    for (unsigned i = 0u; i < 2u; ++i)
++        assert(((mock_reg_get(&hw.amp[i], CS35L41_REG_AMP_DIG_VOL_CTRL) >> 3) & 0x7FFu) == 0u);
++
+     /* Switch DAI mode back to I2S 16-bit 1.536 MHz */
+     assert(qcom_cs35l41_set_dai_mode(&ctrl, QCOM_CS35L41_DAI_I2S_16BIT_48K) == 0);
+     assert(ctrl.dai_mode == QCOM_CS35L41_DAI_I2S_16BIT_48K);
+@@ -562,14 +573,7 @@ static void test_normal_pcm_and_voice_vcpm(void) {
+     }
+     assert(saw_vsid && saw_tx_ch && saw_cal_keys && saw_tdm_cfg && saw_mfc_stream && saw_mfc_dev && saw_hwep_rx);
+ 
+-    /* 4b. Call volume: sent once for a new level, clamped to 5, silent when unchanged. */
+-    tr.count = 0u;
+-    assert(qcom_fuxi_audio_voice_set_volume(&rt, 1u) == 1 && tr.count == 1u);
+-    assert(tr.pkts[0].pid == QCOM_VCPM_PID_CAL_KEYS && tr.pkts[0].arg0 == QCOM_VOICE_VSID_SIM1);
+-    assert(qcom_fuxi_audio_voice_set_volume(&rt, 1u) == 0 && tr.count == 1u);
+-    assert(qcom_fuxi_audio_voice_set_volume(&rt, 9u) == 1 && tr.count == 2u && rt.voice_volume_plus1 == 6u);
+-
+-    /* 4c. The mute button before the answer: kept for the connected call, forgotten when the call ends. */
++    /* 4b. The mute button before the answer: kept for the connected call, forgotten when the call ends. */
+     {
+         QcomFuxiAudioRt keep = rt;
+         MockTransport keep_tr = tr;
