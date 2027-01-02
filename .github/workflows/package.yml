@@ -234,6 +234,8 @@ jobs:
         run: git -C device/drivers/QcomSdx70Baseband apply --verbose "$PWD/device/patches/drivers/fuxi-sdx70-call-buttons-data-sim.patch"
       - name: patch QcomSdx70Baseband mobile data asked for again after a refusal
         run: git -C device/drivers/QcomSdx70Baseband apply --verbose "$PWD/device/patches/drivers/fuxi-sdx70-data-retry.patch"
+      - name: patch QcomSdx70Baseband mobile data that iOS opens itself
+        run: git -C device/drivers/QcomSdx70Baseband apply --verbose "$PWD/device/patches/drivers/fuxi-sdx70-ios-data.patch"
 
       - name: Apply the call volume change to QcomCs35l41Audio
         run: git -C device/drivers/QcomCs35l41Audio apply --verbose "$PWD/device/patches/drivers/qcom-cs35l41-call-volume.patch"

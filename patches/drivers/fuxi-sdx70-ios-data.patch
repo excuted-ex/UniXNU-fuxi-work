@@ -1,0 +1,447 @@
+diff --git a/commcenter/CommCenterAbpReset.inc b/commcenter/CommCenterAbpReset.inc
+index fbda7d3..9a50d33 100644
+--- a/commcenter/CommCenterAbpReset.inc
++++ b/commcenter/CommCenterAbpReset.inc
+@@ -53,7 +53,8 @@ bool bb_abp_dms_reset(const cbq_result &r, const uint8_t *sdu)
+         sdu[7] != 1 || cbd_rd16(sdu + 8) != 1 || sdu[10] != 4) return false;
+     if (!bb_baseband_service || !bb_pci_control || !bb_embedded_selected() ||
+         (!bb_abp_reset.pending && bb_sahara.state != CBS_FINISHED)) return false;
+-    for (unsigned slot = 0; slot < bb_qmux.modem_slots; ++slot) {
++    // Calls that CommCenter started end with its clients, which this reset gives back to the modem.
++    for (unsigned slot = 0; slot < bb_qmux.modem_slots && !bb_native_data_selected(); ++slot) {
+         const auto &pdp = bb_pdp_clients[slot];
+         if (pdp.active || pdp.handle || pdp.start_pending || pdp.stop_pending) return false;
+     }
+diff --git a/commcenter/MarbleAbpOwner.inc b/commcenter/MarbleAbpOwner.inc
+index 0d8bd48..62a86bd 100644
+--- a/commcenter/MarbleAbpOwner.inc
++++ b/commcenter/MarbleAbpOwner.inc
+@@ -5,7 +5,7 @@
+ #include "QcomModemRadio.h"
+ static uint8_t bb_act_known;
+ static void bb_carrier_reset();
+-namespace { bool bb_embedded_selected(); }
++namespace { bool bb_embedded_selected();bool bb_native_data_selected(); }
+ extern "C" { extern volatile uint32_t native_xigua_abp[24]; }
+ #include "CommCenterAbpReset.inc"
+ static struct {
+diff --git a/commcenter/MarbleEmbedded.inc b/commcenter/MarbleEmbedded.inc
+index acd3e56..2e10ecd 100644
+--- a/commcenter/MarbleEmbedded.inc
++++ b/commcenter/MarbleEmbedded.inc
+@@ -25,8 +25,10 @@ void bb_embedded_withdraw_ifnet();
+ bool bb_embedded_active();
+ bool bb_attach_before_bearer(uint32_t now);
+ bool bb_embedded_selected() { return native_xigua_wds[0]!=0; }
++// CommCenter may start its own data call beside the bearer (MarbleNativeData.h).
++bool bb_native_data_selected() { return bb_embedded_selected()&&native_xigua_native_data[0]!=0; }
+ 
+-bool bb_embedded_host_allowed(uint32_t service,const uint8_t *sdu,unsigned bytes)
++bool bb_embedded_host_allowed(uint32_t service,const uint8_t *sdu,unsigned bytes,unsigned mux)
+ {
+     if(!bb_embedded_selected()||service!=CBD_SVC_WDS||bytes<7||sdu[0]!=0)return true;
+     switch(cbd_rd16(sdu+3)){
+@@ -37,7 +39,7 @@ bool bb_embedded_host_allowed(uint32_t service,const uint8_t *sdu,unsigned bytes
+     case 0x555b: case 0x5564:
+         return true;
+     default:
+-        return false;
++        return bb_native_data_selected()&&marbleNativeAllowed(cbd_rd16(sdu+3),mux);
+     }
+ }
+ 
+diff --git a/commcenter/MarbleNativeData.h b/commcenter/MarbleNativeData.h
+new file mode 100644
+index 0000000..04d5de6
+--- /dev/null
++++ b/commcenter/MarbleNativeData.h
+@@ -0,0 +1,37 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++#pragma once
++#include <stdint.h>
++// Who carries mobile data: the driver's own bearer (MarbleEmbedded.inc) or a data call that CommCenter starts itself.
++// The driver's bearer stays until CommCenter has a connected call, so the phone is not without data while iOS tries. It
++// comes back when that call was lost and CommCenter did not start another one for a minute, but not after a Stop that
++// CommCenter asked for: then the user or iOS turned mobile data off.
++struct MarbleNativeData {
++    uint32_t lostAt;
++    bool host,gaveWay,stopped;
++};
++enum MarbleNativeStep { MNativeNone, MNativeGiveWay, MNativeTakeBack };
++constexpr uint32_t kNativeTakeBackMs=60000;
++// pdp_ip0, the Internet interface. The calls (IMS) have their own bearer in this driver, CommCenter must not open another.
++constexpr unsigned kNativeMux=1;
++// A request of CommCenter's data client that the driver's bearer alone would refuse. mux: the port the client is bound to.
++static inline bool marbleNativeAllowed(unsigned id,unsigned mux) {
++    switch (id) {
++    case 0x20: return mux==kNativeMux; // Start
++    case 0x21:                         // Stop
++    case 0x10d: case 0x5566: case 0x556a: return true; // asked before a Start, refused until now
++    default: return false;
++    }
++}
++// families: address families of CommCenter's connected calls. live: the driver's bearer has a session that is not closed.
++static inline MarbleNativeStep marbleNativeStep(MarbleNativeData &n,uint32_t families,bool starting,bool live,uint32_t now) {
++    if (families) {
++        n.host=true;n.stopped=false;n.lostAt=0;
++        if (!live || n.gaveWay) return MNativeNone;
++        n.gaveWay=true;
++        return MNativeGiveWay;
++    }
++    if (n.host) {n.host=false;n.lostAt=now?now:1;}
++    if (starting) {n.stopped=false;if (n.lostAt) n.lostAt=now?now:1;}
++    if (!n.gaveWay || n.stopped || !n.lostAt || now-n.lostAt<kNativeTakeBackMs) return MNativeNone;
++    return MNativeTakeBack;
++}
+diff --git a/commcenter/MarblePdp.cpp b/commcenter/MarblePdp.cpp
+index 95ad6ba..05881ac 100644
+--- a/commcenter/MarblePdp.cpp
++++ b/commcenter/MarblePdp.cpp
+@@ -336,7 +336,13 @@ extern "C" void xigua_baseband_tx_poll(void)
+   const bool ready = cbd_format_ready(&bb_data) != 0;
+   for (uint32_t i = 0; i < CBP_INTERFACES; i++) active[i] = ready ? cbp_active_families(bb_pdp_clients, CBQ_MAX_CLIENTS, i + 1u) : 0;
+   const bool embedded=bb_embedded_selected();
+-  if(embedded){bzero(active,sizeof active);active[0]=bb_embedded_active()?1u:0u;}
++  const bool owned=embedded&&bb_embedded_active();
++  if(embedded){
++    const uint32_t ios=bb_native_data_selected()?active[kNativeMux-1]:0;
++    bzero(active,sizeof active);
++    active[kNativeMux-1]=ios;
++    if(owned)active[0]|=1u;
++  }
+   IOLockUnlock(bb_lock);
+   const unsigned first = bb_pdp_next++ % CBP_INTERFACES;
+   for (unsigned offset = 0; offset < CBP_INTERFACES; ++offset) {
+@@ -344,6 +350,7 @@ extern "C" void xigua_baseband_tx_poll(void)
+     auto *p = &bb_pdp_ifaces[i];
+     if (!p->ifp) continue;
+     IOLockLock(bb_pdp_lock);
++    if (owned && i == 0) p->blocked = 0;
+     const bool changed = p->families != active[i];
+     if ((p->families & ~active[i]) || p->blocked) {
+       bb_pdp_discard_pending(p);
+@@ -357,12 +364,12 @@ extern "C" void xigua_baseband_tx_poll(void)
+     const bool usable = p->families && !p->blocked;
+     IOLockUnlock(bb_pdp_lock);
+     if (changed) {
+-      const unsigned flags = IFF_RUNNING | (embedded && i == 0 ? IFF_UP : 0);
++      const unsigned flags = IFF_RUNNING | (owned && i == 0 ? IFF_UP : 0);
+       ifnet_set_flags(p->ifp, active[i] ? flags : 0, flags);
+       printf("COACHZ pdp: pdp_ip%u active families %u\n", i, active[i]);
+     }
+     if (usable && (ifnet_flags(p->ifp) & IFF_UP)) {
+-      if (!embedded && (active[i] & cbp_family_bit(6)))
++      if (active[i] & cbp_family_bit(6))
+         bb_pdp_check_dad(p, i + 1u);
+       const unsigned capacity = xigua_baseband_tx_capacity();
+       if (capacity) bb_pdp_drain(p, i + 1, capacity);
+@@ -387,7 +394,7 @@ static IOReturn bb_pdp_block(uint32_t unit, uint32_t blocked)
+   if (unit >= CBP_INTERFACES || !bb_pdp_lock) return kIOReturnBadArgument;
+   /* Stock traffic blocking belongs to stock WDS contexts. The
+    * embedded bearer withdraws its own link on loss or teardown. */
+-  if(unit==0&&bb_embedded_selected())return kIOReturnSuccess;
++  if(unit==0&&bb_embedded_selected()&&(!bb_native_data_selected()||bb_embedded_active()))return kIOReturnSuccess;
+   IOLockLock(bb_pdp_lock); bb_pdp_ifaces[unit].blocked = !!blocked; IOLockUnlock(bb_pdp_lock);
+   if (!blocked) xigua_baseband_tx_kick();
+   return kIOReturnSuccess;
+diff --git a/commcenter/MarbleWdsOwner.inc b/commcenter/MarbleWdsOwner.inc
+index 1cc48c1..94bb25a 100644
+--- a/commcenter/MarbleWdsOwner.inc
++++ b/commcenter/MarbleWdsOwner.inc
+@@ -173,7 +173,21 @@ static uint16_t mwdsFirstTxn() {
+     // Distinct from periodic packet statistics and status transactions.
+     return uint16_t(mwdsReopens<16?0x7900+mwdsReopens*128:0x1000+(mwdsReopens-16)*128);
+ }
++extern "C" { extern volatile uint32_t native_xigua_native_data[8]; }
++#include "MarbleNativeData.h"
++static MarbleNativeData mnData;
+ #include "MarbleEmbedded.inc"
++static void marbleWdsReopen(unsigned slot) {
++    auto &b=bb_embedded;
++    if (mwdsSwitching) { ++native_xigua_dds[20];mwdsSwitching=false; }
++    cbq_client_free(&bb_qmux,slot);
++    b={};b.admitted=true;b.epoch=bb_native_control.epoch;
++    mnData={};
++    mwdsClosedAt=mwdsMonitorDeadline=mwdsMonitorNext=mwdsStatsDeadline=0;
++    for (unsigned i=1;i<20;++i) native_xigua_packets[i]=0;
++    native_xigua_wds[24]=0;native_xigua_dds[22]=native_xigua_dds[23]=0;
++    native_xigua_recovery[2]=++mwdsReopens;
++}
+ // Xigua's one-shot owner remains authoritative until a confirmed STOP.
+ // Re-arm after an ABP reset or a verified DDS change with a clean teardown.
+ // The new request range cannot overlap any delayed reply or RAT retry.
+@@ -231,13 +245,46 @@ static void marbleWdsRecover(unsigned now,bool canStart) {
+             ++mwdsRestarts;
+         }
+     }
+-    if (mwdsSwitching) { ++native_xigua_dds[20];mwdsSwitching=false; }
+-    cbq_client_free(&bb_qmux,slot);
+-    b={};b.admitted=true;b.epoch=bb_native_control.epoch;
+-    mwdsClosedAt=mwdsMonitorDeadline=mwdsMonitorNext=mwdsStatsDeadline=0;
+-    for (unsigned i=1;i<20;++i) native_xigua_packets[i]=0;
+-    native_xigua_wds[24]=0;native_xigua_dds[22]=native_xigua_dds[23]=0;
+-    native_xigua_recovery[2]=++mwdsReopens;
++    marbleWdsReopen(slot);
++}
++static void marble_native_note(const uint8_t *sdu,uint32_t n,unsigned mux,bool failed) {
++    auto *v=native_xigua_native_data;
++    const unsigned id=cbd_rd16(sdu+3);
++    if (!sdu[0] && id==CBP_START) ++v[2];
++    if (failed) {++v[3];v[4]=cbd_error(sdu,n);}
++    if (sdu[0]==2 && id==CBP_STOP && mux==kNativeMux && !cbd_error(sdu,n)) mnData.stopped=true;
++}
++static bool mnOwned(unsigned i) {
++    const auto &c=bb_qmux.client[i];
++    return c.used && c.service==CBD_SVC_WDS && c.channel<CBQ_CHANNELS &&
++        bb_pdp_owners[i]==1u+c.cid+(unsigned(c.channel)<<8);
++}
++static void marbleNativePoll(unsigned now,bool canStart) {
++    if (!bb_native_data_selected()) return;
++    auto *v=native_xigua_native_data;
++    unsigned families=0;
++    bool starting=false;
++    for (unsigned i=0;i<bb_qmux.modem_slots;++i) {
++        if (!mnOwned(i)) continue;
++        const auto &p=bb_pdp_clients[i];
++        if (p.mux!=kNativeMux) continue;
++        if (p.active) families|=cbp_family_bit(p.family);
++        starting|=p.start_pending!=0;
++    }
++    v[1]=families;
++    auto &b=bb_embedded;
++    const auto step=marbleNativeStep(mnData,families,starting,b.session.epoch && !b.closed,now);
++    if (step==MNativeGiveWay) {
++        ++v[5];b.closing=true;
++        printf("[sdx70] iOS opened mobile data itself (families %u), the driver's connection closes\n",families);
++    } else if (step==MNativeTakeBack) {
++        const unsigned slot=b.session.local-CBQ_PORT_BASE;
++        if (!b.closed || b.published || !mdReleased(b.session,false) || !canStart || mwdsReopens>=143 ||
++            slot>=bb_qmux.modem_slots || bb_qmux.generation[slot]!=mwdsGeneration) return;
++        ++v[6];
++        printf("[sdx70] iOS lost its mobile data for a minute, the driver connects again\n");
++        marbleWdsReopen(slot);
++    }
+ }
+ static void marbleWdsPoll() {
+     auto *v=native_xigua_wds;
+@@ -249,6 +296,7 @@ static void marbleWdsPoll() {
+     b.admitted=marbleTransport(now);
+     mdPoll(now,b.admitted);
+     v[1]=b.admitted;v[2]=s.epoch?marbleDataLive(s.config.subscription):marbleRegistered();v[3]=marbleCanStart();
++    marbleNativePoll(now,v[3]);
+     marbleWdsRecover(now,v[3]);
+     const bool fresh=!s.epoch;
+     bb_embedded_poll();
+@@ -273,7 +321,8 @@ static void marbleWdsPoll() {
+ }
+ namespace {
+ void bb_embedded_publish(uint32_t index,uint64_t rx,uint64_t tx) {
+-    const bool ready=index && bb_embedded_active() && marbleTransport(bb_now_ms());
++    const bool native=bb_native_data_selected() && native_xigua_native_data[1];
++    const bool ready=index && (bb_embedded_active() || native) && marbleTransport(bb_now_ms());
+     marble_wan_publication(ready);
+     native_xigua_wds[25]=(int32_t)index;native_xigua_wds[26]=(int32_t)rx;native_xigua_wds[27]=(int32_t)tx;
+     bb_embedded.published=ready;
+diff --git a/commcenter/coachz_baseband.cpp b/commcenter/coachz_baseband.cpp
+index 823537c..c979fb2 100644
+--- a/commcenter/coachz_baseband.cpp
++++ b/commcenter/coachz_baseband.cpp
+@@ -382,6 +382,7 @@ static void bb_data_start(void)
+ }
+ 
+ // WDS is still entirely owned by CommCenter. Observe only wire lifecycle facts, never credentials or addresses.
++static void marble_native_note(const uint8_t *sdu, uint32_t n, unsigned mux, bool start_failed);
+ static void bb_pdp_note(uint32_t local_port, uint32_t cid, uint32_t channel, const uint8_t *sdu, uint32_t n)
+ {
+   const uint32_t slot = local_port - CBQ_PORT_BASE;
+@@ -398,6 +399,7 @@ static void bb_pdp_note(uint32_t local_port, uint32_t cid, uint32_t channel, con
+       sdu[0], cbd_rd16(sdu + 3), cbd_rd16(sdu + 1), c.mux, c.family, c.active,
+       sdu[0] == 2 ? cbd_error(sdu, n) : 0, c.settings);
+   const bool start_failed = sdu[0] == 2 && cbd_rd16(sdu + 3) == CBP_START && cbd_error(sdu, n);
++  if (channel < CBQ_CHANNELS) marble_native_note(sdu, n, c.mux, start_failed);
+   if (start_failed || (sdu[0] == 4 && cbd_rd16(sdu + 3) == CBP_STATUS && !c.active)) {
+     // libqmi WDS 0x20 responses and 0x22 indications use the same call-end TLVs.
+     uint32_t reason_size = 0, verbose_size = 0;
+@@ -422,13 +424,21 @@ extern "C" { volatile uint32_t native_xigua_voice_host[2][12]; }
+ #include "CommCenterUimRecovery.inc"
+ static void bb_sim_request(const struct cbq_result &r, const uint8_t *sdu);
+ 
++// The data port a WDS client of CommCenter is bound to, 0 when it is not bound.
++static unsigned bb_pdp_mux(const struct cbq_result &r)
++{
++  const uint32_t slot = r.local_port - CBQ_PORT_BASE;
++  return r.service == CBD_SVC_WDS && slot < CBQ_MAX_CLIENTS &&
++         bb_pdp_owners[slot] == 1u + r.cid + (uint32_t(r.channel) << 8) ? bb_pdp_clients[slot].mux : 0;
++}
++
+ // A request for the modem, with the data port named as this modem has it.
+ static void bb_to_modem(const struct cbq_result &r, const uint8_t *sdu)
+ {
+   if (bb_native_power_block_radio_request(r,sdu)) return;
+   if (maHostReset(r,sdu)) return;
+   if (mpRequest(r,sdu)) return;
+-  if (!cbd_board_request_allowed(r.service,sdu,r.len) || !bb_embedded_host_allowed(r.service,sdu,r.len)) {
++  if (!cbd_board_request_allowed(r.service,sdu,r.len) || !bb_embedded_host_allowed(r.service,sdu,r.len,bb_pdp_mux(r))) {
+     const uint32_t n=cbq_private_answer(sdu,r.service,r.cid,CBQ_ERR_NOT_SUPPORTED,nullptr,0,bb_out,sizeof bb_out);
+     if (n) bb_push(r.channel ? CBH_QMUX2 : CBH_QMUX1,bb_out,n);
+     return;
+diff --git a/commcenter/coachz_bb_pdp.cpp b/commcenter/coachz_bb_pdp.cpp
+index 95ad6ba..05881ac 100644
+--- a/commcenter/coachz_bb_pdp.cpp
++++ b/commcenter/coachz_bb_pdp.cpp
+@@ -336,7 +336,13 @@ extern "C" void xigua_baseband_tx_poll(void)
+   const bool ready = cbd_format_ready(&bb_data) != 0;
+   for (uint32_t i = 0; i < CBP_INTERFACES; i++) active[i] = ready ? cbp_active_families(bb_pdp_clients, CBQ_MAX_CLIENTS, i + 1u) : 0;
+   const bool embedded=bb_embedded_selected();
+-  if(embedded){bzero(active,sizeof active);active[0]=bb_embedded_active()?1u:0u;}
++  const bool owned=embedded&&bb_embedded_active();
++  if(embedded){
++    const uint32_t ios=bb_native_data_selected()?active[kNativeMux-1]:0;
++    bzero(active,sizeof active);
++    active[kNativeMux-1]=ios;
++    if(owned)active[0]|=1u;
++  }
+   IOLockUnlock(bb_lock);
+   const unsigned first = bb_pdp_next++ % CBP_INTERFACES;
+   for (unsigned offset = 0; offset < CBP_INTERFACES; ++offset) {
+@@ -344,6 +350,7 @@ extern "C" void xigua_baseband_tx_poll(void)
+     auto *p = &bb_pdp_ifaces[i];
+     if (!p->ifp) continue;
+     IOLockLock(bb_pdp_lock);
++    if (owned && i == 0) p->blocked = 0;
+     const bool changed = p->families != active[i];
+     if ((p->families & ~active[i]) || p->blocked) {
+       bb_pdp_discard_pending(p);
+@@ -357,12 +364,12 @@ extern "C" void xigua_baseband_tx_poll(void)
+     const bool usable = p->families && !p->blocked;
+     IOLockUnlock(bb_pdp_lock);
+     if (changed) {
+-      const unsigned flags = IFF_RUNNING | (embedded && i == 0 ? IFF_UP : 0);
++      const unsigned flags = IFF_RUNNING | (owned && i == 0 ? IFF_UP : 0);
+       ifnet_set_flags(p->ifp, active[i] ? flags : 0, flags);
+       printf("COACHZ pdp: pdp_ip%u active families %u\n", i, active[i]);
+     }
+     if (usable && (ifnet_flags(p->ifp) & IFF_UP)) {
+-      if (!embedded && (active[i] & cbp_family_bit(6)))
++      if (active[i] & cbp_family_bit(6))
+         bb_pdp_check_dad(p, i + 1u);
+       const unsigned capacity = xigua_baseband_tx_capacity();
+       if (capacity) bb_pdp_drain(p, i + 1, capacity);
+@@ -387,7 +394,7 @@ static IOReturn bb_pdp_block(uint32_t unit, uint32_t blocked)
+   if (unit >= CBP_INTERFACES || !bb_pdp_lock) return kIOReturnBadArgument;
+   /* Stock traffic blocking belongs to stock WDS contexts. The
+    * embedded bearer withdraws its own link on loss or teardown. */
+-  if(unit==0&&bb_embedded_selected())return kIOReturnSuccess;
++  if(unit==0&&bb_embedded_selected()&&(!bb_native_data_selected()||bb_embedded_active()))return kIOReturnSuccess;
+   IOLockLock(bb_pdp_lock); bb_pdp_ifaces[unit].blocked = !!blocked; IOLockUnlock(bb_pdp_lock);
+   if (!blocked) xigua_baseband_tx_kick();
+   return kIOReturnSuccess;
+diff --git a/tests/embedded_bearer_host.cpp b/tests/embedded_bearer_host.cpp
+index 0d51c49..3bf5c07 100644
+--- a/tests/embedded_bearer_host.cpp
++++ b/tests/embedded_bearer_host.cpp
+@@ -12,6 +12,8 @@
+ #include "coachz_bb_data.h"
+ #include "QcomModemWdsSession.h"
+ #include "MarbleBearerRecovery.h"
++#include "MarbleNativeData.h"
++static volatile uint32_t native_xigua_native_data[8];
+ static volatile int32_t native_xigua_wds[32]={1};
+ static volatile uint32_t native_xigua_recovery[4];
+ static uint32_t gNow=1000;
+@@ -72,6 +74,37 @@ static void fresh() {
+     memset(&bb_qmux,0,sizeof bb_qmux);bb_qmux.modem_slots=16;cbq_server_new(&bb_qmux,CBD_SVC_WDS,1,0,70);
+     bb_embedded={};bb_embedded.admitted=true;bb_embedded.epoch=9;bb_start_refused=0;gStarts=gBad=0;gTxn.clear();gTarget=2;gCanStart=true;mwdsReopens=0;mwdsSwitching=false;
+ }
++// Mobile data that CommCenter opens itself
++static bool allowed(unsigned id,unsigned mux) { uint8_t p[7]={};p[3]=uint8_t(id);p[4]=uint8_t(id>>8);return bb_embedded_host_allowed(CBD_SVC_WDS,p,7,mux); }
++static void native() {
++    for (unsigned id:{0x20u,0x21u,0x10du,0x5566u,0x556au}) assert(!allowed(id,1));
++    assert(allowed(0x22,0));
++    native_xigua_native_data[0]=1;
++    assert(allowed(0x20,1) && allowed(0x21,1) && allowed(0x10d,0) && allowed(0x5566,0) && allowed(0x556a,0));
++    // no second bearer for the calls, no Start without a port, no change of the stored profiles
++    assert(!allowed(0x20,2) && !allowed(0x20,5) && !allowed(0x20,0) && !allowed(0x28,1));
++    MarbleNativeData n={};
++    // iOS tries and is refused for ten minutes: the driver's bearer stays
++    for (uint32_t t=1;t<600000;t+=50) assert(marbleNativeStep(n,0,t%5000<1000,true,t)==MNativeNone);
++    // it connects: give way once
++    assert(marbleNativeStep(n,1,false,true,600000)==MNativeGiveWay);
++    assert(marbleNativeStep(n,1,false,true,600050)==MNativeNone && marbleNativeStep(n,3,false,false,600100)==MNativeNone);
++    // lost, and asked again within the minute: wait for it
++    assert(marbleNativeStep(n,0,false,false,700000)==MNativeNone && marbleNativeStep(n,0,true,false,750000)==MNativeNone);
++    assert(marbleNativeStep(n,0,false,false,809000)==MNativeNone && marbleNativeStep(n,0,false,false,810001)==MNativeTakeBack);
++    // mobile data turned off: stay off, and after it is on again the fallback works
++    n={};assert(marbleNativeStep(n,1,false,true,10)==MNativeGiveWay);n.stopped=true;
++    for (uint32_t t=100;t<3600000;t+=1000) assert(marbleNativeStep(n,0,false,false,t)==MNativeNone);
++    assert(marbleNativeStep(n,0,true,false,3600000)==MNativeNone && marbleNativeStep(n,0,false,false,3660000)==MNativeTakeBack);
++    // the clock wraps around
++    n={};assert(marbleNativeStep(n,1,false,true,0xfffffff0u)==MNativeGiveWay);
++    assert(marbleNativeStep(n,0,false,false,0xfffffff8u)==MNativeNone && marbleNativeStep(n,0,false,false,40000)==MNativeNone);
++    assert(marbleNativeStep(n,0,false,false,59992+1)==MNativeTakeBack);
++    // a real bearer that gives way sends its Stop and closes
++    fresh();run(3000,0,0,0);assert(bb_embedded_active());bb_embedded.closing=true;run(3000,0,0,0);
++    assert(!bb_embedded_active() && bb_embedded.closed && bb_embedded.session.stop_attempted && bb_embedded.session.stopped);
++    native_xigua_native_data[0]=0;
++}
+ int main() {
+     fresh();run(3000,0,0,0);assert(bb_embedded_active() && gStarts==1);
+     // As on the phone: refused again and again during the first minute, then accepted
+@@ -87,5 +120,6 @@ int main() {
+     assert(bb_embedded_active() && gBind==1 && !mwdsSwitching);
+     // No Start while the network does not allow one
+     fresh();run(1000,1,3,1014);gCanStart=false;run(30000,1,3,1014);assert(gStarts==1);gCanStart=true;run(1000,1,3,1014);assert(bb_embedded_active());
++    native();
+     puts("embedded bearer: ok");
+ }
+diff --git a/tests/test_sdx70_baseband.c b/tests/test_sdx70_baseband.c
+index 6dfe56d..7541284 100644
+--- a/tests/test_sdx70_baseband.c
++++ b/tests/test_sdx70_baseband.c
+@@ -4036,6 +4036,12 @@ static void bb_xigua_publish_bootstage(unsigned stage)
+ #pragma clang diagnostic ignored "-Wunused-function"
+ #include "../commcenter/MarbleAbpOwner.inc"
+ #include "../commcenter/CommCenterBootState.inc"
++#include "MarbleBearerRecovery.h"
++#include "MarbleNativeData.h"
++static volatile uint32_t native_xigua_native_data[8];
++static volatile uint32_t native_xigua_recovery[4];
++static uint32_t mwdsReopens;
++static bool mwdsSwitching;
+ #include "../commcenter/MarbleEmbedded.inc"
+ #include "../commcenter/CommCenterAttachProfile.inc"
+ #pragma clang diagnostic pop
+@@ -4278,9 +4284,9 @@ static void run()
+     };
+     uint8_t start_req[7] = { CBQ_QMI_REQUEST, 0x02, 0x00, 0x20, 0x00, 0, 0 };
+     uint8_t stop_req[7]  = { CBQ_QMI_REQUEST, 0x03, 0x00, 0x21, 0x00, 0, 0 };
+-    CHECK(bb_embedded_host_allowed(CBD_SVC_WDS, attach_req, sizeof(attach_req)) == true);
+-    CHECK(bb_embedded_host_allowed(CBD_SVC_WDS, start_req, sizeof(start_req)) == false);
+-    CHECK(bb_embedded_host_allowed(CBD_SVC_WDS, stop_req, sizeof(stop_req)) == false);
++    CHECK(bb_embedded_host_allowed(CBD_SVC_WDS, attach_req, sizeof(attach_req), 0u) == true);
++    CHECK(bb_embedded_host_allowed(CBD_SVC_WDS, start_req, sizeof(start_req), 0u) == false);
++    CHECK(bb_embedded_host_allowed(CBD_SVC_WDS, stop_req, sizeof(stop_req), 0u) == false);
+ 
+     /* Allocate host WDS client */
+     const int wds_slot = cbq_client_alloc(&bb_qmux, 0u, CBD_SVC_WDS);
+diff --git a/transport/QcomSdx70Mpss.cpp b/transport/QcomSdx70Mpss.cpp
+index 8c45a48..e5675ea 100644
+--- a/transport/QcomSdx70Mpss.cpp
++++ b/transport/QcomSdx70Mpss.cpp
+@@ -117,6 +117,8 @@ volatile uint32_t native_xigua_voice_events2[12];
+ volatile uint32_t native_xigua_wan[32] = { 1 };
+ volatile uint32_t native_xigua_wan_irq[4];   /* data interrupts, interrupts without an event, attach result */
+ volatile int32_t native_xigua_wds[32] = { 1 };
++/* 0 switch, 1 families of CommCenter's calls, 2 Starts it sent, 3 refused, 4 last refusal, 5 given way, 6 taken back */
++volatile uint32_t native_xigua_native_data[8] = { 1 };
+ volatile int32_t native_xigua_dcm[20] = { 1 };
+ volatile int32_t native_xigua_sim_slots[48] = { 1 };
+ volatile int32_t native_xigua_ingress[12];
+@@ -3241,6 +3243,7 @@ static void initRuntimeFlags()
+     native_xigua_recheck[0]   = sdx70BoolFlag("sdx70-recheck", true) ? 1 : 0;
+     native_xigua_sim_slots[0] = sdx70BoolFlag("sdx70-sim-slots", true) ? 1 : 0;
+     native_xigua_wds[0]       = sdx70BoolFlag("sdx70-wds", true) ? 1 : 0;
++    native_xigua_native_data[0] = sdx70BoolFlag("sdx70-ios-data", true) ? 1u : 0u;
+     native_radio_online[0]    = sdx70BoolFlag("sdx70-radio-online", true) ? 1 : 0;
+ 
+     native_xigua_voice[0]  = sdx70BoolFlag("sdx70-voice", true) ? 1 : 0;

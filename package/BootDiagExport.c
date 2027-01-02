@@ -232,6 +232,20 @@ static int fuxi_sysctl_adsp SYSCTL_HANDLER_ARGS {
 static const char d_adsp[] BDE_DC = "sound processor: stage, error, state bits, messages in and out, crash reason";
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_adsp, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_adsp, "A", d_adsp);
 
+// kern.fuxi_ios_data: who carries mobile data, the modem driver or iOS itself (QcomSdx70Baseband, MarbleNativeData.h).
+extern volatile uint32_t native_xigua_native_data[8] __attribute__((weak_import));
+static int fuxi_sysctl_ios_data SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&native_xigua_native_data) return ENOENT;
+    const volatile uint32_t *d = native_xigua_native_data;
+    char out[128];
+    const int n = snprintf(out, sizeof out, "on=%u owner=%s starts=%u refused=%u error=%#x given=%u taken=%u", d[0], d[1] ? "ios" : "driver",
+                           d[2], d[3], d[4], d[5], d[6]);
+    return SYSCTL_OUT(req, out, (size_t)n + 1);
+}
+static const char d_ios_data[] BDE_DC = "mobile data: owner, connections iOS asked for, refused ones, changes of owner";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_ios_data, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_ios_data, "A", d_ios_data);
+
 static int fuxi_sysctl_present_hold SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
     if (!&fuxi_present_hold_on) return ENOENT;

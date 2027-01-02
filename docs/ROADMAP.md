@@ -126,7 +126,7 @@ R = shuoYun114/UniXNU-marble, S = SadNutWall/UniXNU-fuxi, KF = Kerfand-0721/UniX
 **Display**
 - [ ] Brightness: sunlight mode (QcomDsiDcsDisplay `7b4f3d3`), smooth ramps at wake and sleep (N `aa4748b`, `0ef5b3e`, K `6f52724`), no clash of brightness and frames (`2ee278c`).
 - [ ] **Hardware layers**: video straight to the display (`c6133dd`, J `f810c7f`, `e0605c7`), latching of several layers (`00a2ace`): read for section 6.
-- [ ] Always-on display (UniXNU-nuwa `b3d00db`, `0cb64d8`, `7e4c108`), corner radius 118 px (F `09b2093`), Dynamic Island on the camera hole and status bar (F `98386a3`, `3c0c467`).
+- [ ] Always-on display (UniXNU-nuwa `b3d00db`, `0cb64d8`, `7e4c108`), corner radius 118 px (F `09b2093`). Dynamic Island and status bar (F `98386a3`, `3c0c467`) are in latch113.
 
 **Modem, calls and position**
 - [ ] IMS calls with sound in the handset and local ringback (R `1be2d21`, `afd843a`), signal bars with calls over 4G (S `14dea20`), hang at a lost bearer (xiaocao-chn/UniXNU-fuxi `cfef90c`).
@@ -243,7 +243,10 @@ Written on 2 January. Measure with `kern.fuxi_timed_present` 0, 2, 0 and `kern.f
 - [~] **Call sound and buttons** (latch108c, not run yet): own voice (TX decimators 1 and 3), volume keys, mute button, answers to Apple's AUDIO
   service for the 2.0 s wait of VirtualAudio.plugin at a speaker change. Not proven that CommCenter sends that request here; the kernel log line
   `COACHZ audio: message 0x31` of the first call shows it.
-- [ ] **"Could Not Activate Cellular Data Network"** at the first start of Safari although mobile data works: our own bearer carries the data on
+- [~] **Mobile data opened by iOS itself** (latch113, not run yet): CommCenter may Start and Stop the Internet call on `pdp_ip0`; the driver's
+  bearer stays until that call is connected and comes back when it is lost for a minute. `kern.fuxi_ios_data` tells the owner and the Starts.
+  Not proven that CommCenter starts one: it has no free context yet, and a log of its start at boot is needed when `starts=0`.
+- [~] **"Could Not Activate Cellular Data Network"** at the first start of Safari although mobile data works: our own bearer carries the data on
   `pdp_ip0`, while CommCenter has no context for it (`pdp=-3`, `kDataNotSupported{context is not assigned}`) and reports every start as failed.
   CommCenter has to get our bearer as its internet context. Until then a wrong alert must not be shown while the bearer is up.
 - [ ] **Modem comes back after a crash without a restart**: after the crash of 2 Jan 2027 (`vs.c:227`) CommCenter's reset only cleared the
@@ -253,7 +256,9 @@ Written on 2 January. Measure with `kern.fuxi_timed_present` 0, 2, 0 and `kern.f
 - [ ] **Apple's noise suppression and microphone modes** (Voice Isolation, Wide Spectrum). Cellular calls go from the microphone to the modem on the
   audio DSP with Qualcomm's own voice processing (graph of the stock firmware); Apple's modes do not touch that sound. They need the call sound as
   PCM through iOS. WhatsApp and FaceTime use Apple's processing; whether the modes appear and work there is not checked.
-- [ ] **Rest of the call screens**: indicator of a minimised call and the way back, screen off at the ear, hang up from both sides, incoming call, SMS.
+- [~] **Minimised call visible again** (latch113, not run yet): SpringBoard took the iPhone X status bar without an island for the 360x800 pt screen,
+  so a call in the background had no indicator. The status bar with the Dynamic Island on the camera hole is taken over from UniXNU-fuxi.
+- [ ] **Rest of the call screens**: screen off at the ear, hang up from both sides, incoming call, SMS.
 - [ ] **Calls over 4G and 5G**: Redmi K60 Pro, huoxk/UniXNU-socrates `a580c63`, `a670e58`, `53d080b`, `605106a`; signal bars QcomSdx70Baseband `ab69e26`. Needs a SIM card in the phone.
 - [ ] **GPS**: UniXNU-fuxi `58aa8ac`, `0b78d51`, `f551014`.
 - [ ] **67 W charging**: pull request 133, or UniXNU-fuxi `6a547b3`. Ask the owner first; charging faults can damage the battery.
