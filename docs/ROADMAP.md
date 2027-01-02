@@ -36,6 +36,39 @@ not listed in the steps below:
 - [ ] **NPU** (`cdsp=1 native-ane=1`): off there; its daemon is not in the repository.
 - [ ] **Shader compiler fast path** (`ir3-fuxi-tight-sy-icache-fastopt.patch`) and nine CPU-saving NativeMetal commits.
 
+## 0b. Third scan, 2 January 2027, afternoon
+
+1,079 repositories, 160 changed since the morning, all of their 1,033 branches, 1,510 commits not seen before. Titles and descriptions
+were read for the repositories of this chip, the code for the pieces marked (code). HackiOS is set aside on the owner's wish.
+
+For the next image, by expected use:
+
+- [ ] **Stock GPU speed rule of the secure world**, `msm-adreno-tz` (UniXNU-fuxi `c204971`, `6f3882c`) (code): asked every 10 ms while
+  there is work, more than 50 ms busy goes to the top, 80 ms without work to the bottom. It is upstream's default since today; no figures
+  given. A third choice next to `kern.fuxi_gpu_governor` 0 and 1.
+- [ ] **NativeMetal main `ec57ce5`** (PR 196) (code): passes of one draw and small passes skip the tile memory on the Adreno 740 too, short
+  present, fewer barriers in compute, less work at each submit. Ours is 44702e4 on an older base. New and large: try it in an image of its own.
+- [ ] **NativeMetal PR 195** by Kerfand, open: measured on a Xiaomi 13 with iOS 27.0.1, offscreen 1080p 1466 to 2415 frames a second,
+  fill rate 17.2 to 26.7 GPixel/s. Synthetic tests; no result for late frames.
+- [ ] **Front camera photos in 4:3** (FuxiCamera `afd2848`) (code): the size 4896x3672 is missing in our stripe table as well, so the
+  driver refuses it and iOS drops the photo. Needs `2dc7df0` first. Take the camera series in order: `42fd1e5`, `d1d8f83`, `eaf50af`, `2dc7df0`, `afd2848`.
+- [ ] **Demanding threads on the prime core** (lesser-panda/xiaomi-13-ultra-macos `25da99c`) (code): a busy thread loses priority and so the
+  fast core. Measured there on this chip: one thread 25 % faster, 3.74 to 4.42 W, 5 % less energy for the same work. May help app starts;
+  costs peak heat. Has a live switch. Our rule 2 chooses differently: compare first.
+- [ ] **Tap and scroll told apart** (wh1stl3/UniXNU-nuwa `b925c57`), Xiaomi 13 Pro, iOS 18.6.2: a tap raises the small cores only, for 100 ms. Late
+  frames there stayed about the same (82 to 88 in four tests), so it costs no smoothness; power was not given. Supports the stock CPU rules of section 0.
+
+Later:
+
+- [ ] **L3, system cache and memory clocks from measured misses and traffic** (UniXNU-fuxi `night/busdcvs` `9b4f0ca`): merged and taken back
+  the same day (`2b08efe`), never run on a phone when written. Wait.
+- [ ] **QcomIris**: players that finish after each frame keep their decoder (`1091bed`, was 11 frames a second in QQ); H.264 headers of
+  animated covers (`7facd1a`). Add to step 7.
+- [ ] **OpenGL ES in apps** (NativeMetal `808e847`, `6bcf9a4`, `d7a4bb8`, `75570f5`): upside down, black or wrongly coloured pictures.
+- [ ] **Speaker through the stock graph** is in upstream's main now (`8bc506d`, `080ebdd`, `a9a5920`), **haptics** too; Kerfand took the
+  haptics back (`3cbfbc6`).
+- [x] The Weather fault of the Xiaomi 13 Pro (`70394ec`, a lost register in jump tables): our build tool already leaves jump tables alone.
+
 ## 1. Measure latch100
 
 - [~] **Prime core by frame deadlines**: rule 2 is the default since latch105 (61 to 102 frames a second in use, 2 Jan 2027). Open: its power. Then `kern.fuxi_frame_prime` 0 and 1.
