@@ -143,6 +143,19 @@ static int fuxi_sysctl_rest_vsync SYSCTL_HANDLER_ARGS {
 static const char d_rest_vsync[] BDE_DC = "Show a frame at every n-th vblank 4 s after the last input";
 SYSCTL_PROC(_kern, OID_AUTO, fuxi_rest_vsync, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_rest_vsync, "I", d_rest_vsync);
 
+extern uint32_t qcom_qsh_sensors_status_text(char *out, uint32_t capacity) __attribute__((weak_import)); // QcomQshSensors
+static int fuxi_sysctl_sensors SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&qcom_qsh_sensors_status_text) return ENOENT;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    char out[640];
+    const uint32_t n = qcom_qsh_sensors_status_text(out, sizeof(out));
+    return n ? SYSCTL_OUT(req, out, (size_t)n + 1) : ENOENT;
+}
+static const char d_sensors[] BDE_DC = "Sensor hub: demand in us / stream / Hz / events of each sensor";
+SYSCTL_PROC(_kern, OID_AUTO, fuxi_sensors, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, fuxi_sysctl_sensors, "A", d_sensors);
+
 // 1 = keep the first frame of a movement for one more vblank, so that later frames have one period in reserve (PresentHold.h).
 extern volatile unsigned fuxi_present_hold_on __attribute__((weak_import));
 extern volatile unsigned fuxi_present_holds __attribute__((weak_import));

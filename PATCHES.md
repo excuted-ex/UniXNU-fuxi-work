@@ -1104,6 +1104,10 @@ out of the shim count; upstreaming individual fixes is optional.
   swap asks to be shown at is only known in the macOS request layout. On iOS the record
   now says 0, unknown, and the governor takes the next refresh. `com.apple.modelcatalogd`
   (models of Apple Intelligence, 13 s of CPU after a start) is among the disabled services.
+  latch102 (built apart from latch101): fewer wakes at rest. Orientation and raise-to-wake
+  come from the sensor hub (QcomQshSensors e8166f67, `kern.fuxi_sensors`), peripheral
+  interrupts go to the small cores (`armcpu-spi-mask=7`), akd no longer signs in again
+  once a second (AppleAuthStore d2f55f1). Not measured here.
   latch100: `patches/xnu/fuxi-walt-demand.patch` follows UniXNU-fuxi main 9c0aa52. With
   `kern.fuxi_prime_rule` = 2 the scheduler also takes the frames that CoreAnimation
   reports for each app (start, end, deadline): a thread that builds them belongs on the
