@@ -1,0 +1,179 @@
+diff --git a/commcenter/MarbleBearerRecovery.h b/commcenter/MarbleBearerRecovery.h
+index d296a92..966adf3 100644
+--- a/commcenter/MarbleBearerRecovery.h
++++ b/commcenter/MarbleBearerRecovery.h
+@@ -1,6 +1,14 @@
+ // SPDX-License-Identifier: BSD-2-Clause-Patent
+ #pragma once
+ #include <stdint.h>
++// Wait before the next Start after the modem refused one without a handle, in ms. tries: refusals in a row. Right after the
++// registration the phone changes between 4G and 5G for up to a minute, and each change refuses the Start; any other cause
++// may be the network's answer and is asked less often.
++static inline uint32_t marbleStartRetryMs(bool ratChange,unsigned tries) {
++    static const uint32_t rat[]={3000,3000,5000,10000,10000,30000};
++    if (!ratChange) return tries<3?30000u:300000u;
++    return tries<sizeof rat/sizeof rat[0]?rat[tries]:60000u;
++}
+ // Called only after confirmed STOP, fresh DDS GET and all existing start gates.
+ static inline bool marbleBearerGeneration(unsigned sub,uint64_t previous,uint64_t current,
+     int32_t oldTray,int32_t newTray,unsigned published,unsigned stableMs) {
+diff --git a/commcenter/MarbleEmbedded.inc b/commcenter/MarbleEmbedded.inc
+index 631997d..acd3e56 100644
+--- a/commcenter/MarbleEmbedded.inc
++++ b/commcenter/MarbleEmbedded.inc
+@@ -5,8 +5,9 @@ namespace {
+ #define QCOM_WDS_SET_ATTACH_PROFILE_DEFINED 1
+ constexpr uint16_t kWdsSetAttachProfile = 0x00c8;
+ #endif
+-constexpr uint32_t kRatRetryDelayMs=3000;
+-constexpr unsigned kRatRetryLimit=2;
++// Transactions of one range: 4 sessions of 32 (mwdsFirstTxn).
++constexpr unsigned kStartsPerRange=4;
++unsigned bb_start_refused;
+ constexpr unsigned kQmiCallFailed=14;
+ constexpr unsigned kVerboseCm=3;
+ constexpr int kCmUeRatChange=1014;
+@@ -60,16 +61,17 @@ bool bb_embedded_reply(const cbq_result &r,uint32_t node,uint32_t peer,const uin
+         printf("XIGUA embedded bearer: reply id=%x rc=%d remote=%u phase=%u ready=%u stopped=%u end=%u verbose=%u/%d\n",
+             s.message,rc,s.last_reply.error,s.phase,s.ready,s.stopped,s.last_reply.call_end,
+             s.last_reply.verbose_type,s.last_reply.verbose_reason);
+-        // The explicit RAT-change refusal means Start returned no handle.
++        // A refused Start returned no handle, so another one may follow: the SIM stays without data otherwise.
+         // Keep ambiguous timeouts and all other failures on the close path.
+         if(rc==QmRemoteError&&s.message==QmWdsStart&&s.last_reply.error==kQmiCallFailed&&
+-           s.last_reply.verbose_type==kVerboseCm&&s.last_reply.verbose_reason==kCmUeRatChange&&
+            !s.handle&&!s.started&&!s.uncertain&&!bb_embedded.closing&&
+-           bb_embedded.start_retries<kRatRetryLimit&&bb_cellular_has_time(now,kWdsSetupLeadMs+kRatRetryDelayMs)){
+-            bb_embedded.retry_after=now+kRatRetryDelayMs;
+-            ++bb_embedded.start_retries;
+-            printf("XIGUA embedded bearer: RAT-change retry=%u after=%u\n",
+-                bb_embedded.start_retries,bb_embedded.retry_after);
++           (bb_embedded.start_retries+1<kStartsPerRange||mwdsReopens<142)){
++            const bool rat=s.last_reply.verbose_type==kVerboseCm&&s.last_reply.verbose_reason==kCmUeRatChange;
++            const uint32_t wait=marbleStartRetryMs(rat,bb_start_refused);
++            bb_embedded.retry_after=now+wait;
++            if(++bb_embedded.start_retries>=kStartsPerRange){bb_embedded.start_retries=0;native_xigua_recovery[2]=++mwdsReopens;}
++            ++bb_start_refused;
++            printf("COACHZ bearer: start refused %u times, 4G/5G change=%u, again in %u ms\n",bb_start_refused,rat,wait);
+         }else if(rc&&!bb_embedded.error)bb_embedded.error=rc;
+     }
+     return true;
+@@ -120,10 +122,12 @@ void bb_embedded_poll()
+         if(!allow_setup||!bb_embedded.admitted){
+             bb_embedded.retry_after=0;
+         }else{
+-            if(now<bb_embedded.retry_after||!marbleCanStart())return;
++            // A change of the data SIM while waiting (marbleWdsRecover) starts at once on the new one.
++            if((int32_t(now-bb_embedded.retry_after)<0&&!bb_embedded.closing)||!marbleCanStart())return;
+             cbq_client_free(&bb_qmux,s.local-CBQ_PORT_BASE);
+             s={};
+             bb_embedded.retry_after=0;
++            bb_embedded.closing=mwdsSwitching=false;
+             return;
+         }
+     }
+@@ -149,6 +153,7 @@ void bb_embedded_poll()
+         return;
+     }
+     if(bb_embedded_active()){
++        bb_start_refused=0;
+         marbleMonitor(s,now);
+         return;
+     }
+diff --git a/tests/embedded_bearer_host.cpp b/tests/embedded_bearer_host.cpp
+new file mode 100644
+index 0000000..0d51c49
+--- /dev/null
++++ b/tests/embedded_bearer_host.cpp
+@@ -0,0 +1,91 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// The data bearer after refused Starts (MarbleEmbedded.inc), with a small modem behind it.
++// clang++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -Iinclude -Icommcenter -Iims tests/embedded_bearer_host.cpp -o /tmp/eb && /tmp/eb
++#include <cassert>
++#include <cerrno>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <set>
++#include "coachz_bb_pdp.h"
++#include "coachz_bb_qmux.h"
++#include "coachz_bb_data.h"
++#include "QcomModemWdsSession.h"
++#include "MarbleBearerRecovery.h"
++static volatile int32_t native_xigua_wds[32]={1};
++static volatile uint32_t native_xigua_recovery[4];
++static uint32_t gNow=1000;
++static unsigned bb_now_ms() { return gNow; }
++constexpr unsigned kWdsStopLeadMs=10000,kWdsSetupLeadMs=80000;
++static bool bb_cellular_has_time(uint32_t,unsigned) { return true; }
++static cbq_bridge bb_qmux;
++static uint32_t mwdsReopens;
++static bool mwdsSwitching;
++[[maybe_unused]] static uint64_t mwdsCookie;
++static uint16_t mwdsFirstTxn() { return uint16_t(mwdsReopens<16?0x7900+mwdsReopens*128:0x1000+(mwdsReopens-16)*128); }
++#ifndef CBP_MTU
++#define CBP_MTU 1500
++#endif
++static bool gCanStart=true;
++static unsigned gTarget=2;
++static bool marbleCanStart() { return gCanStart; }
++static bool marbleDataLive(unsigned) { return true; }
++static unsigned mdTarget(unsigned) { return gTarget; }
++static uint64_t mdCookie(unsigned s) { return 0x101u*s; }
++static bool marbleMonitorReply(QmWdsSession &,const uint8_t *,unsigned) { return false; }
++static void marbleMonitor(QmWdsSession &,unsigned) {}
++static uint8_t gReq[160]; static unsigned gReqN,gPort; static unsigned gBind;
++static bool bb_queue_tx(unsigned local,unsigned,unsigned,const uint8_t *p,unsigned n) { memcpy(gReq,p,n);gReqN=n;gPort=local;return true; }
++#include "MarbleEmbedded.inc"
++namespace { bool bb_attach_before_bearer(uint32_t) { return true; } }
++static unsigned gStarts; static std::set<unsigned> gTxn; static unsigned gBad;
++static unsigned put(uint8_t *p,unsigned n,unsigned t,const void *d,unsigned z) { p[n]=uint8_t(t);p[n+1]=uint8_t(z);p[n+2]=0;memcpy(p+n+3,d,z);return n+3+z; }
++// refuse: how many Starts are refused; reason: 1014 is the change between 4G and 5G
++static void modem(unsigned refuse,unsigned type,int reason) {
++    if (!gReqN) return;
++    uint8_t r[160]={2};memcpy(r+1,gReq+1,4);unsigned n=7;const unsigned id=cbd_rd16(gReq+3),txn=cbd_rd16(gReq+1);
++    if (!gTxn.insert(txn).second) ++gBad;
++    const bool no=id==QmWdsStart && gStarts<refuse;
++    const uint16_t res[2]={uint16_t(no),uint16_t(no?14:0)};n=put(r,n,2,res,4);
++    const uint8_t one=1,two=2;
++    if (id==QmWdsBindSubscription) { uint32_t v=0;memcpy(&v,gReq+10,4);gBind=v; }
++    if (id==QmWdsGetSubscription) n=put(r,n,0x10,&gBind,4);
++    if (id==QmWdsProfile) n=put(r,n,1,&one,1);
++    if (id==QmWdsStatus) n=put(r,n,1,bb_embedded.session.phase==QmWdsSessionCheck?&one:&two,1);
++    if (id==QmWdsSettings) {
++        const uint32_t a=0x0a000002,g=0x0a000001,m=0xffffff00,d=0x08080808,mtu=1400;
++        n=put(r,n,0x1e,&a,4);n=put(r,n,0x20,&g,4);n=put(r,n,0x21,&m,4);n=put(r,n,0x15,&d,4);n=put(r,n,0x29,&mtu,4);
++    }
++    if (id==QmWdsStart) {
++        ++gStarts;
++        const uint32_t h=77;const uint16_t e=1047;const int16_t v[2]={int16_t(type),int16_t(reason)};
++        if (no) { n=put(r,n,0x10,&e,2);n=put(r,n,0x11,v,4); } else n=put(r,n,1,&h,4);
++    }
++    r[5]=uint8_t(n-7);r[6]=0;gReqN=0;
++    cbq_result q={};q.service=CBD_SVC_WDS;q.local_port=gPort;
++    bb_embedded_reply(q,0,70,r,n);
++}
++static void run(unsigned ms,unsigned refuse,unsigned type,int reason) {
++    for (unsigned i=0;i<ms;i+=50) { gNow+=50;bb_embedded_poll();for (uint32_t q;(q=cbq_peek_release(&bb_qmux,0));) cbq_complete_release(&bb_qmux,q);modem(refuse,type,reason); }
++}
++static void fresh() {
++    memset(&bb_qmux,0,sizeof bb_qmux);bb_qmux.modem_slots=16;cbq_server_new(&bb_qmux,CBD_SVC_WDS,1,0,70);
++    bb_embedded={};bb_embedded.admitted=true;bb_embedded.epoch=9;bb_start_refused=0;gStarts=gBad=0;gTxn.clear();gTarget=2;gCanStart=true;mwdsReopens=0;mwdsSwitching=false;
++}
++int main() {
++    fresh();run(3000,0,0,0);assert(bb_embedded_active() && gStarts==1);
++    // As on the phone: refused again and again during the first minute, then accepted
++    fresh();run(40000,6,3,1014);assert(!bb_embedded_active() && !bb_embedded.closed);run(60000,6,3,1014);
++    assert(bb_embedded_active() && gStarts==7 && bb_start_refused==0 && !gBad);
++    // Refused for an hour: the client slots and the transaction numbers last
++    fresh();run(3600000,50,3,1014);assert(bb_embedded_active() && gStarts==51 && !gBad);
++    unsigned used=0;for (unsigned i=0;i<CBQ_MAX_CLIENTS;++i) used+=bb_qmux.client[i].used;assert(used==1);
++    // Another cause: twice a minute at first, then every 5 minutes
++    fresh();run(600000,1000,6,33);assert(gStarts>=5 && gStarts<=6 && !bb_embedded.closed);
++    // The data SIM changes while it waits
++    fresh();run(300000,1000,6,33);gTarget=1;mwdsSwitching=bb_embedded.closing=true;gStarts=0;run(3000,0,0,0);
++    assert(bb_embedded_active() && gBind==1 && !mwdsSwitching);
++    // No Start while the network does not allow one
++    fresh();run(1000,1,3,1014);gCanStart=false;run(30000,1,3,1014);assert(gStarts==1);gCanStart=true;run(1000,1,3,1014);assert(bb_embedded_active());
++    puts("embedded bearer: ok");
++}

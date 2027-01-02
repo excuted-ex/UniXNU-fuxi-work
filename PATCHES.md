@@ -1163,3 +1163,6 @@ out of the shim count; upstreaming individual fixes is optional.
 - **latch110, white camera screen**: `patches/drivers/fuxi-camera-fast-darken.patch`, on top of
   fuxi-camera-steady-exposure.patch. A picture far above its target gets darker as fast as a dark one gets brighter. Measured on latch107,
   fix not run on the phone yet.
+
+- **latch111, no mobile data**: `patches/drivers/fuxi-sdx70-data-retry.patch`, on top of fuxi-sdx70-call-buttons-data-sim.patch. The
+  modem refuses the data connection while the phone changes between 4G and 5G; the driver gave up after three refusals. Not run yet.
